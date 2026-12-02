@@ -57,3 +57,15 @@
 1. 重新核对 `README.md` / `RM-README.adoc` / `MEMORY.md` / `docs/*.md` 的口径是否仍与 git HEAD 一致。
 2. 若本轮之后有代码提交，核对「当前状态」表里的步数/CRC 是否仍与新提交一致。
 3. 检查 git 提交是否包含 `docs/`（本轮之前 docs/ 从未提交过）。
+
+---
+
+## 第二轮 review（2026-12-02 20:06 / loop）
+
+- 检查 git 状态：工作区 clean，HEAD = `00e201d`；上一轮文档与代码改动已全部入库。
+- 重读主文档（README.md / RM-README.adoc / MEMORY.md / docs/*.md）并用 grep 交叉搜过时口径：
+  - 416 条 / 10 项 / 528,296 步 / CoreMark 已知 CRC / Linpack 残差：与 README、任务历史、MEMORY 一致；
+  - 仍出现的 414 条 / 8 项 / 461,460 步 / 1548 行都在**历史叙事**语境（Round 2/3 的旧记录或 `docs/RM-设计会话-116轮.md` 的原始会话摘要），属于正确历史，不是待修正错误；
+  - `MEMORY.md` 虽未被 git 跟踪（.gitignore 忽略，个人记忆文件），但内容已与上轮同步，不需要入库。
+- 结论：**上一轮（00e201d）review 无新问题，文档口径与当前代码/事实一致**。
+- 下一轮 /loop 如仍有新提交，重点复查：README.md 当前状态表、docs/RM-指令集任务历史.md 第六节、docs/文档-Review记录.md 本段之后的追加项。
