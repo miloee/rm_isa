@@ -1,0 +1,433 @@
+#!/usr/bin/env node
+// RM 编译器 v2：LLVM IR（含全局/结构体/switch/alloca）-> RM 汇编
+// 流水线：模块解析 -> 条件执行 pass -> 指令选择（栈式） -> 汇编+数据段
+import { readFileSync, writeFileSync } from "node:fs";
+
+// ---------------- 类型布局 ----------------
+const tsize = new Map([["i1",1],["i8",1],["i16",2],["i32",4],["i64",8],["ptr",8],["float",4],["double",8]]);
+function sizeofT(ty, types) {
+  if (!ty) return 8;
+  if (tsize.has(ty)) return tsize.get(ty);
+  if (ty.startsWith("[")) { const m = ty.match(/^\[\s*(\d+)\s+x\s+(.+)\]$/); return Number(m[1]) * sizeofT(m[2], types); }
+  if (types.has(ty)) return types.get(ty).size;
+  return 8;
+}
+function alignOf(ty, types) {
+  const s = sizeofT(ty, types) || 8;
+  return s >= 8 ? 8 : s;
+}
+function layoutStruct(fields, types) {
+  let off = 0, maxA = 1;
+  const offs = [];
+  for (const f of fields) {
+    const a = alignOf(f, types); maxA = Math.max(maxA, a);
+    off = Math.ceil(off / a) * a;
+    offs.push(off);
+    off += sizeofT(f, types);
+  }
+  return { offs, fields, size: Math.ceil(off / maxA) * maxA, align: maxA };
+}
+// GEP 偏移分解：常量部分 + 动态项
+export function gepParts(tyTok, idxs, types) {
+  let offConst = 0; const terms = []; let cur = tyTok;
+  const elemOf = (ty) => { const m = ty && ty.match(/^[s*d+s+xs+(.+)]$/); return m ? m[1] : null; };
+  for (let k = 0; k < idxs.length; k++) {
+    const idx = idxs[k];
+    if (k > 0 && cur && cur.startsWith("%") && types.has(cur)) {
+      const st = types.get(cur);
+      if (/^\d+$/.test(idx)) { const f = Number(idx); offConst += st.offs[f] || 0; cur = st.fields[f] || "i8"; continue; }
+      break;
+    }
+    const stride = (k === 0) ? sizeofT(cur, types) : (elemOf(cur) ? sizeofT(elemOf(cur), types) : sizeofT(cur, types));
+    if (/^-?\d+$/.test(idx)) offConst += Number(idx) * stride; else terms.push({ v: idx, stride });
+    const e = elemOf(cur);
+    if (e) cur = e; else if (cur && cur.startsWith("%") && types.has(cur)) cur = types.get(cur).fields[0] || "i8";
+  }
+  return { offConst, terms };
+}
+
+// ---------------- 模块解析 ----------------
+export function parseModule(text) {
+  const lines = text.split("\n");
+  const mod = { globals: [], types: new Map(), funcs: [] };
+  let cur = null, curBB = null;
+  const strip = (l) => l.replace(/;.*$/, "").replace(/,?\s*![\w.]+\s*!\d+/g, "").replace(/,?\s*![\w.]+(?!\s*\d)/g, "").trim();
+  for (let raw of lines) {
+    const line = strip(raw);
+    if (!line) continue;
+    let m;
+    // 类型定义 %struct.X = type { ... }
+    if ((m = line.match(/^(%\w[\w.]*)\s*=\s*type\s*\{(.*)\}$/))) {
+      const name = m[1]; const fields = m[2].split(/,(?![^\[]*\])/).map(s => s.trim()).filter(Boolean);
+      mod.types.set(name, layoutStruct(fields, mod.types));
+      continue;
+    }
+    // 全局变量/常量
+    if ((m = line.match(/^(@[\w.$]+)\s*=\s*(?:.*?\s+)?(?:constant|global)\s+(.*)$/))) {
+      mod.globals.push(parseGlobal(m[1], m[2], mod.types));
+      continue;
+    }
+    // 函数
+    if ((m = line.match(/^define\s+.*?@([\w.$]+)\((.*?)\)\s*(?:local_unnamed_addr\s*)?(?:#\d+\s*)?\{/))) {
+      cur = { name: m[1], params: [], blocks: [], values: new Map() };
+      const ps = m[2].trim();
+      if (ps) for (const p of ps.split(/,(?![^(]*\))/)) {
+        const ty = (p.match(/\b(i\d+|ptr|float|double)\b/) || [])[1];
+        const nm = (p.match(/%[\w.]+/g) || []).pop();
+        if (ty && nm) { const pr = { ty, name: nm }; cur.params.push(pr); cur.values.set(nm, { ty }); }
+      }
+      mod.funcs.push(cur); curBB = null; continue;
+    }
+    if (!cur) continue;
+    if (line === "}") { cur = null; continue; }
+    if ((m = line.match(/^([\w.]+):/))) { curBB = { label: m[1], instrs: [] }; cur.blocks.push(curBB); continue; }
+    if (!curBB) { curBB = { label: "entry", instrs: [] }; cur.blocks.push(curBB); }
+    const ins = parseIns(line, cur, mod);
+    if (ins) curBB.instrs.push(ins);
+  }
+  for (const fn of mod.funcs) {
+    const labels = new Set(fn.blocks.map(b => b.label));
+    const entry = fn.blocks[0]?.label;
+    for (const b of fn.blocks) for (const i of b.instrs) if (i.op === "phi") for (const inc of i.inc) if (!labels.has(inc.bb)) inc.bb = entry;
+  }
+  return mod;
+}
+function parseGlobal(name, rest, types) {
+  let ty = "i64", init = "0", isStr = false, strBytes = null;
+  let m = rest.match(/^(\[\s*(\d+)\s+x\s+i8\])\s+c"((?:[^"\\]|\\.)*)"/);
+  if (m) {
+    isStr = true;
+    strBytes = Array.from(unescape(m[3]), ch => ch.charCodeAt(0));
+    ty = "[ " + m[2] + " x i8 ]";
+  } else {
+    m = rest.match(/^(\[[^\]]+\]|%[\w.]+|i\d+|ptr|float|double)\s*(.*)$/);
+    if (m) {
+      ty = m[1].trim();
+      let tail = (m[2] || "0").trim();
+      tail = tail.replace(/,\s*align\s+\d+.*$/, "").replace(/^zeroinitializer$/, "0").trim();
+      init = tail || "0";
+    }
+  }
+  return { name, ty, init, isStr, strBytes, size: sizeofT(ty, types) };
+}
+function unescape(s) { return s.replace(/\\n/g,"\n").replace(/\\t/g,"\t").replace(/\\r/g,"\r").replace(/\\22/g,'"').replace(/\\5C/g,"\\").replace(/\\00/g,"\0").replace(/\\0/g,"\0"); }
+
+// ---------------- 指令解析 ----------------
+function parseIns(line, fn, mod) {
+  let m, r;
+  if ((r = line.match(/^(%[\w.]+)\s*=\s*phi\s+(\w+)\s+(.*)$/))) {
+    const inc = []; const re = /\[\s*(%[\w.]+|@[\w.]+|-?\d+)\s*,\s*%([\w.]+)\s*\]/g; let x;
+    while ((x = re.exec(r[3]))) inc.push({ v: x[1], bb: x[2] });
+    return { op:"phi", dst:r[1], ty:r[2], inc };
+  }
+  if ((r = line.match(/^(%[\w.]+)\s*=\s*alloca\s+([^,]+)(?:,\s*align\s+\d+)?$/)))
+    return { op:"alloca", dst:r[1], ty:r[2].trim(), size: sizeofT(r[2].trim(), mod.types) };
+  m = line.match(/^(%[\w.]+)\s*=\s*(.+)$/);
+  const body = m ? m[2] : line, dst = m ? m[1] : null;
+  if ((r = body.match(/^switch\s+(\w+)\s+([^,]+),\s*label\s+%([\w.]+)\s*\[(.*)\]$/))) {
+    const cases = []; const re = /(\w+)\s+(-?\d+),\s*label\s+%([\w.]+)/g; let x;
+    while ((x = re.exec(r[4]))) cases.push({ ty: x[1], val: x[2], label: x[3] });
+    return { op:"switch", ty:r[1], val:r[2].trim(), def:r[3], cases };
+  }
+  if ((r = body.match(/^(add|sub|mul|and|or|xor|shl|lshr|ashr|sdiv|udiv|srem|urem)\s+(?:\w+\s+)*(\w+)\s+([^,]+),\s*(.+)$/)))
+    return { op:r[1], ty:r[2], dst, a:r[3].trim(), b:r[4].trim() };
+  if ((r = body.match(/^icmp\s+(?:(?:samesign|nuw|nsw)\s+)*(\w+)\s+(\w+)\s+([^,]+),\s*(.+)$/)))
+    return { op:"icmp", cond:r[1], ty:r[2], dst, a:r[3].trim(), b:r[4].trim() };
+  if ((r = body.match(/^select\s+\w+\s+([^,]+),\s*(\w+)\s+([^,]+),\s*\w+\s+(.+)$/)))
+    return { op:"select", ty:r[2], dst, c:r[1].trim(), a:r[3].trim(), b:r[4].trim() };
+  if ((r = body.match(/^load\s+(\w+),\s*ptr\s+([^,\s]+)/))) return { op:"load", ty:r[1], dst, addr:r[2] };
+  if ((r = body.match(/^store\s+(\w+)\s+([^,]+),\s*ptr\s+([^,\s]+)/))) return { op:"store", ty:r[1], val:r[2].trim(), addr:r[3] };
+  if ((r = body.match(/^getelementptr\s+(?:inbounds\s+)?(?:nuw\s+)?(?:nusw\s+)?(.+)$/))) {
+    const s = r[1];
+    const tyTok = (s.match(/^(%[\w.]+|\[[^\]]+\]|i\d+|ptr|float|double)/) || [])[1];
+    const rest = s.slice(tyTok ? tyTok.length : 0);
+    const parts = rest.split(",").map(x => x.trim()).filter(Boolean);
+    const base = (parts[0] || "").replace(/^ptr\s+/, "");
+    const idxs = parts.slice(1).map(x => x.replace(/^(?:i\d+|%[\w.]+)\s+/, ""));
+    return { op:"gep", ty:"ptr", dst, base, typeTok:tyTok, idxs, types:mod.types };
+  }
+  if ((r = body.match(/^(?:tail\s+|musttail\s+|notail\s+)?call\s+(?:[\w.()]+\s+)*([\w.]+)\s+@([\w.$]+)\((.*)\)$/))) {
+    const args = []; const astr = r[3].trim();
+    if (astr) for (const a of astr.split(/,(?![^(]*\))/)) {
+      const am = a.match(/(i\d+|ptr|float|double)\s+(?:[\w.()]+\s+)*?(%[\w.]+|@[\w.]+|-?\d+)\s*$/);
+      if (am) args.push({ ty: am[1], v: am[2] });
+    }
+    return { op:"call", ty:r[1], dst, callee:r[2], args };
+  }
+  if ((r = body.match(/^ret\s+(\w+)\s+(.+)$/))) return { op:"ret", ty:r[1], val:r[2].trim() };
+  if (/^ret\s+void$/.test(body)) return { op:"ret", ty:"void" };
+  if ((r = body.match(/^br\s+i1\s+([^,]+),\s*label\s+%([\w.]+),\s*label\s+%([\w.]+)$/))) return { op:"brcond", cond:r[1].trim(), t:r[2], f:r[3] };
+  if ((r = body.match(/^br\s+label\s+%([\w.]+)$/))) return { op:"br", target:r[1] };
+  if ((r = body.match(/^(zext|sext|trunc)\s+(?:[\w.]+\s+)*?(i\d+|ptr)\s+(%[\w.]+|@[\w.]+|-?\d+)\s+to\s+(\w+)$/))) return { op:r[1], ty:r[4], dst, a:r[3].trim() };
+  if ((r = body.match(/^unreachable$/))) return { op:"unreachable" };
+  return null;
+}
+
+// ---------------- 条件执行 pass ----------------
+export function ifConvert(fn) {
+  const byLabel = new Map(fn.blocks.map(b => [b.label, b]));
+  let n = 0;
+  const PURE = new Set(["add","sub","and","or","xor","icmp","load","gep","zext","sext","trunc","select","shl","lshr","ashr"]);
+  for (const b of fn.blocks) {
+    const ins = b.instrs.find(i => i.op === "brcond");
+    if (!ins) continue;
+    const T = byLabel.get(ins.t), E = byLabel.get(ins.f);
+    if (!T || !E) continue;
+    const tReal = T.instrs.filter(i => !["br"].includes(i.op));
+    const eReal = E.instrs.filter(i => !["br"].includes(i.op));
+    if (tReal.length !== 1 || eReal.length !== 1) continue;
+    if (!PURE.has(tReal[0].op) || !PURE.has(eReal[0].op)) continue;
+    const tbr = T.instrs.find(i => i.op === "br"), ebr = E.instrs.find(i => i.op === "br");
+    if (!tbr || !ebr || tbr.target !== ebr.target) continue;
+    const M = byLabel.get(tbr.target);
+    if (!M) continue;
+    const phi = M.instrs.find(i => i.op === "phi" && i.inc.length === 2 && i.inc.some(x => x.bb === T.label) && i.inc.some(x => x.bb === E.label));
+    if (!phi) continue;
+    const tv = phi.inc.find(x => x.bb === T.label).v, ev = phi.inc.find(x => x.bb === E.label).v;
+    b.instrs = b.instrs.filter(i => i !== ins).concat([{ op:"select", dst:phi.dst, ty:phi.ty, c:ins.cond, a:tv, b:ev }]);
+    M.instrs = M.instrs.map(i => i === phi ? { op:"cp", dst:phi.dst, ty:phi.ty, a:phi.dst } : i);
+    phi.inc = [{ v: phi.dst, bb: b.label }];
+    n++;
+  }
+  return n;
+}
+
+// ---------------- 代码生成 ----------------
+const ARG = ["r21","r22","r23","r24","r25","r26","r27","r28"];
+const RET = "r21", SP = "r18", RA = "r16";
+export function codegen(func, mod) {
+  // ifConvert disabled
+  const out = [];
+  const linesData = [];
+  const slot = new Map();
+  const T0 = "r29", T1 = "r30", T2 = "r31";
+  let frame = 0, allocaOff = 0;
+  const isSym = (v) => typeof v === "string" && v.startsWith("@");
+  const isLit = (v) => /^-?\d+$/.test(String(v));
+  // 收集所有值
+  const vals = new Set(func.params.map(p => p.name));
+  for (const b of func.blocks) for (const i of b.instrs) {
+    if (i.dst && !i.dst.startsWith("%")) { /* skip */ }
+    if (i.dst) vals.add(i.dst);
+    for (const k of ["a","b","c","addr","val"]) if (i[k] && String(i[k]).startsWith("%")) vals.add(i[k]);
+    if (i.cond && i.cond.startsWith("%")) vals.add(i.cond);
+    if (i.args) for (const a of i.args) if (a.v.startsWith("%")) vals.add(a.v);
+    if (i.inc) for (const x of i.inc) if (x.v.startsWith("%")) vals.add(x.v);
+    if (i.op === "alloca") allocaOff += Math.max(8, Math.ceil(i.size / 8) * 8);
+  }
+  // 数组区：紧贴 sp 下方，大小 = alloca 总和；值槽在数组区之下
+  const allocaAddr = new Map();
+  let arrTotal = 0;
+  for (const bb of func.blocks) for (const ins of bb.instrs) {
+    if (ins.op !== "alloca") continue;
+    const sz = Math.max(8, Math.ceil(ins.size / 8) * 8);
+    allocaAddr.set(ins.dst, -(arrTotal + sz));
+    arrTotal += sz;
+  }
+  let off = arrTotal;
+  for (const v of vals) { off += 8; slot.set(v, -off); }
+  frame = Math.ceil((off + 16) / 16) * 16;
+  const hasCall = func.blocks.some(b => b.instrs.some(i => i.op === "call" && i.callee && !i.callee.startsWith("llvm.")));
+  const L = (l) => ".L" + func.name + "_" + l;
+  const E = (s) => out.push("  " + s);
+  const loadImm = (reg, v) => {
+    v = Number(v);
+    if (v >= -2048 && v <= 2047) { E("addi  " + reg + ", r0, " + v); return; }
+    const hi = Math.floor(v / 4096), lo = v - hi * 4096;
+    E("lu12i " + reg + ", " + hi);
+    if (lo !== 0) E("addi  " + reg + ", " + reg + ", " + lo);
+  };
+  const loadOp = (reg, v) => {
+    if (isLit(v)) { loadImm(reg, Number(v)); return; }
+    if (isSym(v)) { E("la    " + reg + ", " + v.slice(1)); return; }
+    const s = slot.get(v);
+    if (s === undefined) { loadImm(reg, 0); return; }
+    E("ld    " + reg + ", " + s + "(sp)");
+  };
+  const storeVal = (reg, v) => { const s = slot.get(v); if (s === undefined) return; E("sd    " + reg + ", " + s + "(sp)"); };
+
+  out.push(func.name + ":");
+  if (frame <= 2047) E("addi  sp, sp, -" + frame); else { loadImm(T2, -frame); E("add  sp, sp, " + T2); }
+  if (hasCall) E("sd    ra, " + (frame - 8) + "(sp)");
+  func.params.forEach((p, i) => { if (i < 8) storeVal(ARG[i], p.name); });
+
+  const blockMap = new Map(func.blocks.map(b => [b.label, b]));
+  const emitEdge = (from, to) => {
+    const tb = blockMap.get(to);
+    if (!tb) return;
+    for (const ins of tb.instrs) {
+      if (ins.op !== "phi") continue;
+      const inc = ins.inc.find(x => x.bb === from);
+      if (!inc) continue;
+      loadOp(T0, inc.v); storeVal(T0, ins.dst);
+    }
+  };
+  // switch 辅助：生成比较链
+  for (const bb of func.blocks) {
+    out.push(L(bb.label) + ":");
+    for (const ins of bb.instrs) {
+      switch (ins.op) {
+        case "cp": case "phi": break;
+        case "alloca": {
+          const a = allocaAddr.get(ins.dst) || -8;
+          E("addi  " + T0 + ", sp, " + a); storeVal(T0, ins.dst); break;
+        }
+        case "add": case "sub": case "mul": case "and": case "or": case "xor": {
+          loadOp(T0, ins.a); loadOp(T1, ins.b);
+          E(ins.op + "   " + T2 + ", " + T0 + ", " + T1); storeVal(T2, ins.dst); break;
+        }
+        case "sdiv": case "udiv": case "srem": case "urem": {
+          const op = { sdiv:"div", udiv:"divu", srem:"rem", urem:"remu" }[ins.op];
+          loadOp(T0, ins.a); loadOp(T1, ins.b);
+          E(op + "   " + T2 + ", " + T0 + ", " + T1); storeVal(T2, ins.dst); break;
+        }
+        case "shl": case "lshr": case "ashr": {
+          const op = { shl:"sll", lshr:"srl", ashr:"sra" }[ins.op];
+          loadOp(T0, ins.a); loadOp(T1, ins.b);
+          E(op + "   " + T2 + ", " + T0 + ", " + T1); storeVal(T2, ins.dst); break;
+        }
+        case "icmp": {
+          const c = ins.cond;
+          loadOp(T0, ins.a); loadOp(T1, ins.b);
+          if (c === "slt") E("slt   " + T2 + ", " + T0 + ", " + T1);
+          else if (c === "ult") E("sltu  " + T2 + ", " + T0 + ", " + T1);
+          else if (c === "sge" || c === "uge") { E((c==="sge"?"slt   ":"sltu  ") + T2 + ", " + T1 + ", " + T0); E("xori  " + T2 + ", " + T2 + ", 1"); }
+          else if (c === "sgt" || c === "ugt") E((c==="sgt"?"slt   ":"sltu  ") + T2 + ", " + T1 + ", " + T0);
+          else if (c === "sle" || c === "ule") { E((c==="sle"?"slt   ":"sltu  ") + T2 + ", " + T1 + ", " + T0); E("xori  " + T2 + ", " + T2 + ", 1"); }
+          else if (c === "eq") { E("xor   " + T2 + ", " + T0 + ", " + T1); E("seqz  " + T2 + ", " + T2); }
+          else if (c === "ne") { E("xor   " + T2 + ", " + T0 + ", " + T1); E("snez  " + T2 + ", " + T2); }
+          storeVal(T2, ins.dst); break;
+        }
+        case "select": {
+          loadOp("r1", ins.c); loadOp(T0, ins.a); loadOp(T1, ins.b);
+          E("csel  " + T2 + ", " + T0 + ", " + T1 + ", c1"); storeVal(T2, ins.dst); break;
+        }
+        case "load": {
+          loadOp(T0, ins.addr);
+          const ldop = { i8:"lbu", i16:"lhu", i32:"lw", i64:"ld", ptr:"ld" }[ins.ty] || "ld";
+          E(ldop + (ldop.length===3?"   ":"    ") + T1 + ", 0(" + T0 + ")"); storeVal(T1, ins.dst); break;
+        }
+        case "store": {
+          loadOp(T0, ins.val); loadOp(T1, ins.addr);
+          const stop = { i8:"sb", i16:"sh", i32:"sw", i64:"sd", ptr:"sd" }[ins.ty] || "sd";
+          E(stop + "    " + T0 + ", 0(" + T1 + ")"); break;
+        }
+        case "gep": {
+          const { offConst, terms } = gepParts(ins.typeTok, ins.idxs, mod.types);
+          loadOp(T0, ins.base);
+          for (const tm of terms) {
+            loadOp(T1, tm.v);
+            if (tm.stride !== 1) { loadImm(T2, tm.stride); E("mul   " + T1 + ", " + T1 + ", " + T2); }
+            E("add   " + T0 + ", " + T0 + ", " + T1);
+          }
+          if (offConst) { loadImm(T1, offConst); E("add   " + T0 + ", " + T0 + ", " + T1); }
+          storeVal(T0, ins.dst); break;
+        }
+        case "zext": case "sext": case "trunc": { loadOp(T0, ins.a); storeVal(T0, ins.dst); break; }
+        case "call": {
+          if (ins.callee.startsWith("llvm.")) {
+            const nm = ins.callee;
+            const a0 = ins.args[0] ? ins.args[0].v : "0";
+            const a1 = ins.args[1] ? ins.args[1].v : "0";
+            if (nm.startsWith("llvm.abs")) {
+              loadOp(T0, a0); E("slt   r1, " + T0 + ", r0"); E("neg   " + T1 + ", " + T0);
+              E("csel  " + T2 + ", " + T1 + ", " + T0 + ", c1"); storeVal(T2, ins.dst);
+            } else if (nm.includes("max") || nm.includes("min")) {
+              const signed = nm.includes("smax") || nm.includes("smin");
+              const isMax = nm.includes("max");
+              const cmp = signed ? "slt" : "sltu";
+              loadOp(T0, a0); loadOp(T1, a1);
+              if (isMax) { E(cmp + "   r1, " + T0 + ", " + T1); E("csel  " + T2 + ", " + T1 + ", " + T0 + ", c1"); }
+              else { E(cmp + "   r1, " + T1 + ", " + T0); E("csel  " + T2 + ", " + T0 + ", " + T1 + ", c1"); }
+              storeVal(T2, ins.dst);
+            } else if (nm.startsWith("llvm.ctlz")) { loadOp(T0, a0); E("clz   " + T2 + ", " + T0); storeVal(T2, ins.dst); }
+            else if (nm.startsWith("llvm.cttz")) { loadOp(T0, a0); E("ctz   " + T2 + ", " + T0); storeVal(T2, ins.dst); }
+            else if (nm.startsWith("llvm.ctpop")) { loadOp(T0, a0); E("cpop  " + T2 + ", " + T0); storeVal(T2, ins.dst); }
+            else if (nm.startsWith("llvm.bswap")) { loadOp(T0, a0); E("rev8  " + T2 + ", " + T0); storeVal(T2, ins.dst); }
+            else if (nm.startsWith("llvm.memcpy") || nm.startsWith("llvm.memset")) {
+              // 走库函数：memcpy/memset 由桩提供
+              const fn = nm.startsWith("llvm.memcpy") ? "memcpy" : "memset";
+              const aa = ins.args.map(x => x.v);
+              loadOp(ARG[0], aa[0]); loadOp(ARG[1], aa[1]); loadOp(ARG[2], aa[2] || "0");
+              E("bl    " + fn);
+            }
+            break;
+          }
+          ins.args.forEach((a, i) => { if (i < 8) loadOp(ARG[i], a.v); });
+          E("bl    " + ins.callee);
+          if (ins.dst) storeVal(RET, ins.dst);
+          break;
+        }
+        case "ret": { if (ins.val) loadOp(RET, ins.val); E("b     " + L("epi")); break; }
+        case "br": emitEdge(bb.label, ins.target); E("b     " + L(ins.target)); break;
+        case "brcond": {
+          loadOp(T0, ins.cond);
+          E("bnez  " + T0 + ", " + L("e" + bb.label + "_" + ins.t));
+          emitEdge(bb.label, ins.f); E("b     " + L(ins.f));
+          out.push(L("e" + bb.label + "_" + ins.t) + ":");
+          emitEdge(bb.label, ins.t); E("b     " + L(ins.t)); break;
+        }
+        case "switch": {
+          loadOp(T0, ins.val);
+          const seen = [];
+          ins.cases.forEach((c, i) => {
+            const cl = L("sw" + bb.label + "_" + i);
+            loadImm(T1, Number(c.val));
+            E("beq   " + T0 + ", " + T1 + ", " + cl);
+          });
+          E("b     " + L(ins.def));
+          ins.cases.forEach((c, i) => {
+            out.push(L("sw" + bb.label + "_" + i) + ":");
+            emitEdge(bb.label, c.label);
+            E("b     " + L(c.label));
+          });
+          break;
+        }
+        case "unreachable": break;
+        default: break;
+      }
+    }
+  }
+  out.push(L("epi") + ":");
+  if (hasCall) E("ld    ra, " + (frame - 8) + "(sp)");
+  if (frame <= 2047) E("addi  sp, sp, " + frame); else { loadImm(T2, frame); E("add  sp, sp, " + T2); }
+  E("jr    ra, 0");
+  return out.join("\n") + "\n";
+}
+
+
+// ---------------- 数据段 ----------------
+export function emitData(mod) {
+  const l = [];
+  l.push(".data");
+  for (const g of mod.globals) {
+    const name = g.name.slice(1);
+    if (g.isStr) {
+      l.push(name + ":");
+      l.push("  .byte " + g.strBytes.join(", "));
+      continue;
+    }
+    const sz = g.size;
+    l.push(name + ":");
+    const v = /^-?\d+$/.test(g.init) ? Number(g.init) : 0;
+    const nw = Math.ceil(sz / 8);
+    const words = [];
+    for (let i = 0; i < nw; i++) words.push(i === 0 ? v : 0);
+    l.push("  .quad " + words.join(", "));
+  }
+  return l.join("\n") + "\n";
+}
+
+// ---------------- 驱动 ----------------
+export function compileModule(irText) {
+  const mod = parseModule(irText);
+  let out = emitData(mod);
+  out += ".text\n";
+  for (const f of mod.funcs) out += codegen(f, mod);
+  return out;
+}
+if (process.argv[2]) {
+  const ir = readFileSync(process.argv[2], "utf8");
+  const asm = compileModule(ir);
+  if (process.argv[3]) writeFileSync(process.argv[3], asm); else process.stdout.write(asm);
+}

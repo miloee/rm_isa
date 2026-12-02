@@ -1,0 +1,17 @@
+# 这个仓库只发布 RM 相关内容，工作区里的其它目录一律不跟踪
+/*
+!/.gitignore
+!/README.md
+!/RM-README.adoc
+!/RM-ISA-Manual.adoc
+!/RM-Encoding-Table.adoc
+!/RM-Test-Vectors.csv
+!/RM-Compiler/
+!/RM-Tools/
+!/llvm-target/
+
+# 构建产物与依赖
+RM-Compiler/build/
+**/node_modules/
+*.o
+*.elf

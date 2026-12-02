@@ -1,0 +1,574 @@
+= RM 完整编码表
+:doctype: book
+:revnumber: 0.6
+:revdate: 2026-12-01
+:toc: left
+:toclevels: 2
+:lang: zh-CN
+
+本表由编码脚本从指令数据库生成。语义使用手册 3.8 节的记号。
+
+NOTE: 示例统一取 rd = r8、rs1 = r9、rs2 = r10（单目指令为 0）、imm = 16、偏移 = +16 字节、条件寄存器 = c1。
+
+== 整数算术
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| add | R | 0x0 | 0x0 | rd = rs1 + rs2 | 0x20928000
+| sub | R | 0x0 | 0x1 | rd = rs1 - rs2 | 0x20928080
+| and | R | 0x0 | 0x2 | rd = rs1 & rs2 | 0x20928100
+| or | R | 0x0 | 0x3 | rd = rs1 \| rs2 | 0x20928180
+| xor | R | 0x0 | 0x4 | rd = rs1 ^ rs2 | 0x20928200
+| nor | R | 0x0 | 0x5 | rd = ~(rs1 \| rs2) | 0x20928280
+| sll | R | 0x0 | 0x6 | rd = rs1 << (rs2 & 63) | 0x20928300
+| srl | R | 0x0 | 0x7 | rd = rs1 >> (rs2 & 63) | 0x20928380
+| sra | R | 0x0 | 0x8 | 算术右移 | 0x20928400
+| slt | R | 0x0 | 0x9 | 有符号 rs1 < rs2 ? 1 : 0 | 0x20928480
+| sltu | R | 0x0 | 0xa | 无符号 rs1 < rs2 ? 1 : 0 | 0x20928500
+| mul | R | 0x0 | 0xb | 乘积低 64 位 | 0x20928580
+| mulh | R | 0x0 | 0xc | 有符号乘积高 64 位 | 0x20928600
+| mulhu | R | 0x0 | 0xd | 无符号乘积高 64 位 | 0x20928680
+| mulhsu | R | 0x0 | 0xe | 混合乘积高 64 位 | 0x20928700
+| div | R | 0x0 | 0xf | 有符号商 | 0x20928780
+| divu | R | 0x0 | 0x10 | 无符号商 | 0x20928800
+| rem | R | 0x0 | 0x11 | 有符号余数 | 0x20928880
+| remu | R | 0x0 | 0x12 | 无符号余数 | 0x20928900
+| addw | R | 0x0 | 0x13 | 符号扩展(32 位和) | 0x20928980
+| subw | R | 0x0 | 0x14 | 符号扩展(32 位差) | 0x20928a00
+| sllw | R | 0x0 | 0x15 | 32 位左移，符号扩展 | 0x20928a80
+| srlw | R | 0x0 | 0x16 | 32 位右移，符号扩展 | 0x20928b00
+| sraw | R | 0x0 | 0x17 | 32 位算术右移 | 0x20928b80
+| mulw | R | 0x0 | 0x18 | 32 位乘积 | 0x20928c00
+| divw | R | 0x0 | 0x19 | 32 位商 | 0x20928c80
+| divuw | R | 0x0 | 0x1a | 32 位无符号商 | 0x20928d00
+| remw | R | 0x0 | 0x1b | 32 位余数 | 0x20928d80
+| remuw | R | 0x0 | 0x1c | 32 位无符号余数 | 0x20928e00
+| slli | R | 0x0 | 0x1d | rd = rs1 << shamt | 0x20910e80
+| srli | R | 0x0 | 0x1e | rd = rs1 >> shamt | 0x20910f00
+| srai | R | 0x0 | 0x1f | 算术右移 shamt | 0x20910f80
+|===
+
+== 位操作
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| clz | R | 0x1 | 0x0 | 前导零 | 0x20900001
+| ctz | R | 0x1 | 0x1 | 尾随零 | 0x20900081
+| cpop | R | 0x1 | 0x2 | 置位数 | 0x20900101
+| rev8 | R | 0x1 | 0x3 | 字节序翻转 | 0x20900181
+| rev16 | R | 0x1 | 0x4 | 16 位内字节翻转 | 0x20900201
+| rol | R | 0x1 | 0x5 | 循环左移 | 0x20928281
+| ror | R | 0x1 | 0x6 | 循环右移 | 0x20928301
+| andn | R | 0x1 | 0x7 | rs1 & ~rs2 | 0x20928381
+| orn | R | 0x1 | 0x8 | rs1 \| ~rs2 | 0x20928401
+| xnor | R | 0x1 | 0x9 | ~(rs1 ^ rs2) | 0x20928481
+| min | R | 0x1 | 0xa | 有符号取小 | 0x20928501
+| max | R | 0x1 | 0xb | 有符号取大 | 0x20928581
+| minu | R | 0x1 | 0xc | 无符号取小 | 0x20928601
+| maxu | R | 0x1 | 0xd | 无符号取大 | 0x20928681
+| sext.b | R | 0x1 | 0xe | 符号扩展低 8 位 | 0x20900701
+| sext.h | R | 0x1 | 0xf | 符号扩展低 16 位 | 0x20900781
+| zext.b | R | 0x1 | 0x10 | 零扩展低 8 位 | 0x20900801
+| zext.h | R | 0x1 | 0x11 | 零扩展低 16 位 | 0x20900881
+| orc.b | R | 0x1 | 0x12 | 字节非零归约 | 0x20900901
+| pack | R | 0x1 | 0x13 | 低半字打包 | 0x20928981
+| packh | R | 0x1 | 0x14 | 高低半字打包 | 0x20928a01
+| bset | R | 0x1 | 0x15 | 置位 | 0x20928a81
+| bclr | R | 0x1 | 0x16 | 清位 | 0x20928b01
+| binv | R | 0x1 | 0x17 | 翻转位 | 0x20928b81
+| bext | R | 0x1 | 0x18 | 取位 | 0x20928c01
+| bseti | R | 0x1 | 0x19 | 置位（立即数） | 0x20910c81
+| bclri | R | 0x1 | 0x1a | 清位（立即数） | 0x20910d01
+| binvi | R | 0x1 | 0x1b | 翻转位（立即数） | 0x20910d81
+| bexti | R | 0x1 | 0x1c | 取位（立即数） | 0x20910e01
+|===
+
+== 单目运算
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| mv | R | 0x2 | 0x0 | rd = rs1 | 0x20900002
+| neg | R | 0x2 | 0x1 | rd = -rs1 | 0x20900082
+| not | R | 0x2 | 0x2 | rd = ~rs1 | 0x20900102
+| sltz | R | 0x2 | 0x3 | rs1 < 0 | 0x20900182
+| sgtz | R | 0x2 | 0x4 | rs1 > 0 | 0x20900202
+| seqz | R | 0x2 | 0x5 | rs1 == 0 | 0x20900282
+| snez | R | 0x2 | 0x6 | rs1 != 0 | 0x20900302
+|===
+
+== 条件执行
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| csel | R | 0x3 | 0x8 | rd = (c[cr] 异或 inv) ? rs1 : rs2 | 0x20928403
+| cmov | R | 0x3 | 0x11 | 条件为真时 rd = rs1，否则不变（两地址） | 0x20900883
+| cseli | I | 0x52 | 0x0 | rd = c[cr] ? rs1 : sx(imm8, 8) | 0x20910552
+|===
+
+== 系统指令
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| ecall | R | 0x4 | 0x0 | 系统调用 | 0x00000004
+| ebreak | R | 0x4 | 0x1 | 断点 | 0x00000084
+| wfi | R | 0x4 | 0x2 | 等待中断 | 0x00000104
+| fence | R | 0x4 | 0x3 | 内存屏障 | 0x00000184
+| fence.i | R | 0x4 | 0x4 | 指令流同步 | 0x00000204
+| pause | R | 0x4 | 0x5 | 自旋提示 | 0x00000284
+| rdcycle | R | 0x4 | 0x6 | 读周期计数 | 0x00000304
+| rdtime | R | 0x4 | 0x7 | 读时间计数 | 0x00000384
+| csrrw | I | 0x40 | 0x0 | CSR 访问 | 0x20910040
+| csrrs | I | 0x41 | 0x0 | CSR 访问 | 0x20910041
+| csrrc | I | 0x42 | 0x0 | CSR 访问 | 0x20910042
+| csrrwi | I | 0x43 | 0x0 | CSR 访问 | 0x20910043
+| csrrsi | I | 0x44 | 0x0 | CSR 访问 | 0x20910044
+| csrrci | I | 0x45 | 0x0 | CSR 访问 | 0x20910045
+|===
+
+== 索引访存
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| lbx | R | 0x5 | 0x0 | 符号扩展字节，地址 = rs1 + rs2×(访问宽度) | 0x20928005
+| lbux | R | 0x5 | 0x1 | 零扩展字节，地址 = rs1 + rs2×(访问宽度) | 0x20928085
+| lhx | R | 0x5 | 0x2 | 半字，地址 = rs1 + rs2×(访问宽度) | 0x20928105
+| lhux | R | 0x5 | 0x3 | 零扩展半字，地址 = rs1 + rs2×(访问宽度) | 0x20928185
+| lwx | R | 0x5 | 0x4 | 字，地址 = rs1 + rs2×(访问宽度) | 0x20928205
+| lwux | R | 0x5 | 0x5 | 零扩展字，地址 = rs1 + rs2×(访问宽度) | 0x20928285
+| ldx | R | 0x5 | 0x6 | 双字，地址 = rs1 + rs2×(访问宽度) | 0x20928305
+| sbx | R | 0x6 | 0x0 | 字节 | 0x28920006
+| shx | R | 0x6 | 0x1 | 半字 | 0x28920086
+| swx | R | 0x6 | 0x2 | 字 | 0x28920106
+| sdx | R | 0x6 | 0x3 | 双字 | 0x28920186
+|===
+
+== 原子操作
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| amoadd.d | R | 0x7 | 0x0 | 原子加：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24007
+| amoadd.w | R | 0x7 | 0x1 | 原子加：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24087
+| amoswap.d | R | 0x7 | 0x2 | 原子交换：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24107
+| amoswap.w | R | 0x7 | 0x3 | 原子交换：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24187
+| amoand.d | R | 0x7 | 0x4 | 原子与：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24207
+| amoand.w | R | 0x7 | 0x5 | 原子与：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24287
+| amoor.d | R | 0x7 | 0x6 | 原子或：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24307
+| amoor.w | R | 0x7 | 0x7 | 原子或：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24387
+| amoxor.d | R | 0x7 | 0x8 | 原子异或：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24407
+| amoxor.w | R | 0x7 | 0x9 | 原子异或：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24487
+| amomin.d | R | 0x7 | 0xa | 原子取小：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24507
+| amomin.w | R | 0x7 | 0xb | 原子取小：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24587
+| amomax.d | R | 0x7 | 0xc | 原子取大：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24607
+| amomax.w | R | 0x7 | 0xd | 原子取大：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24687
+| amominu.d | R | 0x7 | 0xe | 原子无符号取小：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24707
+| amominu.w | R | 0x7 | 0xf | 原子无符号取小：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24787
+| amomaxu.d | R | 0x7 | 0x10 | 原子无符号取大：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24807
+| amomaxu.w | R | 0x7 | 0x11 | 原子无符号取大：rd = 旧值，rs2 为数据，rs1 为地址 | 0x20a24887
+| famoadd.s | R | 0x7 | 0x12 | 浮点原子加：fd = 旧值 | 0x20a24907
+| famoswap.s | R | 0x7 | 0x14 | 浮点原子交换 | 0x20a24a07
+| famoadd.d | R | 0x7 | 0x13 | 浮点原子加：fd = 旧值 | 0x20a24987
+| famoswap.d | R | 0x7 | 0x15 | 浮点原子交换 | 0x20a24a87
+| cas.d | R | 0x8 | 0x0 | 比较交换：rd 存期望值，成功则写 rs2，rd = 旧值 | 0x20a24008
+| cas.w | R | 0x8 | 0x10 | 比较交换：rd 存期望值，成功则写 rs2，rd = 旧值 | 0x20a24808
+|===
+
+== 成对访存
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| ldp | P | 0x9 | — | rd = mem[base+imm]，rd+1 = mem[base+imm+8]；rd… | 0xb1200009
+| stp | P | 0xa | — | mem[base+imm] = rd，mem[base+imm+8] = rd+1 | 0xb120000a
+|===
+
+== 浮点算术
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| fadd.s | R | 0xb | 0x0 | 加法 | 0x2092800b
+| fsub.s | R | 0xb | 0x1 | 减法 | 0x2092808b
+| fmul.s | R | 0xb | 0x2 | 乘法 | 0x2092810b
+| fdiv.s | R | 0xb | 0x3 | 除法 | 0x2092818b
+| fmin.s | R | 0xb | 0x4 | 取小 | 0x2092820b
+| fmax.s | R | 0xb | 0x5 | 取大 | 0x2092828b
+| fsgnj.s | R | 0xb | 0x6 | 符号注入 | 0x2092830b
+| fsgnjn.s | R | 0xb | 0x7 | 符号注入取反 | 0x2092838b
+| fsgnjx.s | R | 0xb | 0x8 | 符号注入异或 | 0x2092840b
+| fsqrt.s | R | 0xb | 0x9 | 平方根 | 0x2090048b
+| fadd.d | R | 0xc | 0x0 | 加法 | 0x2092800c
+| fsub.d | R | 0xc | 0x1 | 减法 | 0x2092808c
+| fmul.d | R | 0xc | 0x2 | 乘法 | 0x2092810c
+| fdiv.d | R | 0xc | 0x3 | 除法 | 0x2092818c
+| fmin.d | R | 0xc | 0x4 | 取小 | 0x2092820c
+| fmax.d | R | 0xc | 0x5 | 取大 | 0x2092828c
+| fsgnj.d | R | 0xc | 0x6 | 符号注入 | 0x2092830c
+| fsgnjn.d | R | 0xc | 0x7 | 符号注入取反 | 0x2092838c
+| fsgnjx.d | R | 0xc | 0x8 | 符号注入异或 | 0x2092840c
+| fsqrt.d | R | 0xc | 0x9 | 平方根 | 0x2090048c
+| fadd.h | R | 0xd | 0x0 | 加法 | 0x2092800d
+| fsub.h | R | 0xd | 0x1 | 减法 | 0x2092808d
+| fmul.h | R | 0xd | 0x2 | 乘法 | 0x2092810d
+| fdiv.h | R | 0xd | 0x3 | 除法 | 0x2092818d
+| fmin.h | R | 0xd | 0x4 | 取小 | 0x2092820d
+| fmax.h | R | 0xd | 0x5 | 取大 | 0x2092828d
+| fsgnj.h | R | 0xd | 0x6 | 符号注入 | 0x2092830d
+| fsgnjn.h | R | 0xd | 0x7 | 符号注入取反 | 0x2092838d
+| fsgnjx.h | R | 0xd | 0x8 | 符号注入异或 | 0x2092840d
+| fsqrt.h | R | 0xd | 0x9 | 平方根 | 0x2090048d
+| fadd.bf | R | 0xe | 0x0 | 加法 | 0x2092800e
+| fsub.bf | R | 0xe | 0x1 | 减法 | 0x2092808e
+| fmul.bf | R | 0xe | 0x2 | 乘法 | 0x2092810e
+| fdiv.bf | R | 0xe | 0x3 | 除法 | 0x2092818e
+| fmin.bf | R | 0xe | 0x4 | 取小 | 0x2092820e
+| fmax.bf | R | 0xe | 0x5 | 取大 | 0x2092828e
+| fsgnj.bf | R | 0xe | 0x6 | 符号注入 | 0x2092830e
+| fsgnjn.bf | R | 0xe | 0x7 | 符号注入取反 | 0x2092838e
+| fsgnjx.bf | R | 0xe | 0x8 | 符号注入异或 | 0x2092840e
+| fsqrt.bf | R | 0xe | 0x9 | 平方根 | 0x2090048e
+| fadd.e4m3 | R | 0xf | 0x0 | 加法 | 0x2092800f
+| fsub.e4m3 | R | 0xf | 0x1 | 减法 | 0x2092808f
+| fmul.e4m3 | R | 0xf | 0x2 | 乘法 | 0x2092810f
+| fdiv.e4m3 | R | 0xf | 0x3 | 除法 | 0x2092818f
+| fmin.e4m3 | R | 0xf | 0x4 | 取小 | 0x2092820f
+| fmax.e4m3 | R | 0xf | 0x5 | 取大 | 0x2092828f
+| fsgnj.e4m3 | R | 0xf | 0x6 | 符号注入 | 0x2092830f
+| fsgnjn.e4m3 | R | 0xf | 0x7 | 符号注入取反 | 0x2092838f
+| fsgnjx.e4m3 | R | 0xf | 0x8 | 符号注入异或 | 0x2092840f
+| fsqrt.e4m3 | R | 0xf | 0x9 | 平方根 | 0x2090048f
+| fadd.e5m2 | R | 0x10 | 0x0 | 加法 | 0x20928010
+| fsub.e5m2 | R | 0x10 | 0x1 | 减法 | 0x20928090
+| fmul.e5m2 | R | 0x10 | 0x2 | 乘法 | 0x20928110
+| fdiv.e5m2 | R | 0x10 | 0x3 | 除法 | 0x20928190
+| fmin.e5m2 | R | 0x10 | 0x4 | 取小 | 0x20928210
+| fmax.e5m2 | R | 0x10 | 0x5 | 取大 | 0x20928290
+| fsgnj.e5m2 | R | 0x10 | 0x6 | 符号注入 | 0x20928310
+| fsgnjn.e5m2 | R | 0x10 | 0x7 | 符号注入取反 | 0x20928390
+| fsgnjx.e5m2 | R | 0x10 | 0x8 | 符号注入异或 | 0x20928410
+| fsqrt.e5m2 | R | 0x10 | 0x9 | 平方根 | 0x20900490
+| fadd.ue5m3 | R | 0x11 | 0x0 | 加法 | 0x20928011
+| fsub.ue5m3 | R | 0x11 | 0x1 | 减法 | 0x20928091
+| fmul.ue5m3 | R | 0x11 | 0x2 | 乘法 | 0x20928111
+| fdiv.ue5m3 | R | 0x11 | 0x3 | 除法 | 0x20928191
+| fmin.ue5m3 | R | 0x11 | 0x4 | 取小 | 0x20928211
+| fmax.ue5m3 | R | 0x11 | 0x5 | 取大 | 0x20928291
+| fsgnj.ue5m3 | R | 0x11 | 0x6 | 符号注入 | 0x20928311
+| fsgnjn.ue5m3 | R | 0x11 | 0x7 | 符号注入取反 | 0x20928391
+| fsgnjx.ue5m3 | R | 0x11 | 0x8 | 符号注入异或 | 0x20928411
+| fsqrt.ue5m3 | R | 0x11 | 0x9 | 平方根 | 0x20900491
+|===
+
+== 浮点 FMA
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| fma.s | R | 0x12 | 0x0 | fd = fd + fs1×fs2 | 0x20928012
+| fms.s | R | 0x12 | 0x1 | fd = fd - fs1×fs2 | 0x20928092
+| fnma.s | R | 0x12 | 0x2 | fd = -(fd + fs1×fs2) | 0x20928112
+| fnms.s | R | 0x12 | 0x3 | fd = -(fd - fs1×fs2) | 0x20928192
+| fma.d | R | 0x13 | 0x0 | fd = fd + fs1×fs2 | 0x20928013
+| fms.d | R | 0x13 | 0x1 | fd = fd - fs1×fs2 | 0x20928093
+| fnma.d | R | 0x13 | 0x2 | fd = -(fd + fs1×fs2) | 0x20928113
+| fnms.d | R | 0x13 | 0x3 | fd = -(fd - fs1×fs2) | 0x20928193
+| fma.h | R | 0x14 | 0x0 | fd = fd + fs1×fs2 | 0x20928014
+| fms.h | R | 0x14 | 0x1 | fd = fd - fs1×fs2 | 0x20928094
+| fnma.h | R | 0x14 | 0x2 | fd = -(fd + fs1×fs2) | 0x20928114
+| fnms.h | R | 0x14 | 0x3 | fd = -(fd - fs1×fs2) | 0x20928194
+| fma.bf | R | 0x15 | 0x0 | fd = fd + fs1×fs2 | 0x20928015
+| fms.bf | R | 0x15 | 0x1 | fd = fd - fs1×fs2 | 0x20928095
+| fnma.bf | R | 0x15 | 0x2 | fd = -(fd + fs1×fs2) | 0x20928115
+| fnms.bf | R | 0x15 | 0x3 | fd = -(fd - fs1×fs2) | 0x20928195
+|===
+
+== 浮点比较
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| feq.s | R | 0x16 | 0x50 | 相等，结果写通用寄存器 0/1 | 0x2092a816
+| flt.s | R | 0x16 | 0x51 | 有序小于，结果写通用寄存器 0/1 | 0x2092a896
+| fle.s | R | 0x16 | 0x52 | 有序小于等于，结果写通用寄存器 0/1 | 0x2092a916
+| fne.s | R | 0x16 | 0x53 | 不等，结果写通用寄存器 0/1 | 0x2092a996
+| fgt.s | R | 0x16 | 0x54 | 大于，结果写通用寄存器 0/1 | 0x2092aa16
+| fge.s | R | 0x16 | 0x55 | 大于等于，结果写通用寄存器 0/1 | 0x2092aa96
+| feq.d | R | 0x16 | 0x60 | 相等，结果写通用寄存器 0/1 | 0x2092b016
+| flt.d | R | 0x16 | 0x61 | 有序小于，结果写通用寄存器 0/1 | 0x2092b096
+| fle.d | R | 0x16 | 0x62 | 有序小于等于，结果写通用寄存器 0/1 | 0x2092b116
+| fne.d | R | 0x16 | 0x63 | 不等，结果写通用寄存器 0/1 | 0x2092b196
+| fgt.d | R | 0x16 | 0x64 | 大于，结果写通用寄存器 0/1 | 0x2092b216
+| fge.d | R | 0x16 | 0x65 | 大于等于，结果写通用寄存器 0/1 | 0x2092b296
+| feq.h | R | 0x16 | 0x30 | 相等，结果写通用寄存器 0/1 | 0x20929816
+| flt.h | R | 0x16 | 0x31 | 有序小于，结果写通用寄存器 0/1 | 0x20929896
+| fle.h | R | 0x16 | 0x32 | 有序小于等于，结果写通用寄存器 0/1 | 0x20929916
+| fne.h | R | 0x16 | 0x33 | 不等，结果写通用寄存器 0/1 | 0x20929996
+| fgt.h | R | 0x16 | 0x34 | 大于，结果写通用寄存器 0/1 | 0x20929a16
+| fge.h | R | 0x16 | 0x35 | 大于等于，结果写通用寄存器 0/1 | 0x20929a96
+| feq.bf | R | 0x16 | 0x40 | 相等，结果写通用寄存器 0/1 | 0x2092a016
+| flt.bf | R | 0x16 | 0x41 | 有序小于，结果写通用寄存器 0/1 | 0x2092a096
+| fle.bf | R | 0x16 | 0x42 | 有序小于等于，结果写通用寄存器 0/1 | 0x2092a116
+| fne.bf | R | 0x16 | 0x43 | 不等，结果写通用寄存器 0/1 | 0x2092a196
+| fgt.bf | R | 0x16 | 0x44 | 大于，结果写通用寄存器 0/1 | 0x2092a216
+| fge.bf | R | 0x16 | 0x45 | 大于等于，结果写通用寄存器 0/1 | 0x2092a296
+| feq.e4m3 | R | 0x16 | 0x0 | 相等，结果写通用寄存器 0/1 | 0x20928016
+| flt.e4m3 | R | 0x16 | 0x1 | 有序小于，结果写通用寄存器 0/1 | 0x20928096
+| fle.e4m3 | R | 0x16 | 0x2 | 有序小于等于，结果写通用寄存器 0/1 | 0x20928116
+| fne.e4m3 | R | 0x16 | 0x3 | 不等，结果写通用寄存器 0/1 | 0x20928196
+| fgt.e4m3 | R | 0x16 | 0x4 | 大于，结果写通用寄存器 0/1 | 0x20928216
+| fge.e4m3 | R | 0x16 | 0x5 | 大于等于，结果写通用寄存器 0/1 | 0x20928296
+| feq.e5m2 | R | 0x16 | 0x10 | 相等，结果写通用寄存器 0/1 | 0x20928816
+| flt.e5m2 | R | 0x16 | 0x11 | 有序小于，结果写通用寄存器 0/1 | 0x20928896
+| fle.e5m2 | R | 0x16 | 0x12 | 有序小于等于，结果写通用寄存器 0/1 | 0x20928916
+| fne.e5m2 | R | 0x16 | 0x13 | 不等，结果写通用寄存器 0/1 | 0x20928996
+| fgt.e5m2 | R | 0x16 | 0x14 | 大于，结果写通用寄存器 0/1 | 0x20928a16
+| fge.e5m2 | R | 0x16 | 0x15 | 大于等于，结果写通用寄存器 0/1 | 0x20928a96
+| feq.ue5m3 | R | 0x16 | 0x20 | 相等，结果写通用寄存器 0/1 | 0x20929016
+| flt.ue5m3 | R | 0x16 | 0x21 | 有序小于，结果写通用寄存器 0/1 | 0x20929096
+| fle.ue5m3 | R | 0x16 | 0x22 | 有序小于等于，结果写通用寄存器 0/1 | 0x20929116
+| fne.ue5m3 | R | 0x16 | 0x23 | 不等，结果写通用寄存器 0/1 | 0x20929196
+| fgt.ue5m3 | R | 0x16 | 0x24 | 大于，结果写通用寄存器 0/1 | 0x20929216
+| fge.ue5m3 | R | 0x16 | 0x25 | 大于等于，结果写通用寄存器 0/1 | 0x20929296
+|===
+
+== 浮点转换
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| fcvt.d.s | R | 0x17 | 0x5c | 浮点格式转换 | 0x20902e17
+| fcvt.h.s | R | 0x17 | 0x56 | 浮点格式转换 | 0x20902b17
+| fcvt.bf.s | R | 0x17 | 0x58 | 浮点格式转换 | 0x20902c17
+| fcvt.e4m3.s | R | 0x17 | 0x50 | 浮点格式转换 | 0x20902817
+| fcvt.e5m2.s | R | 0x17 | 0x52 | 浮点格式转换 | 0x20902917
+| fcvt.ue5m3.s | R | 0x17 | 0x54 | 浮点格式转换 | 0x20902a17
+| fcvt.s.d | R | 0x17 | 0x6a | 浮点格式转换 | 0x20903517
+| fcvt.h.d | R | 0x17 | 0x66 | 浮点格式转换 | 0x20903317
+| fcvt.bf.d | R | 0x17 | 0x68 | 浮点格式转换 | 0x20903417
+| fcvt.e4m3.d | R | 0x17 | 0x60 | 浮点格式转换 | 0x20903017
+| fcvt.e5m2.d | R | 0x17 | 0x62 | 浮点格式转换 | 0x20903117
+| fcvt.ue5m3.d | R | 0x17 | 0x64 | 浮点格式转换 | 0x20903217
+| fcvt.s.h | R | 0x17 | 0x3a | 浮点格式转换 | 0x20901d17
+| fcvt.d.h | R | 0x17 | 0x3c | 浮点格式转换 | 0x20901e17
+| fcvt.bf.h | R | 0x17 | 0x38 | 浮点格式转换 | 0x20901c17
+| fcvt.e4m3.h | R | 0x17 | 0x30 | 浮点格式转换 | 0x20901817
+| fcvt.e5m2.h | R | 0x17 | 0x32 | 浮点格式转换 | 0x20901917
+| fcvt.ue5m3.h | R | 0x17 | 0x34 | 浮点格式转换 | 0x20901a17
+| fcvt.s.bf | R | 0x17 | 0x4a | 浮点格式转换 | 0x20902517
+| fcvt.d.bf | R | 0x17 | 0x4c | 浮点格式转换 | 0x20902617
+| fcvt.h.bf | R | 0x17 | 0x46 | 浮点格式转换 | 0x20902317
+| fcvt.e4m3.bf | R | 0x17 | 0x40 | 浮点格式转换 | 0x20902017
+| fcvt.e5m2.bf | R | 0x17 | 0x42 | 浮点格式转换 | 0x20902117
+| fcvt.ue5m3.bf | R | 0x17 | 0x44 | 浮点格式转换 | 0x20902217
+| fcvt.s.e4m3 | R | 0x17 | 0xa | 浮点格式转换 | 0x20900517
+| fcvt.d.e4m3 | R | 0x17 | 0xc | 浮点格式转换 | 0x20900617
+| fcvt.h.e4m3 | R | 0x17 | 0x6 | 浮点格式转换 | 0x20900317
+| fcvt.bf.e4m3 | R | 0x17 | 0x8 | 浮点格式转换 | 0x20900417
+| fcvt.e5m2.e4m3 | R | 0x17 | 0x2 | 浮点格式转换 | 0x20900117
+| fcvt.ue5m3.e4m3 | R | 0x17 | 0x4 | 浮点格式转换 | 0x20900217
+| fcvt.s.e5m2 | R | 0x17 | 0x1a | 浮点格式转换 | 0x20900d17
+| fcvt.d.e5m2 | R | 0x17 | 0x1c | 浮点格式转换 | 0x20900e17
+| fcvt.h.e5m2 | R | 0x17 | 0x16 | 浮点格式转换 | 0x20900b17
+| fcvt.bf.e5m2 | R | 0x17 | 0x18 | 浮点格式转换 | 0x20900c17
+| fcvt.e4m3.e5m2 | R | 0x17 | 0x10 | 浮点格式转换 | 0x20900817
+| fcvt.ue5m3.e5m2 | R | 0x17 | 0x14 | 浮点格式转换 | 0x20900a17
+| fcvt.s.ue5m3 | R | 0x17 | 0x2a | 浮点格式转换 | 0x20901517
+| fcvt.d.ue5m3 | R | 0x17 | 0x2c | 浮点格式转换 | 0x20901617
+| fcvt.h.ue5m3 | R | 0x17 | 0x26 | 浮点格式转换 | 0x20901317
+| fcvt.bf.ue5m3 | R | 0x17 | 0x28 | 浮点格式转换 | 0x20901417
+| fcvt.e4m3.ue5m3 | R | 0x17 | 0x20 | 浮点格式转换 | 0x20901017
+| fcvt.e5m2.ue5m3 | R | 0x17 | 0x22 | 浮点格式转换 | 0x20901117
+| fcvt.s.w | R | 0x18 | 0x50 | 整数转浮点 | 0x20902818
+| fcvt.w.s | R | 0x18 | 0x52 | 浮点转整数 | 0x20902918
+| fcvt.s.wu | R | 0x18 | 0x54 | 整数转浮点 | 0x20902a18
+| fcvt.wu.s | R | 0x18 | 0x56 | 浮点转整数 | 0x20902b18
+| fcvt.s.l | R | 0x18 | 0x58 | 整数转浮点 | 0x20902c18
+| fcvt.l.s | R | 0x18 | 0x5a | 浮点转整数 | 0x20902d18
+| fcvt.s.lu | R | 0x18 | 0x5c | 整数转浮点 | 0x20902e18
+| fcvt.lu.s | R | 0x18 | 0x5e | 浮点转整数 | 0x20902f18
+| fcvt.d.w | R | 0x18 | 0x60 | 整数转浮点 | 0x20903018
+| fcvt.w.d | R | 0x18 | 0x62 | 浮点转整数 | 0x20903118
+| fcvt.d.wu | R | 0x18 | 0x64 | 整数转浮点 | 0x20903218
+| fcvt.wu.d | R | 0x18 | 0x66 | 浮点转整数 | 0x20903318
+| fcvt.d.l | R | 0x18 | 0x68 | 整数转浮点 | 0x20903418
+| fcvt.l.d | R | 0x18 | 0x6a | 浮点转整数 | 0x20903518
+| fcvt.d.lu | R | 0x18 | 0x6c | 整数转浮点 | 0x20903618
+| fcvt.lu.d | R | 0x18 | 0x6e | 浮点转整数 | 0x20903718
+| fcvt.h.w | R | 0x18 | 0x30 | 整数转浮点 | 0x20901818
+| fcvt.w.h | R | 0x18 | 0x32 | 浮点转整数 | 0x20901918
+| fcvt.h.wu | R | 0x18 | 0x34 | 整数转浮点 | 0x20901a18
+| fcvt.wu.h | R | 0x18 | 0x36 | 浮点转整数 | 0x20901b18
+| fcvt.h.l | R | 0x18 | 0x38 | 整数转浮点 | 0x20901c18
+| fcvt.l.h | R | 0x18 | 0x3a | 浮点转整数 | 0x20901d18
+| fcvt.h.lu | R | 0x18 | 0x3c | 整数转浮点 | 0x20901e18
+| fcvt.lu.h | R | 0x18 | 0x3e | 浮点转整数 | 0x20901f18
+| fcvt.bf.w | R | 0x18 | 0x40 | 整数转浮点 | 0x20902018
+| fcvt.w.bf | R | 0x18 | 0x42 | 浮点转整数 | 0x20902118
+| fcvt.bf.wu | R | 0x18 | 0x44 | 整数转浮点 | 0x20902218
+| fcvt.wu.bf | R | 0x18 | 0x46 | 浮点转整数 | 0x20902318
+| fcvt.bf.l | R | 0x18 | 0x48 | 整数转浮点 | 0x20902418
+| fcvt.l.bf | R | 0x18 | 0x4a | 浮点转整数 | 0x20902518
+| fcvt.bf.lu | R | 0x18 | 0x4c | 整数转浮点 | 0x20902618
+| fcvt.lu.bf | R | 0x18 | 0x4e | 浮点转整数 | 0x20902718
+| fcvt.e4m3.w | R | 0x18 | 0x0 | 整数转浮点 | 0x20900018
+| fcvt.w.e4m3 | R | 0x18 | 0x2 | 浮点转整数 | 0x20900118
+| fcvt.e4m3.wu | R | 0x18 | 0x4 | 整数转浮点 | 0x20900218
+| fcvt.wu.e4m3 | R | 0x18 | 0x6 | 浮点转整数 | 0x20900318
+| fcvt.e4m3.l | R | 0x18 | 0x8 | 整数转浮点 | 0x20900418
+| fcvt.l.e4m3 | R | 0x18 | 0xa | 浮点转整数 | 0x20900518
+| fcvt.e4m3.lu | R | 0x18 | 0xc | 整数转浮点 | 0x20900618
+| fcvt.lu.e4m3 | R | 0x18 | 0xe | 浮点转整数 | 0x20900718
+| fcvt.e5m2.w | R | 0x18 | 0x10 | 整数转浮点 | 0x20900818
+| fcvt.w.e5m2 | R | 0x18 | 0x12 | 浮点转整数 | 0x20900918
+| fcvt.e5m2.wu | R | 0x18 | 0x14 | 整数转浮点 | 0x20900a18
+| fcvt.wu.e5m2 | R | 0x18 | 0x16 | 浮点转整数 | 0x20900b18
+| fcvt.e5m2.l | R | 0x18 | 0x18 | 整数转浮点 | 0x20900c18
+| fcvt.l.e5m2 | R | 0x18 | 0x1a | 浮点转整数 | 0x20900d18
+| fcvt.e5m2.lu | R | 0x18 | 0x1c | 整数转浮点 | 0x20900e18
+| fcvt.lu.e5m2 | R | 0x18 | 0x1e | 浮点转整数 | 0x20900f18
+| fcvt.ue5m3.w | R | 0x18 | 0x20 | 整数转浮点 | 0x20901018
+| fcvt.w.ue5m3 | R | 0x18 | 0x22 | 浮点转整数 | 0x20901118
+| fcvt.ue5m3.wu | R | 0x18 | 0x24 | 整数转浮点 | 0x20901218
+| fcvt.wu.ue5m3 | R | 0x18 | 0x26 | 浮点转整数 | 0x20901318
+| fcvt.ue5m3.l | R | 0x18 | 0x28 | 整数转浮点 | 0x20901418
+| fcvt.l.ue5m3 | R | 0x18 | 0x2a | 浮点转整数 | 0x20901518
+| fcvt.ue5m3.lu | R | 0x18 | 0x2c | 整数转浮点 | 0x20901618
+| fcvt.lu.ue5m3 | R | 0x18 | 0x2e | 浮点转整数 | 0x20901718
+|===
+
+== 浮点搬移
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| fmv.x.w | R | 0x19 | 0x0 | f32 位模式到 GPR | 0x20900019
+| fmv.w.x | R | 0x19 | 0x1 | GPR 低 32 位到 f32 | 0x20900099
+| fmv.x.d | R | 0x19 | 0x2 | f64 位模式到 GPR | 0x20900119
+| fmv.d.x | R | 0x19 | 0x3 | GPR 到 f64 | 0x20900199
+| fmv.x.h | R | 0x19 | 0x4 | f16 位模式到 GPR | 0x20900219
+| fmv.h.x | R | 0x19 | 0x5 | GPR 到 f16 | 0x20900299
+| fclass.s | R | 0x19 | 0x6 | f32 分类 | 0x20900319
+| fclass.d | R | 0x19 | 0x7 | f64 分类 | 0x20900399
+| fclass.h | R | 0x19 | 0x8 | f16 分类 | 0x20900419
+| fclass.bf16 | R | 0x19 | 0x9 | bf16 分类 | 0x20900499
+| fli | R | 0x19 | 0xa | 浮点立即数 | 0x20900519
+|===
+
+== 立即数算术
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| addi | I | 0x2e | 0x0 | 加立即数 | 0x209ff82e
+| andi | I | 0x2f | 0x0 | 与立即数 | 0x209ff82f
+| ori | I | 0x30 | 0x0 | 或立即数 | 0x209ff830
+| xori | I | 0x31 | 0x0 | 异或立即数 | 0x209ff831
+| slti | I | 0x32 | 0x0 | 有符号比较立即数 | 0x209ff832
+| sltiu | I | 0x33 | 0x0 | 无符号比较立即数 | 0x209ff833
+| addiw | I | 0x34 | 0x0 | 32 位加立即数 | 0x209ff834
+|===
+
+== 标量访存
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| lb | I | 0x35 | 0x0 | 符号扩展字节，地址 = rs1 + imm12 | 0x20901035
+| lbu | I | 0x36 | 0x0 | 零扩展字节，地址 = rs1 + imm12 | 0x20901036
+| lh | I | 0x37 | 0x0 | 符号扩展半字，地址 = rs1 + imm12 | 0x20901037
+| lhu | I | 0x38 | 0x0 | 零扩展半字，地址 = rs1 + imm12 | 0x20901038
+| lw | I | 0x39 | 0x0 | 符号扩展字，地址 = rs1 + imm12 | 0x20901039
+| lwu | I | 0x3a | 0x0 | 零扩展字，地址 = rs1 + imm12 | 0x2090103a
+| ld | I | 0x3b | 0x0 | 双字，地址 = rs1 + imm12 | 0x2090103b
+| sb | I | 0x3c | 0x0 | 存储字节 | 0x2890103c
+| sh | I | 0x3d | 0x0 | 存储半字 | 0x2890103d
+| sw | I | 0x3e | 0x0 | 存储字 | 0x2890103e
+| sd | I | 0x3f | 0x0 | 存储双字 | 0x2890103f
+|===
+
+== 浮点访存
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| flb8 | I | 0x46 | 0x0 | 加载 fp8 | 0x20901046
+| flh | I | 0x47 | 0x0 | 加载 f16/bf16 | 0x20901047
+| flw | I | 0x48 | 0x0 | 加载 f32 | 0x20901048
+| fld | I | 0x49 | 0x0 | 加载 f64 | 0x20901049
+| fsb8 | I | 0x4a | 0x0 | 存储 fp8 | 0x2890104a
+| fsh | I | 0x4b | 0x0 | 存储 f16/bf16 | 0x2890104b
+| fsw | I | 0x4c | 0x0 | 存储 f32 | 0x2890104c
+| fsd | I | 0x4d | 0x0 | 存储 f64 | 0x2890104d
+|===
+
+== 浮点控制
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| frcsr | I | 0x4e | 0x0 | 读 fcsr | 0x2000004e
+| fscsr | I | 0x4f | 0x0 | 写 fcsr | 0x2000004f
+| frrm | I | 0x50 | 0x0 | 读舍入模式 | 0x20000050
+| frflags | I | 0x51 | 0x0 | 读异常标志 | 0x20000051
+|===
+
+== 条件分支
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| beq | B2 | 0x58 | — | 相等，直接比较两寄存器，±16KB | 0x20900258
+| bne | B2 | 0x59 | — | 不等，直接比较两寄存器，±16KB | 0x20900259
+| blt | B2 | 0x5a | — | 有符号小于，直接比较两寄存器，±16KB | 0x2090025a
+| bge | B2 | 0x5b | — | 有符号大于等于，直接比较两寄存器，±16KB | 0x2090025b
+| bltu | B2 | 0x5c | — | 无符号小于，直接比较两寄存器，±16KB | 0x2090025c
+| bgeu | B2 | 0x5d | — | 无符号大于等于，直接比较两寄存器，±16KB | 0x2090025d
+| bgt | B2 | 0x5e | — | 有符号大于，直接比较两寄存器，±16KB | 0x2090025e
+| ble | B2 | 0x5f | — | 有符号小于等于，直接比较两寄存器，±16KB | 0x2090025f
+| bgtu | B2 | 0x60 | — | 无符号大于，直接比较两寄存器，±16KB | 0x20900260
+| bleu | B2 | 0x61 | — | 无符号小于等于，直接比较两寄存器，±16KB | 0x20900261
+| beqz | B1 | 0x62 | — | 等于零，±1MB | 0x20000262
+| bnez | B1 | 0x63 | — | 不等于零，±1MB | 0x20000263
+| bltz | B1 | 0x64 | — | 小于零，±1MB | 0x20000264
+| bgez | B1 | 0x65 | — | 大于等于零，±1MB | 0x20000265
+| blez | B1 | 0x66 | — | 小于等于零，±1MB | 0x20000266
+| bgtz | B1 | 0x67 | — | 大于零，±1MB | 0x20000267
+|===
+
+== 跳转
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| b | J | 0x68 | — | PC = PC + off25×4，±64MB | 0x00002068
+| bl | J | 0x69 | — | ra = PC+4；跳转，±64MB | 0x00000469
+| jirl | B2 | 0x6a | — | rd = PC+4；PC = rs + off13×4 | 0x4090016a
+| jr | B1 | 0x6b | — | PC = rs + off19×4，无链接 | 0x4000006b
+| ret | B1 | 0x72 | — | PC = ra（r16），专用返回 | 0x40000072
+|===
+
+== 位测试分支
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| tbz | BT | 0x6c | — | 第 bit 位为 0 则跳转 | 0x2050026c
+| tbnz | BT | 0x6d | — | 第 bit 位为 1 则跳转 | 0x2050026d
+|===
+
+== 常量构造
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 格式 | major | funct | 语义 | 示例编码
+| lu12i | U | 0x6e | — | rd = 符号扩展(imm19×2^12) | 0x2091a2ee
+| auipc | U | 0x6f | — | rd = PC + 符号扩展(imm19×2^12) | 0x2000086f
+| movz | MZ | 0x70 | 0x0 | rd = imm16 << (sh×16) | 0x22fbbd70
+| movk | MZ | 0x71 | 0x0 | rd 的 16 位块 = imm16 | 0x2048d371
+|===
