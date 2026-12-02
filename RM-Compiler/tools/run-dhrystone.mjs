@@ -5,6 +5,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { assemble } from "../asm-shim.mjs";
+import { mergeIR } from "./merge-ir.mjs";
+import { readdirSync } from "node:fs";
 
 const NL = String.fromCharCode(10);
 const HERE = dirname(fileURLToPath(import.meta.url));   // RM-Compiler/tools
@@ -12,6 +14,8 @@ const ROOT = resolve(HERE, "..");                        // RM-Compiler
 const TOOLS = resolve(ROOT, "..", "RM-Tools");           // RM-Tools
 const MAX = Number(process.argv[2] || 20000000);
 
+const lls = readdirSync(resolve(ROOT, "build")).filter(f => f.endsWith(".ll") && f !== "merged.ll").sort().map(f => resolve(ROOT, "build", f));
+mergeIR(lls, resolve(ROOT, "build/merged.ll"));
 execFileSync(process.execPath, [resolve(ROOT, "rmcc.mjs"), resolve(ROOT, "build/merged.ll"), resolve(ROOT, "build/dhry.s")]);
 
 const body = readFileSync(resolve(ROOT, "build/dhry.s"), "utf8") + NL + readFileSync(resolve(ROOT, "lib/printf.s"), "utf8");

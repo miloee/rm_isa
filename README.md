@@ -13,7 +13,8 @@
 | `RM-Test-Vectors.csv` | 编码测试向量 |
 | `RM-Compiler/` | 自研编译器后端：LLVM IR → RM 汇编（含条件执行 pass） |
 | `RM-Tools/` | 汇编器 + 模拟器（`asm.mjs` / `iss.cjs`） |
-| `llvm-target/RM/` | 曾经尝试的 LLVM 官方后端（已放弃，留作参考） |
+| `llvm-target/RM/` | 旧 LLVM 官方后端骨架（12-01 放弃，留作参考） |
+| `llvm-target/RM-mc/` | 新 MC 层 TableGen 骨架（探索中，未注册进 LLVM build） |
 
 ## 流水线
 
@@ -53,13 +54,28 @@ node RM-Compiler/tests/run.mjs        # 端到端 + 条件执行 pass
 node RM-Compiler/tests/data-test.mjs  # 全局/字符串/结构体/switch/printf
 node RM-Tools/tests.cjs               # 指令级 10 项
 node RM-Compiler/tools/run-dhrystone.mjs   # dhrystone 全流程
+node RM-Compiler/tools/run-coremark.mjs    # CoreMark（需先 build-coremark.sh）
+node RM-Compiler/tools/run-linpack.mjs     # Linpack（需先 build-linpack.sh）
 ```
+
+> 当前是 **clang 前端 + 自研 rmcc 后端 + 自研 ISS** 的可用链路。
+> 完整 LLVM 官方 target 的计划见 [`docs/RM-完整LLVM计划.md`](docs/RM-完整LLVM计划.md)；
+> 目前只有探索性骨架（`llvm-target/RM-mc/` 与 WSL 里的 Triple 补丁），尚未接入构建。按用户 12-06 指令暂停大活、先整理文档。
 
 ## 当前状态
 
-- dhrystone 2.0 跑通：461,460 步正常停机，全部校验值正确（含 `Int_1_Loc`/`Int_2_Loc`/`Int_3_Loc`）。
+**三个基准全部跑通并校验通过**（clang 前端 + 自研 rmcc 后端 + 自研 ISS；2026-12-02）：
+
+| 基准 | 配置 | ISS 步数 | 校验结果 |
+|---|---|---|---|
+| dhrystone 2.0 | 100 runs | 528,296 | Int_Glob=5、Bool_Glob=1、Ch_1/Ch_2、Arr_1_Glob[8]=7、Arr_2_Glob[8][7]=110、Int_1_Loc=5、Int_2_Loc=13、Int_3_Loc=7 全部正确 |
+| CoreMark 1.0 | profile 1.2K / 1 iter | 594,986 | seedcrc=0x4eaf；crclist=0x6a79、crcmatrix=0x5608、crcstate=0xe5a4（与官方已知值一致，"Correct operation validated"） |
+| CoreMark 1.0 | 2K performance / 2 iter | 4,162,564 | crclist=0xe714、crcmatrix=0x1fd7、crcstate=0x8e3a（与官方已知值一致） |
+| Linpack (double, 24×24) | 1 rep | 220,267 | info=0，norm=1.945618，解向量 b[0]=b[1]=b[N]=1.000000（与原生 gcc 参考输出逐位一致） |
+
 - 条件执行 pass 生效：`sel` / `maxv` / `cmpb` 三个菱形全部消成分支为 0 的 `csel` 序列。
 - 汇编器/模拟器：10/10 指令级测试通过，编码表与汇编器交叉校验一致。
-- 下一步：寄存器分配（当前是栈式分配）、libc 桩补全、coremark / linpack。
+- 后端已支持：浮点（fadd/fsub/fmul/fdiv/fsqrt/fcmp/fcvt/fmv）、64 位立即数、间接调用（jirl）、全局指针/数组初始化器、多模块 IR 合并（重命名 private 符号）、并行 phi 拷贝、大栈帧（>2KB，imm12 溢出处理）。
+- 下一步：按用户要求改用**完整 LLVM** 做 RM 官方后端（见 `docs/RM-完整LLVM计划.md`）；当前 rmcc 后端保留为参考实现/对照。
 
 更详细的设计决策与编码预算见 `RM-README.adoc` 与 `RM-ISA-Manual.adoc`。

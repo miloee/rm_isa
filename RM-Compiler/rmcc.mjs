@@ -51,6 +51,28 @@ export function parseModule(text) {
   const lines = text.split("\n");
   const mod = { globals: [], types: new Map(), funcs: [] };
   let cur = null, curBB = null;
+  // 预扫描所有 %struct 定义并解析（结构体可以引用后面才定义的结构体，必须按依赖顺序布局）
+  {
+    const typeDefs = new Map();
+    const stripT = (l) => l.replace(/;.*$/, "").trim();
+    for (const raw of lines) {
+      const mm = stripT(raw).match(/^(%\w[\w.]*)\s*=\s*type\s*\{(.*)\}$/);
+      if (mm) {
+        const fields = mm[2].split(/,(?![^\[]*\])/).map(s => s.trim()).filter(Boolean);
+        if (!typeDefs.has(mm[1])) typeDefs.set(mm[1], fields);
+      }
+    }
+    const resolve = (name, stack) => {
+      if (mod.types.has(name) || stack.includes(name)) return;
+      const fields = typeDefs.get(name);
+      if (!fields) return;
+      for (const f of fields) {
+        for (const ref of (f.match(/%[\w.]+/g) || [])) if (typeDefs.has(ref)) resolve(ref, stack.concat([name]));
+      }
+      mod.types.set(name, layoutStruct(fields, mod.types));
+    };
+    for (const nm of typeDefs.keys()) resolve(nm, []);
+  }
   const strip = (l) => l.replace(/;.*$/, "")
     .replace(/,?\s*![\w.]+\s*!\d+/g, "")
     .replace(/,?\s*![\w.]+(?!\s*\d)/g, "")
@@ -76,14 +98,27 @@ export function parseModule(text) {
       continue;
     }
     // 全局变量/常量
-    if ((m = line.match(/^(@[\w.$]+)\s*=\s*(?:.*?\s+)?(?:constant|global)\s+(.*)$/))) {
-      mod.globals.push(parseGlobal(m[1], m[2], mod.types));
+    if ((m = line.match(/^(@[\w.$]+)\s*=\s*(.*?)\s+(?:constant|global)\s+(.*)$/))) {
+      if (/\bexternal\b/.test(m[2])) continue;   // extern 声明不是定义，不能重复发射数据
+      mod.globals.push(parseGlobal(m[1], m[3], mod.types));
       continue;
     }
     // 函数
-    if ((m = line.match(/^define\s+.*?@([\w.$]+)\((.*?)\)\s*(?:local_unnamed_addr\s*)?(?:#\d+\s*)?\{/))) {
-      cur = { name: m[1], params: [], blocks: [], values: new Map() };
-      const ps = m[2].trim();
+    if (/^define\b/.test(line)) {
+      // 函数定义行可能带 calling convention、internal、unnamed_addr、属性组等，参数里还有 captures(...)
+      // 这里按括号配对找参数表的右括号，避免正则回溯踩到嵌套括号
+      const am = line.match(/@([\w.$]+)\(/);
+      let ps = "";
+      if (am) {
+        const start = line.indexOf("(", am.index + am[0].length - 1);
+        let depth = 0, end = -1;
+        for (let ci = start; ci < line.length; ci++) {
+          if (line[ci] === "(") depth++;
+          else if (line[ci] === ")") { depth--; if (depth === 0) { end = ci; break; } }
+        }
+        ps = end > start ? line.slice(start + 1, end).trim() : "";
+      }
+      cur = { name: am ? am[1] : "?", params: [], blocks: [], values: new Map() };
       if (ps) for (const p of ps.split(/,(?![^(]*\))/)) {
         const ty = (p.match(/\b(i\d+|ptr|float|double)\b/) || [])[1];
         const nm = (p.match(/%[\w.]+/g) || []).pop();
@@ -95,12 +130,14 @@ export function parseModule(text) {
     if (line === "}") { cur = null; continue; }
     if ((m = line.match(/^([\w.]+):/))) { curBB = { label: m[1], instrs: [] }; cur.blocks.push(curBB); continue; }
     if (!curBB) { curBB = { label: "entry", instrs: [] }; cur.blocks.push(curBB); }
-    line = expandConstExprs(line, curBB, mod);
+    line = expandConstExprs(line, cur, mod);
     const ins = parseIns(line, cur, mod);
     if (ins) curBB.instrs.push(ins);
     else if (!/^declare\b/.test(line)) console.error("[rmcc] 未解析:", line.slice(0, 120));
   }
   for (const fn of mod.funcs) {
+    // 常量表达式指令统一插到入口块最前面（先算好，phi 入边拷贝时才有值）
+    if (fn.ceInstrs && fn.ceInstrs.length && fn.blocks.length) fn.blocks[0].instrs.unshift(...fn.ceInstrs);
     const labels = new Set(fn.blocks.map(b => b.label));
     const entry = fn.blocks[0]?.label;
     for (const b of fn.blocks) for (const i of b.instrs) if (i.op === "phi") for (const inc of i.inc) if (!labels.has(inc.bb)) inc.bb = entry;
@@ -137,12 +174,16 @@ function parseGlobal(name, rest, types) {
   }
   return { name, ty, init, isStr, strBytes, size: sizeofT(ty, types) };
 }
-function unescape(s) { return s.replace(/\\n/g,"\n").replace(/\\t/g,"\t").replace(/\\r/g,"\r").replace(/\\22/g,'"').replace(/\\5C/g,"\\").replace(/\\00/g,"\0").replace(/\\0/g,"\0"); }
+// LLVM IR 的字符串转义是 \XX 十六进制（\0A=换行、\22=引号、\5C=反斜杠）
+function unescape(s) { return s.replace(/\\([0-9a-fA-F]{2})/g, (m, h) => String.fromCharCode(parseInt(h, 16))); }
 
 // ---------------- 指令解析 ----------------
 // 把 IR 中的常量表达式（如 load i32, ptr getelementptr (...)) 展开成独立指令
-function expandConstExprs(line, bb, mod) {
+function expandConstExprs(line, fn, mod) {
   let m;
+  // 常量表达式都是“常量基址 + 常量偏移”，与所在块无关；统一收进函数入口块，
+  // 否则 phi 入边上的常量表达式会在目标块里才算，入边拷贝时槽里还是旧值。
+  fn.ceInstrs = fn.ceInstrs || [];
   const re = /(getelementptr(?:\s+\w+)*)\s*\(([^()]*)\)/;
   while ((m = re.exec(line))) {
     const inner = m[2];
@@ -150,19 +191,24 @@ function expandConstExprs(line, bb, mod) {
     const tyTok = parts[0];
     const base = (parts[1] || "").replace(/^ptr\s+/, "");
     const idxs = parts.slice(2).map(x => x.replace(/^(?:i\d+|%[\w.]+)\s+/, ""));
-    const tmp = "%ce" + (bb.__ce = (bb.__ce || 0) + 1);
-    bb.instrs.push({ op: "gep", ty: "ptr", dst: tmp, base, typeTok: tyTok, idxs, types: mod.types });
+    fn.__ce = (fn.__ce || 0) + 1;
+    const tmp = "%ce" + fn.__ce;
+    fn.ceInstrs.push({ op: "gep", ty: "ptr", dst: tmp, base, typeTok: tyTok, idxs, types: mod.types });
     line = line.replace(m[0], tmp);
   }
-  // bitcast/inttoptr 常量表达式：直接取源操作数
-  line = line.replace(/bitcast\s*\(\s*ptr\s+(%[\w.]+|@[\w.]+)\s+to\s+ptr\s*\)/g, "$1");
+  // 其它常量表达式：RM 里指针和整数是同一 64 位表示，ptrtoint/inttoptr/bitcast 都直接取源操作数
+  line = line.replace(/ptrtoint\s*\(\s*ptr\s+([%@][\w.$]+)\s+to\s+i\d+\s*\)/g, "$1");
+  line = line.replace(/inttoptr\s*\(\s*i\d+\s+([%@][\w.$]+|-?\d+)\s+to\s+ptr\s*\)/g, "$1");
+  line = line.replace(/bitcast\s*\(\s*ptr\s+([%@][\w.$]+)\s+to\s+ptr\s*\)/g, "$1");
   return line;
 }
 function parseIns(line, fn, mod) {
   let m, r;
+  if (/^(?:tail\s+|musttail\s+|notail\s+)?call\s+void\s+@llvm\.assume\b/.test(line)) return { op:"nop" };
   if ((r = line.match(/^(%[\w.]+)\s*=\s*phi\s+(\w+)\s+(.*)$/))) {
-    const inc = []; const re = /\[\s*(%[\w.]+|@[\w.]+|-?\d+)\s*,\s*%([\w.]+)\s*\]/g; let x;
+    const inc = []; const re = /\[\s*(%[\w.]+|@[\w.]+|-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?|true|false|null|undef|poison)\s*,\s*%([\w.]+)\s*\]/g; let x;
     while ((x = re.exec(r[3]))) inc.push({ v: x[1], bb: x[2] });
+    if (inc.length === 0) console.error("[rmcc] phi 未解析: " + line.slice(0, 120));
     return { op:"phi", dst:r[1], ty:r[2], inc };
   }
   if ((r = line.match(/^(%[\w.]+)\s*=\s*alloca\s+([^,]+)(?:,\s*align\s+\d+)?$/)))
@@ -180,8 +226,8 @@ function parseIns(line, fn, mod) {
     return { op:"icmp", cond:r[1], ty:r[2], dst, a:r[3].trim(), b:r[4].trim() };
   if ((r = body.match(/^select\s+\w+\s+([^,]+),\s*(\w+)\s+([^,]+),\s*\w+\s+(.+)$/)))
     return { op:"select", ty:r[2], dst, c:r[1].trim(), a:r[3].trim(), b:r[4].trim() };
-  if ((r = body.match(/^load\s+(\w+),\s*ptr\s+([^,\s]+)/))) return { op:"load", ty:r[1], dst, addr:r[2] };
-  if ((r = body.match(/^store\s+(\w+)\s+([^,]+),\s*ptr\s+([^,\s]+)/))) return { op:"store", ty:r[1], val:r[2].trim(), addr:r[3] };
+  if ((r = body.match(/^load\s+(?:volatile\s+|atomic\s+)*(\w+),\s*ptr\s+([^,\s]+)/))) return { op:"load", ty:r[1], dst, addr:r[2] };
+  if ((r = body.match(/^store\s+(?:volatile\s+|atomic\s+)*(\w+)\s+([^,]+),\s*ptr\s+([^,\s]+)/))) return { op:"store", ty:r[1], val:r[2].trim(), addr:r[3] };
   if ((r = body.match(/^getelementptr\s+(?:inbounds\s+)?(?:nuw\s+)?(?:nusw\s+)?(.+)$/))) {
     const s = r[1];
     const tyTok = (s.match(/^(%[\w.]+|\[[^\]]+\]|i\d+|ptr|float|double)/) || [])[1];
@@ -191,24 +237,25 @@ function parseIns(line, fn, mod) {
     const idxs = parts.slice(1).map(x => x.replace(/^(?:i\d+|%[\w.]+)\s+/, ""));
     return { op:"gep", ty:"ptr", dst, base, typeTok:tyTok, idxs, types:mod.types };
   }
-  if ((r = body.match(/^(?:tail\s+|musttail\s+|notail\s+)?call\s+[^@]*@([\w.$]+)\((.*)\)$/))) {
+  if ((r = body.match(/^(?:tail\s+|musttail\s+|notail\s+)?call\s+[^@%]*?(@[\w.$]+|%[\w.]+)\((.*)\)$/))) {
     // 返回类型被忽略；r[1]=callee, r[2]=args
     const args = []; const astr = (r[2] || "").trim();
     if (astr) for (const a of astr.split(/,(?![^(]*\))/)) {
-      const am = a.match(/(i\d+|ptr|float|double)\s+(?:[\w.()]+\s+)*?(%[\w.]+|@[\w.]+|-?\d+)\s*$/);
+      const am = a.match(/(i\d+|ptr|float|double)\s+(?:[\w.()]+\s+)*?(%[\w.]+|@[\w.]+|-?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?|-?f?0x[0-9a-fA-F]+)\s*$/);
       if (am) args.push({ ty: am[1], v: am[2] });
     }
-    return { op:"call", ty:"i32", dst, callee:r[1], args };
+    return { op:"call", ty:"i32", dst, callee: r[1].startsWith("@") ? r[1].slice(1) : r[1], args };
   }
   if ((r = body.match(/^ret\s+(\w+)\s+(.+)$/))) return { op:"ret", ty:r[1], val:r[2].trim() };
   if (/^ret\s+void$/.test(body)) return { op:"ret", ty:"void" };
   if ((r = body.match(/^br\s+i1\s+([^,]+),\s*label\s+%([\w.]+),\s*label\s+%([\w.]+)$/))) return { op:"brcond", cond:r[1].trim(), t:r[2], f:r[3] };
   if ((r = body.match(/^br\s+label\s+%([\w.]+)$/))) return { op:"br", target:r[1] };
-  if ((r = body.match(/^(zext|sext|trunc)\s+(?:[\w.]+\s+)*?(i\d+|ptr)\s+(%[\w.]+|@[\w.]+|-?\d+)\s+to\s+(\w+)$/))) return { op:r[1], ty:r[4], dst, a:r[3].trim() };
+  if ((r = body.match(/^(zext|sext|trunc)\s+(?:[\w.]+\s+)*?(i\d+|ptr)\s+(%[\w.]+|@[\w.]+|-?\d+)\s+to\s+(\w+)$/))) return { op:r[1], srcTy:r[2], ty:r[4], dst, a:r[3].trim() };
   if ((r = body.match(/^(ptrtoint|inttoptr|bitcast|addrspacecast)\s+\w+\s+(\S+)\s+to\s+(\w+)$/))) return { op:"bitcast", ty:r[3], dst, a:r[2] };
-  if ((r = body.match(/^(uitofp|sitofp|fptoui|fptosi|fpext|fptrunc|fneg)\s+(?:[\w.]+\s+)*([\w.]+)\s+(%[\w.]+|@[\w.]+|-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)\s*(?:to\s+([\w.]+))?$/))) return { op:"fp1", ty:r[4] || "i64", dst, a:r[3] };
-  if ((r = body.match(/^(fadd|fsub|fmul|fdiv|frem)\s+(?:[\w.]+\s+)*([\w.]+)\s+([^,]+),\s*(.+)$/))) return { op:"fp2", ty:r[2], dst, a:r[3].trim(), b:r[4].trim() };
+  if ((r = body.match(/^(uitofp|sitofp|fptoui|fptosi|fpext|fptrunc|fneg)\s+(?:[\w.]+\s+)*([\w.]+)\s+(%[\w.]+|@[\w.]+|-?\d+(?:\.\d+)?(?:e[-+]?\d+)?|-?f?0x[0-9a-fA-F]+)\s*(?:to\s+([\w.]+))?$/))) return { op:"fp1", k:r[1], srcTy:r[2], ty:r[4] || "i64", dst, a:r[3].trim() };
+  if ((r = body.match(/^(fadd|fsub|fmul|fdiv|frem)\s+(?:[\w.]+\s+)*([\w.]+)\s+([^,]+),\s*(.+)$/))) return { op:"fp2", k:r[1], ty:r[2], dst, a:r[3].trim(), b:r[4].trim() };
   if ((r = body.match(/^fcmp\s+(?:[\w.]+\s+)*(\w+)\s+(\w+)\s+([^,]+),\s*(.+)$/))) return { op:"fpcmp", cond:r[1], ty:r[2], dst, a:r[3].trim(), b:r[4].trim() };
+  if ((r = body.match(/^freeze\s+\w+\s+(.+)$/))) return { op:"copy", dst, a:r[1].trim() };
   if ((r = body.match(/^unreachable$/))) return { op:"unreachable" };
   return null;
 }
@@ -246,7 +293,7 @@ export function ifConvert(fn) {
 const ARG = ["r21","r22","r23","r24","r25","r26","r27","r28"];
 const RET = "r21", SP = "r18", RA = "r16";
 export function codegen(func, mod) {
-  ifConvert(func);
+  if (!process.env.RM_NO_IFC) ifConvert(func);
   const out = [];
   const linesData = [];
   const slot = new Map();
@@ -274,6 +321,12 @@ export function codegen(func, mod) {
     allocaAddr.set(ins.dst, arrTotal);
     arrTotal += sz;
   }
+  // phi 入边拷贝必须“同时”完成（可能有 x=phi(...,y), y=phi(...,x) 这种交换），
+  // 先全部读到临时槽，再写正式槽。临时槽放在 alloca 区末尾。
+  let maxPhi = 0;
+  for (const b of func.blocks) maxPhi = Math.max(maxPhi, b.instrs.filter(i => i.op === "phi").length);
+  const phiBase = arrTotal;
+  arrTotal += maxPhi * 8;
   let off = arrTotal;
   for (const v of vals) { off += 8; slot.set(v, off); }
   // 最后一格值槽之后必须留出 8 字节给保存的 ra（frame-8），否则最后一个槽会盖掉返回地址
@@ -283,6 +336,7 @@ export function codegen(func, mod) {
   const E = (s) => out.push("  " + s);
   const loadImm = (reg, v) => {
     v = Number(v);
+    if (!Number.isSafeInteger(v) || v < -2147483648 || v > 2147483647) { loadImm64(reg, BigInt(Math.trunc(v))); return; }
     if (v >= -2048 && v <= 2047) { E("addi  " + reg + ", r0, " + v); return; }
     let hi = Math.round(v / 4096);
     let lo = v - hi * 4096;
@@ -291,9 +345,47 @@ export function codegen(func, mod) {
     E("lu12i " + reg + ", " + hi);
     if (lo !== 0) E("addi  " + reg + ", " + reg + ", " + lo);
   };
+  // 64 位立即数：lu12i/addi 只覆盖 32 位有符号范围，其余用 movz/movk 按 16 位拼
+  const loadImm64 = (reg, v) => {
+    const x = BigInt.asUintN(64, BigInt(v));
+    const s = BigInt.asIntN(64, x);
+    if (s >= -2147483648n && s <= 2147483647n) { loadImm(reg, Number(s)); return; }
+    E("movz  " + reg + ", " + Number(x & 0xffffn) + ", lsl0");
+    for (let sh = 1; sh < 4; sh++) {
+      const chunk = Number((x >> BigInt(16 * sh)) & 0xffffn);
+      if (chunk !== 0) E("movk  " + reg + ", " + chunk + ", lsl" + (16 * sh));
+    }
+  };
+  const isHexFPLit = (s) => /^-?f?0x[0-9a-fA-F]{8}(?:[0-9a-fA-F]{8})?$/.test(String(s).trim());
+  const fpBits = (v) => {
+    const s = String(v).trim();
+    if (isHexFPLit(s)) {
+      const neg = s.startsWith("-");
+      const hex = s.replace(/^-/, "").replace(/^f?0x/, "");
+      if (hex.length === 16) { let x = BigInt("0x" + hex); if (neg) x = BigInt.asUintN(64, -x); return x; }
+      // 32 位 float 位模式：先还原成 float 再拓宽为 double
+      const u = parseInt(hex, 16) >>> 0;
+      const f32 = new DataView(new ArrayBuffer(4)); f32.setUint32(0, u, true);
+      const val = f32.getFloat32(0, true);
+      const b = new DataView(new ArrayBuffer(8)); b.setFloat64(0, neg ? -val : val, true); return b.getBigUint64(0, true);
+    }
+    const b = new DataView(new ArrayBuffer(8)); b.setFloat64(0, Number(v), true); return b.getBigUint64(0, true);
+  };
+  const isFPLit = (v) => { const s = String(v).trim(); return isHexFPLit(s) || (/^-?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?$/.test(s) && /[.eE]/.test(s)); };
+  const loadFP = (freg, ireg, v) => {
+    if (isFPLit(v)) loadImm64(ireg, fpBits(v)); else loadOp(ireg, v);
+    E("fmv.d.x " + freg + ", " + ireg);
+  };
   // i8/i16/i32 结果符号扩展（寄存器是 64 位）
   // 注意：ISA 的 slli/srai 是 32 位 W 形式，64 位归一化必须用寄存器移位
   const SH = "r28";
+  const zx = (reg, ty) => {
+    const w = { i1:1, i8:8, i16:16, i32:32 }[ty] || 0;
+    if (!w || w >= 64) return;
+    loadImm(SH, 64 - w);
+    E("sll   " + reg + ", " + reg + ", " + SH);
+    E("srl   " + reg + ", " + reg + ", " + SH);
+  };
   const norm = (ty, reg) => {
     const sh = ty === "i32" ? 32 : ty === "i8" ? 56 : ty === "i16" ? 48 : 0;
     if (!sh) return;
@@ -307,6 +399,9 @@ export function codegen(func, mod) {
   const memStore = (reg, o) => { const big = memAddr(o); E("sd    " + reg + ", " + (big ? "0(r63)" : o + "(sp)")); };
   const loadOp = (reg, v) => {
     if (isLit(v)) { loadImm(reg, Number(v)); return; }
+    if (v === "true") { loadImm(reg, 1); return; }
+    if (v === "false" || v === "null" || v === "undef" || v === "poison" || v === "none") { loadImm(reg, 0); return; }
+    if (isFPLit(v)) { loadImm64(reg, fpBits(v)); return; }
     if (isSym(v)) { E("la    " + reg + ", " + v.slice(1)); return; }
     const s = slot.get(v);
     if (s === undefined) { loadImm(reg, 0); return; }
@@ -316,29 +411,38 @@ export function codegen(func, mod) {
 
   out.push(func.name + ":");
   if (frame <= 2047) E("addi  sp, sp, -" + frame); else { loadImm(T2, -frame); E("add  sp, sp, " + T2); }
-  if (hasCall) E("sd    ra, " + (frame - 8) + "(sp)");
+  if (hasCall) memStore(RA, frame - 8);   // 帧大时偏移超过 imm12，必须走 memStore
   func.params.forEach((p, i) => { if (i < 8) storeVal(ARG[i], p.name); });
 
   const blockMap = new Map(func.blocks.map(b => [b.label, b]));
   const emitEdge = (from, to) => {
     const tb = blockMap.get(to);
     if (!tb) return;
+    const copies = [];
     for (const ins of tb.instrs) {
       if (ins.op !== "phi") continue;
       const inc = ins.inc.find(x => x.bb === from);
       if (!inc) continue;
-      loadOp(T0, inc.v); storeVal(T0, ins.dst);
+      copies.push({ dst: ins.dst, v: inc.v });
     }
+    if (copies.length === 0) return;
+    // 第一阶段：把入边值读进临时槽（此时正式槽还是旧值）
+    copies.forEach((c, i) => { loadOp(T0, c.v); memStore(T0, phiBase + i * 8); });
+    // 第二阶段：临时槽写回正式槽
+    copies.forEach((c, i) => { memLoad(T0, phiBase + i * 8); storeVal(T0, c.dst); });
   };
   // switch 辅助：生成比较链
   for (const bb of func.blocks) {
     out.push(L(bb.label) + ":");
     for (const ins of bb.instrs) {
       switch (ins.op) {
-        case "cp": case "phi": break;
+        case "cp": case "phi": case "nop": break;
+        case "copy": { loadOp(T0, ins.a); storeVal(T0, ins.dst); break; }
         case "alloca": {
           const a = allocaAddr.has(ins.dst) ? allocaAddr.get(ins.dst) : -8;
-          E("addi  " + T0 + ", sp, " + a); storeVal(T0, ins.dst); break;
+          if (a >= -2048 && a <= 2047) E("addi  " + T0 + ", sp, " + a);
+          else { loadImm("r63", a); E("add  " + T0 + ", sp, r63"); }
+          storeVal(T0, ins.dst); break;
         }
         case "add": case "sub": case "mul": case "and": case "or": case "xor": {
           loadOp(T0, ins.a); loadOp(T1, ins.b);
@@ -347,16 +451,21 @@ export function codegen(func, mod) {
         case "sdiv": case "udiv": case "srem": case "urem": {
           const op = { sdiv:"div", udiv:"divu", srem:"rem", urem:"remu" }[ins.op];
           loadOp(T0, ins.a); loadOp(T1, ins.b);
+          if (ins.op === "udiv" || ins.op === "urem") { zx(T0, ins.ty); zx(T1, ins.ty); }
           E(op + "   " + T2 + ", " + T0 + ", " + T1); norm(ins.ty, T2); storeVal(T2, ins.dst); break;
         }
         case "shl": case "lshr": case "ashr": {
           const op = { shl:"sll", lshr:"srl", ashr:"sra" }[ins.op];
           loadOp(T0, ins.a); loadOp(T1, ins.b);
+          if (ins.op !== "ashr") zx(T0, ins.ty);   // 无符号移位前清掉符号扩展位
           E(op + "   " + T2 + ", " + T0 + ", " + T1); norm(ins.ty, T2); storeVal(T2, ins.dst); break;
         }
         case "icmp": {
           const c = ins.cond;
           loadOp(T0, ins.a); loadOp(T1, ins.b);
+          // 槽里存的是 64 位符号扩展值：窄类型的比较必须先按宽度归一到有/无符号语义
+          if (c === "slt" || c === "sgt" || c === "sle" || c === "sge") { norm(ins.ty, T0); norm(ins.ty, T1); }
+          else if (c === "ult" || c === "ugt" || c === "ule" || c === "uge") { zx(T0, ins.ty); zx(T1, ins.ty); }
           if (c === "slt") E("slt   " + T2 + ", " + T0 + ", " + T1);
           else if (c === "ult") E("sltu  " + T2 + ", " + T0 + ", " + T1);
           else if (c === "sge" || c === "uge") { E((c==="sge"?"slt   ":"sltu  ") + T2 + ", " + T1 + ", " + T0); E("xori  " + T2 + ", " + T2 + ", 1"); }
@@ -392,17 +501,71 @@ export function codegen(func, mod) {
           storeVal(T0, ins.dst); break;
         }
         case "bitcast": { loadOp(T0, ins.a); storeVal(T0, ins.dst); break; }
-        case "fp1": case "fp2": case "fpcmp": {
-          // 暂不支持硬件浮点：结果置 0（benchmark 的计时/打印路径）
-          if (ins.dst) { E("addi  " + T2 + ", r0, 0"); storeVal(T2, ins.dst); }
+        case "fp1": {
+          // 浮点值在槽里存 8 字节原始位模式；整数寄存器与 f 寄存器之间用 fmv 搬运
+          const k = ins.k;
+          if (k === "sitofp" || k === "uitofp") {
+            loadOp(T0, ins.a);
+            const src64 = /i64|ptr/.test(ins.srcTy || "");
+            const op = k === "sitofp" ? (src64 ? "fcvt.d.l " : "fcvt.d.w ") : (src64 ? "fcvt.d.l " : "fcvt.d.wu ");
+            E(op + "f1, " + T0);
+            E("fmv.x.d " + T2 + ", f1"); storeVal(T2, ins.dst);
+          } else if (k === "fptosi" || k === "fptoui") {
+            loadFP("f1", T0, ins.a);
+            const dst64 = /i64/.test(ins.ty || "");
+            const op = k === "fptosi" ? (dst64 ? "fcvt.l.d " : "fcvt.w.d ") : (dst64 ? "fcvt.l.d " : "fcvt.wu.d ");
+            E(op + T2 + ", f1"); storeVal(T2, ins.dst);
+          } else if (k === "fpext" || k === "fptrunc") {
+            // 所有浮点统一按 double 表示，宽度转换是恒等
+            loadOp(T0, ins.a); storeVal(T0, ins.dst);
+          } else if (k === "fneg") {
+            loadOp(T0, ins.a); loadImm64("r63", 0x8000000000000000n);
+            E("xor   " + T2 + ", " + T0 + ", r63"); storeVal(T2, ins.dst);
+          }
           break;
+        }
+        case "fp2": {
+          loadFP("f1", T0, ins.a); loadFP("f2", T1, ins.b);
+          const m = { fadd:"fadd.d", fsub:"fsub.d", fmul:"fmul.d", fdiv:"fdiv.d" }[ins.k];
+          E((m || "fdiv.d") + " f3, f1, f2");
+          E("fmv.x.d " + T2 + ", f3"); storeVal(T2, ins.dst); break;
+        }
+        case "fpcmp": {
+          loadFP("f1", T0, ins.a); loadFP("f2", T1, ins.b);
+          const c = ins.cond;
+          const uno = () => { E("fne.d " + T0 + ", f1, f1"); E("fne.d " + T1 + ", f2, f2"); E("or    " + T2 + ", " + T0 + ", " + T1); };
+          const withUno = (body) => { body(); E("mv    r63, " + T2); uno(); E("or    " + T2 + ", " + T2 + ", r63"); };
+          if (c === "true") E("addi  " + T2 + ", r0, 1");
+          else if (c === "false") E("addi  " + T2 + ", r0, 0");
+          else if (c === "uno") uno();
+          else if (c === "ord") { uno(); E("xori  " + T2 + ", " + T2 + ", 1"); }
+          else if (c === "oeq") E("feq.d " + T2 + ", f1, f2");
+          else if (c === "ueq") withUno(() => E("feq.d " + T2 + ", f1, f2"));
+          else if (c === "one" || c === "une") E("fne.d " + T2 + ", f1, f2");
+          else if (c === "olt") E("flt.d " + T2 + ", f1, f2");
+          else if (c === "ult") withUno(() => E("flt.d " + T2 + ", f1, f2"));
+          else if (c === "ole") E("fle.d " + T2 + ", f1, f2");
+          else if (c === "ule") withUno(() => E("fle.d " + T2 + ", f1, f2"));
+          else if (c === "ogt") E("flt.d " + T2 + ", f2, f1");
+          else if (c === "ugt") withUno(() => E("flt.d " + T2 + ", f2, f1"));
+          else if (c === "oge") E("fle.d " + T2 + ", f2, f1");
+          else if (c === "uge") withUno(() => E("fle.d " + T2 + ", f2, f1"));
+          else E("addi  " + T2 + ", r0, 0");
+          storeVal(T2, ins.dst); break;
         }
         case "zext": {
           loadOp(T0, ins.a);
-          if (ins.ty === "i32") { loadImm(SH, 32); E("sll   " + T0 + ", " + T0 + ", " + SH); E("srl   " + T0 + ", " + T0 + ", " + SH); }
+          const zb = { i1:1, i8:8, i16:16, i32:32 }[ins.srcTy] || 0;
+          if (zb && zb < 64) { loadImm(SH, 64 - zb); E("sll   " + T0 + ", " + T0 + ", " + SH); E("srl   " + T0 + ", " + T0 + ", " + SH); }
           storeVal(T0, ins.dst); break;
         }
-        case "sext": case "trunc": {
+        case "sext": {
+          loadOp(T0, ins.a);
+          const sb = { i1:1, i8:8, i16:16, i32:32 }[ins.srcTy] || 0;
+          if (sb && sb < 64) { loadImm(SH, 64 - sb); E("sll   " + T0 + ", " + T0 + ", " + SH); E("sra   " + T0 + ", " + T0 + ", " + SH); }
+          storeVal(T0, ins.dst); break;
+        }
+        case "trunc": {
           loadOp(T0, ins.a); norm(ins.ty, T0); storeVal(T0, ins.dst); break;
         }
         case "call": {
@@ -421,6 +584,14 @@ export function codegen(func, mod) {
               if (isMax) { E(cmp + "   r1, " + T0 + ", " + T1); E("csel  " + T2 + ", " + T1 + ", " + T0 + ", c1"); }
               else { E(cmp + "   r1, " + T1 + ", " + T0); E("csel  " + T2 + ", " + T0 + ", " + T1 + ", c1"); }
               storeVal(T2, ins.dst);
+            } else if (nm.startsWith("llvm.fabs")) {
+              loadFP("f1", T0, a0); E("fsgnjx.d f2, f1, f1"); E("fmv.x.d " + T2 + ", f2"); storeVal(T2, ins.dst);
+            } else if (nm.startsWith("llvm.fma") || nm.startsWith("llvm.fmuladd")) {
+              const a2 = ins.args[2] ? ins.args[2].v : "0";
+              loadFP("f1", T0, a0); loadFP("f2", T1, a1); loadFP("f3", T2, a2);
+              E("fmul.d f4, f1, f2"); E("fadd.d f5, f4, f3"); E("fmv.x.d " + T2 + ", f5"); storeVal(T2, ins.dst);
+            } else if (nm.startsWith("llvm.sqrt")) {
+              loadFP("f1", T0, a0); E("fsqrt.d f2, f1"); E("fmv.x.d " + T2 + ", f2"); storeVal(T2, ins.dst);
             } else if (nm.startsWith("llvm.ctlz")) { loadOp(T0, a0); E("clz   " + T2 + ", " + T0); storeVal(T2, ins.dst); }
             else if (nm.startsWith("llvm.cttz")) { loadOp(T0, a0); E("ctz   " + T2 + ", " + T0); storeVal(T2, ins.dst); }
             else if (nm.startsWith("llvm.ctpop")) { loadOp(T0, a0); E("cpop  " + T2 + ", " + T0); storeVal(T2, ins.dst); }
@@ -434,8 +605,15 @@ export function codegen(func, mod) {
             }
             break;
           }
-          ins.args.forEach((a, i) => { if (i < 8) loadOp(ARG[i], a.v); });
-          E("bl    " + ins.callee);
+          if (ins.callee.startsWith("%")) {
+            // 间接调用：函数指针先装进 r2，再 jirl（RM 的间接跳转带链接）
+            loadOp("r2", ins.callee);
+            ins.args.forEach((a, i) => { if (i < 8) loadOp(ARG[i], a.v); });
+            E("jirl  ra, r2, 0");
+          } else {
+            ins.args.forEach((a, i) => { if (i < 8) loadOp(ARG[i], a.v); });
+            E("bl    " + ins.callee);
+          }
           if (ins.dst) storeVal(RET, ins.dst);
           break;
         }
@@ -456,6 +634,7 @@ export function codegen(func, mod) {
             loadImm(T1, Number(c.val));
             E("beq   " + T0 + ", " + T1 + ", " + cl);
           });
+          emitEdge(bb.label, ins.def);   // default 边也要搬运 phi
           E("b     " + L(ins.def));
           ins.cases.forEach((c, i) => {
             out.push(L("sw" + bb.label + "_" + i) + ":");
@@ -470,7 +649,7 @@ export function codegen(func, mod) {
     }
   }
   out.push(L("epi") + ":");
-  if (hasCall) E("ld    ra, " + (frame - 8) + "(sp)");
+  if (hasCall) memLoad(RA, frame - 8);
   if (frame <= 2047) E("addi  sp, sp, " + frame); else { loadImm(T2, frame); E("add  sp, sp, " + T2); }
   E("jr    ra, 0");
   return out.join("\n") + "\n";
@@ -478,23 +657,69 @@ export function codegen(func, mod) {
 
 
 // ---------------- 数据段 ----------------
+function splitTop(s) {
+  const out = []; let depth = 0, cur = "";
+  for (const ch of s) {
+    if (ch === "[" || ch === "{" || ch === "(") depth++;
+    if (ch === "]" || ch === "}" || ch === ")") depth--;
+    if (ch === "," && depth === 0) { out.push(cur.trim()); cur = ""; } else cur += ch;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out;
+}
+function elemTypeOf(ty) {
+  const m = String(ty).match(/^\[\s*\d+\s+x\s+(.+)\]$/);
+  return m ? m[1].trim() : "i8";
+}
+function dirFor(ty) {
+  const t = String(ty).trim();
+  if (t === "ptr" || t === "i64" || t === "double") return ".quad";
+  if (t === "i32" || t === "float") return ".word";
+  if (t === "i16") return ".half";
+  return ".byte";
+}
+function emitInitValue(tok, ty, out) {
+  tok = String(tok).trim();
+  if (!tok) return;
+  if (tok === "zeroinitializer" || tok === "undef" || tok === "poison") { out.push("  .zero " + (sizeofT(ty) || 8)); return; }
+  if (tok.startsWith("[")) {
+    const inner = tok.slice(1, tok.lastIndexOf("]"));
+    const et = elemTypeOf(ty);
+    for (const el of splitTop(inner)) emitInitValue(el, et, out);
+    return;
+  }
+  if (tok.startsWith("{")) { out.push("  .zero " + (sizeofT(ty) || 8)); return; }
+  if (tok.startsWith("ptr ") || tok.startsWith("@") || tok === "null") {
+    let v = tok.replace(/^ptr\s+/, "").trim();
+    if (v === "null" || v === "0") v = "0"; else if (v.startsWith("@")) v = v.slice(1);
+    out.push("  .quad " + v);
+    return;
+  }
+  const m = tok.match(/^(i\d+|double|float)\s+(.+)$/);
+  if (m) { out.push("  " + dirFor(m[1]) + " " + m[2].trim()); return; }
+  if (tok === "true") { out.push("  .byte 1"); return; }
+  if (tok === "false") { out.push("  .byte 0"); return; }
+  if (/^-?(?:\d+|0x[0-9a-fA-F]+)$/.test(tok)) { out.push("  " + dirFor(ty) + " " + tok); return; }
+  out.push("  .zero " + (sizeofT(ty) || 8));
+}
 export function emitData(mod) {
   const l = [];
   l.push(".data");
   for (const g of mod.globals) {
     const name = g.name.slice(1);
-    if (g.isStr) {
-      l.push(name + ":");
-      l.push("  .byte " + g.strBytes.join(", "));
+    l.push(name + ":");
+    if (g.isStr) { l.push("  .byte " + g.strBytes.join(", ")); continue; }
+    const init = String(g.init === undefined ? "0" : g.init).trim();
+    if (init.startsWith("[") || init.startsWith("{")) {
+      const inner = init.slice(1, init.lastIndexOf("]") >= 0 ? init.lastIndexOf("]") : init.lastIndexOf("}"));
+      const et = init.startsWith("[") ? elemTypeOf(g.ty) : g.ty;
+      const els = splitTop(inner);
+      if (els.length === 1 && /^(zeroinitializer|undef|poison)$/.test(els[0])) l.push("  .zero " + (g.size || 8));
+      else for (const el of els) emitInitValue(el, et, l);
       continue;
     }
-    const sz = g.size;
-    l.push(name + ":");
-    const v = /^-?\d+$/.test(g.init) ? Number(g.init) : 0;
-    const nw = Math.ceil(sz / 8);
-    const words = [];
-    for (let i = 0; i < nw; i++) words.push(i === 0 ? v : 0);
-    l.push("  .quad " + words.join(", "));
+    if (init === "zeroinitializer" || init === "0") { l.push("  .zero " + Math.max(8, g.size || 8)); continue; }
+    emitInitValue(init, g.ty, l);
   }
   return l.join("\n") + "\n";
 }

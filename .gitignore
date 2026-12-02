@@ -8,6 +8,7 @@
 !/RM-Test-Vectors.csv
 !/RM-Compiler/
 !/RM-Tools/
+!/docs/
 !/llvm-target/
 
 # 构建产物与依赖
@@ -15,3 +16,26 @@ RM-Compiler/build/
 **/node_modules/
 *.o
 *.elf
+RM-Compiler/build-coremark/
+RM-Compiler/build-linpack/
+RM-Compiler/tests/*-dbg.mjs
+RM-Compiler/tests/*-run.mjs
+RM-Compiler/tests/argtest.c
+RM-Compiler/tests/cm-tbl.mjs
+RM-Compiler/tests/crc.c
+RM-Compiler/tests/crc2.c
+RM-Compiler/tests/dump-mem.mjs
+RM-Compiler/tests/dump-out.mjs
+RM-Compiler/tests/fp.c
+RM-Compiler/tests/fp2.c
+RM-Compiler/tests/fpmat*.c
+RM-Compiler/tests/indirect.c
+RM-Compiler/tests/mergesort*.c
+RM-Compiler/tests/ptrtest.c
+RM-Compiler/tests/reverse.c
+RM-Compiler/tests/small-run.mjs
+RM-Compiler/tests/sym-dbg.mjs
+RM-Compiler/tests/sym-dump.mjs
+RM-Tools/iss-dbg.cjs
+RM-Compiler/tests/block-trace.mjs
+RM-Compiler/tests/coremark-dbg*.mjs

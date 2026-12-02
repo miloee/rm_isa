@@ -68,12 +68,24 @@ const T = {
   "fence.i":{f:"SYS",fn:4}, pause:{f:"SYS",fn:5}, rdcycle:{f:"SYS",fn:6}, rdtime:{f:"SYS",fn:7},
   csel:{f:"CSEL",op:0}, cmov:{f:"CSEL",op:1}, cseli:{f:"CSELI"},
 };
+// 浮点指令（R 格式；编码与 isa_table.json 一致）
+Object.assign(T, {
+  "fadd.s":{f:"R",m:0x0B,fn:0x0}, "fsub.s":{f:"R",m:0x0B,fn:0x1}, "fmul.s":{f:"R",m:0x0B,fn:0x2}, "fdiv.s":{f:"R",m:0x0B,fn:0x3},
+  "fmin.s":{f:"R",m:0x0B,fn:0x4}, "fmax.s":{f:"R",m:0x0B,fn:0x5}, "fsgnj.s":{f:"R",m:0x0B,fn:0x6}, "fsgnjn.s":{f:"R",m:0x0B,fn:0x7}, "fsgnjx.s":{f:"R",m:0x0B,fn:0x8}, "fsqrt.s":{f:"R",m:0x0B,fn:0x9},
+  "fadd.d":{f:"R",m:0x0C,fn:0x0}, "fsub.d":{f:"R",m:0x0C,fn:0x1}, "fmul.d":{f:"R",m:0x0C,fn:0x2}, "fdiv.d":{f:"R",m:0x0C,fn:0x3},
+  "fmin.d":{f:"R",m:0x0C,fn:0x4}, "fmax.d":{f:"R",m:0x0C,fn:0x5}, "fsgnj.d":{f:"R",m:0x0C,fn:0x6}, "fsgnjn.d":{f:"R",m:0x0C,fn:0x7}, "fsgnjx.d":{f:"R",m:0x0C,fn:0x8}, "fsqrt.d":{f:"R",m:0x0C,fn:0x9},
+  "feq.s":{f:"R",m:0x16,fn:0x50}, "flt.s":{f:"R",m:0x16,fn:0x51}, "fle.s":{f:"R",m:0x16,fn:0x52}, "fne.s":{f:"R",m:0x16,fn:0x53},
+  "feq.d":{f:"R",m:0x16,fn:0x60}, "flt.d":{f:"R",m:0x16,fn:0x61}, "fle.d":{f:"R",m:0x16,fn:0x62}, "fne.d":{f:"R",m:0x16,fn:0x63},
+  "fcvt.d.w":{f:"R",m:0x18,fn:0x60}, "fcvt.d.wu":{f:"R",m:0x18,fn:0x64}, "fcvt.d.l":{f:"R",m:0x18,fn:0x68},
+  "fcvt.w.d":{f:"R",m:0x18,fn:0x62}, "fcvt.wu.d":{f:"R",m:0x18,fn:0x66}, "fcvt.l.d":{f:"R",m:0x18,fn:0x6A},
+  "fmv.x.d":{f:"R",m:0x19,fn:0x2}, "fmv.d.x":{f:"R",m:0x19,fn:0x3},
+});
 
 export function assemble(src) {
   return assemble2(src);
 }
 
-// 可变游标的正式实现
+// 两遍式汇编：第一遍只算符号地址（允许 .quad 引用后面的标签），第二遍才发数据/编码
 function assemble2(src) {
   const lines = src.split("\n");
   const symbols = {};
@@ -82,38 +94,46 @@ function assemble2(src) {
   const textLines = [];  // {addr, line}
   const dataMap = [];    // {off, bytes}
   const out = { words: [], image: new Uint8Array(MEM_SIZE), symbols, textSize: 0, dataEnd: DATA_BASE };
-  const dataPush = (bytes) => {
-    if (section === "data") { dataMap.push({ off: dataAddr, bytes }); dataAddr += bytes.length; out.dataEnd = dataAddr; }
-    else if (section === "bss") { bssAddr += bytes.length; }
+  const cleanLine = (raw) => raw.replace(/#.*$/, "").replace(/\/\/.*$/, "").trim();
+  const listCount = (ps) => { const s = ps.join(" ").trim(); return s ? s.split(",").map(x => x.trim()).filter(Boolean).length : 0; };
+  const byteLen = (line) => {
+    const parts = line.split(/\s+/); const d = parts[0].toLowerCase();
+    if (d === ".byte") return listCount(parts.slice(1));
+    if (d === ".half") return 2 * listCount(parts.slice(1));
+    if (d === ".word" || d === ".4byte") return 4 * listCount(parts.slice(1));
+    if (d === ".quad" || d === ".8byte") return 8 * listCount(parts.slice(1));
+    if (d === ".ascii" || d === ".asciz" || d === ".string") {
+      const s = line.slice(d.length).trim().replace(/^"/, "").replace(/"$/, "");
+      const n = Array.from(unescapeStr(s)).length;
+      return d === ".ascii" ? n : n + 1;
+    }
+    if (d === ".zero" || d === ".space") return Number(parts[1] || 0);
+    return 0;
   };
+  const applySection = (d, line) => {
+    if (d === ".text") { section = "text"; return true; }
+    if (d === ".data" || d === ".rodata") { section = "data"; return true; }
+    if (d === ".bss") { section = "bss"; return true; }
+    if (d === ".section") { section = /bss/.test(line) ? "bss" : /rodata|\.data/.test(line) ? "data" : "text"; return true; }
+    return false;
+  };
+
+  // ---- 第一遍：符号地址 ----
   for (const raw of lines) {
-    let line = raw.replace(/#.*$/, "").replace(/\/\/.*$/, "").trim();
+    let line = cleanLine(raw);
     if (!line) continue;
     let m;
     while ((m = line.match(/^([.A-Za-z_][\w.$]*):\s*(.*)$/))) {
-      const off = section === "text" ? textAddr : section === "data" ? dataAddr : bssAddr;
-      symbols[m[1]] = off;
+      symbols[m[1]] = section === "text" ? textAddr : section === "data" ? dataAddr : bssAddr;
       line = m[2].trim();
       if (!line) break;
     }
     if (!line) continue;
     if (line.startsWith(".")) {
       const parts = line.split(/\s+/); const d = parts[0].toLowerCase();
-      if (d === ".text") { section = "text"; continue; }
-      if (d === ".data" || d === ".rodata") { section = "data"; continue; }
-      if (d === ".bss") { section = "bss"; continue; }
-      if (d === ".section") { section = /bss/.test(line) ? "bss" : /rodata|\.data/.test(line) ? "data" : "text"; continue; }
-      if (d === ".byte") { dataPush(parseList(parts.slice(1)).map(x => x & 0xff)); continue; }
-      if (d === ".half") { dataPush(flattenN(2, parseList(parts.slice(1)))); continue; }
-      if (d === ".word" || d === ".4byte") { dataPush(flattenN(4, parseList(parts.slice(1)))); continue; }
-      if (d === ".quad" || d === ".8byte") { dataPush(flattenN(8, parseList(parts.slice(1)))); continue; }
-      if (d === ".ascii" || d === ".asciz" || d === ".string") {
-        const s = line.slice(d.length).trim().replace(/^"/, "").replace(/"$/, "");
-        const bytes = Array.from(unescapeStr(s), ch => ch.charCodeAt(0));
-        if (d !== ".ascii") bytes.push(0);
-        dataPush(bytes); continue;
-      }
-      if (d === ".zero" || d === ".space") { dataPush(new Array(Number(parts[1] || 0)).fill(0)); continue; }
+      if (applySection(d, line)) continue;
+      if (section === "data") { dataAddr += byteLen(line); out.dataEnd = dataAddr; }
+      else if (section === "bss") bssAddr += byteLen(line);
       continue;
     }
     const op = line.split(/\s+/)[0];
@@ -122,20 +142,46 @@ function assemble2(src) {
   }
   out.textSize = textAddr;
   out.lines = textLines;
-  // ---- Pass 2: 编码 ----
-  const emitAt = (addr, word) => { out.words.push({ addr, word: BigInt(word) }); };
+
+  // ---- 第二遍：数据内容（符号此时全部已知）----
+  section = "text";
+  let daddr = DATA_BASE, baddr = BSS_BASE;
+  const dataPush = (bytes) => {
+    if (section === "data") { dataMap.push({ off: daddr, bytes }); daddr += bytes.length; }
+    else if (section === "bss") { baddr += bytes.length; }
+  };
+  for (const raw of lines) {
+    let line = cleanLine(raw);
+    if (!line) continue;
+    let mm;
+    while ((mm = line.match(/^([.A-Za-z_][\w.$]*):\s*(.*)$/))) { line = mm[2].trim(); if (!line) break; }
+    if (!line || !line.startsWith(".")) continue;
+    const parts = line.split(/\s+/); const d = parts[0].toLowerCase();
+    if (applySection(d, line)) continue;
+    const list = () => parseList(parts.slice(1), symbols);
+    if (d === ".byte") { dataPush(list().map(x => x & 0xff)); continue; }
+    if (d === ".half") { dataPush(flattenN(2, list())); continue; }
+    if (d === ".word" || d === ".4byte") { dataPush(flattenN(4, list())); continue; }
+    if (d === ".quad" || d === ".8byte") { dataPush(flattenN(8, list())); continue; }
+    if (d === ".ascii" || d === ".asciz" || d === ".string") {
+      const s = line.slice(d.length).trim().replace(/^"/, "").replace(/"$/, "");
+      const bytes = Array.from(unescapeStr(s), ch => ch.charCodeAt(0));
+      if (d !== ".ascii") bytes.push(0);
+      dataPush(bytes); continue;
+    }
+    if (d === ".zero" || d === ".space") { dataPush(new Array(Number(parts[1] || 0)).fill(0)); continue; }
+  }
+
+  // ---- 编码文本 ----
+  const wordMap = new Map();
   for (const tl of textLines) {
     const w = encodeLine(tl.line, tl.addr, symbols, out);
-    w.forEach((wd, i) => out.words.push({ addr: tl.addr + 4 * i, word: wd }));
+    w.forEach((wd, i) => wordMap.set(tl.addr + 4 * i, wd));
   }
-  // 排序并写成连续数组
-  const wordMap = new Map();
-  for (const { addr, word } of out.words) wordMap.set(addr, word);
   const n = Math.max(...wordMap.keys()) / 4 + 1;
   const finalWords = new Array(n).fill(0n);
   for (const [addr, w] of wordMap) finalWords[addr / 4] = w;
   out.words = finalWords;
-  // 数据写入镜像
   for (const d of dataMap) for (let i = 0; i < d.bytes.length; i++) out.image[d.off + i] = d.bytes[i];
   out.memStart = DATA_BASE;
   out.memEnd = Math.max(out.dataEnd, BSS_BASE);
@@ -148,7 +194,7 @@ function liWidth(line) {
   const v = evalExpr(raw, {});
   return (v >= -2048 && v <= 2047) ? 1 : 2;
 }
-function parseList(ps) { return ps.join(" ").split(",").map(s => evalExpr(s.trim(), {})).filter(x => !isNaN(x)); }
+function parseList(ps, sym) { return ps.join(" ").split(",").map(s => evalExpr(s.trim(), sym || {})).filter(x => !isNaN(x)); }
 function flattenN(n, xs) { const out = []; for (const x of xs) for (let i = 0; i < n; i++) out.push(Number((BigInt(x) >> BigInt(8 * i)) & 0xffn)); return out; }
 function unescapeStr(s) { return s.replace(/\\n/g, "\n").replace(/\\t/g, "\t").replace(/\\r/g, "\r").replace(/\\\\/g, "\\").replace(/\\"/g, '"').replace(/\\0/g, "\0"); }
 function evalExprStrict(s, sym) {
@@ -229,10 +275,10 @@ function encodeLine(line, addr, sym, out) {
   }
   if (t.f === "MZ") { const sh = (ops[2] || "0").replace(/\D/g, ""); return [enc.MZ(t.m, t.fn, { rd: parseReg(ops[0]), imm16: evalExpr(ops[1], sym), sh: Number(sh) / 16 })]; }
   if (t.f === "B2") {
-    let rs1, rs2, target;
-    if (op === "jirl") { rs1 = parseReg(ops[0]); rs2 = parseReg(ops[1]); target = evalExpr(ops[2], sym); }
-    else { rs1 = parseReg(ops[0]); rs2 = parseReg(ops[1]); target = evalExpr(ops[2], sym); }
-    return [enc.B2(t.m, { rs1, rs2, off13: (target - addr) >> 2 })];
+    const rs1 = parseReg(ops[0]), rs2 = parseReg(ops[1]);
+    // jirl 的第三操作数是“相对 rs1 的立即偏移（字节）”，不是绝对目标；其它 B2 是分支目标地址
+    const off13 = op === "jirl" ? (evalExpr(ops[2], sym) >> 2) : ((evalExpr(ops[2], sym) - addr) >> 2);
+    return [enc.B2(t.m, { rs1, rs2, off13 })];
   }
   if (t.f === "B1") {
     const rs = parseReg(ops[0]);

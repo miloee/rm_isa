@@ -1,7 +1,7 @@
 = RM 指令集项目总览
 :doctype: article
 :revnumber: 2.0
-:revdate: 2026-12-01
+:revdate: 2026-12-02
 :toc: left
 :lang: zh-CN
 
@@ -26,6 +26,10 @@ RM（*RISC-V MILO*，取作者名）是一套从零设计的 64 位指令集，�
 | RM-Tools/iss.cjs | 汇编器 + 模拟器
 | RM-Tools/tests.cjs | 指令级回归测试（10 项）
 | RM-Tools/isa_table.json | 指令数据库导出（供汇编器查表）
+| RM-Compiler/lib/rm_printf.c | 定参 printf/ee_printf（%s/%c/%d/%u/%x/%X/%p/%f，写 `_out`）
+| RM-Compiler/tools/merge-ir.mjs | 多模块 IR 合并（private/internal 符号重命名）
+| docs/RM-指令集任务历史.md | 任务历史（116 轮设计会话 + 编译器实现史）
+| docs/RM-完整LLVM计划.md | 完整 LLVM 官方后端计划（M0–M6，尚未执行）
 |===
 
 == 编译器与模拟器
@@ -36,8 +40,8 @@ RM（*RISC-V MILO*，取作者名）是一套从零设计的 64 位指令集，�
 ----
 C 源码
   -> clang（LLVM 23，RISC-V 前端）生成 LLVM IR
-  -> rmcc.mjs：IR 解析 / 条件执行 pass / 指令选择 / 寄存器分配 / 汇编输出
-  -> RM 汇编（RM-Compiler/tests/*.s）
+  -> rmcc.mjs：IR 解析 / 条件执行 pass / 指令选择（栈式分配） / 汇编输出
+  -> RM 汇编 + 合并数据段（rmcc 输出 .s，可附 lib/printf.s / rm_printf.c 编出的实现）
   -> iss.cjs：汇编 + 执行 + 结果校验
 ----
 
@@ -101,19 +105,19 @@ cd RM-Compiler && node tests/run.mjs   # 编译器：端到端 + if-conversion
 
 == 下一步
 
-. *寄存器分配*：当前后端是栈式分配（正确但慢），下一步做线性扫描/图着色，用满 64 个寄存器；
-. *libc 桩*：printf / malloc / memcpy 等，供 benchmarks 链接；
-. *benchmarks*：dhrystone → coremark → linpack，逐步跑通；
+. *完整 LLVM 官方后端*：用户 2026-12-02 要求把 RM 做成完整 LLVM target（MC/CodeGen/ELF/lld/DWARF），生产可用；当前只完成了探索性骨架（见 docs/RM-完整LLVM计划.md）；
+. *寄存器分配*：rmcc 当前是栈式分配（正确但慢），LLVM 后端再做线性扫描/图着色；
 . *条件执行 pass 扩展*：支持 && / || 的布尔算术化，以及更多 diamond 形态。
 
 == 范围之外
 
 . *向量与矩阵指令*：只预留 64 位编码空间，字段划分与语义未定义；
 . *特权级与 MMU*：属阶段二；
-. *LLVM 官方 target*：尝试过（RM target 目录保留在 WSL），因与 Lanai 模板的 ELF 常量冲突暂缓，当前走 clang 前端 + 自研后端；
+. *LLVM 官方 target（目前）*：旧 Lanai 模板骨架（llvm-target/RM/）已放弃；新 TableGen 骨架（llvm-target/RM-mc/）只是探索，未注册进 build；完整路线见 docs/RM-完整LLVM计划.md；
 . *性能建模*：跳转减少的实际收益需要编译器成熟后再量化。
 
 == 一句话结论
 
 416 条指令的编码表、汇编器、模拟器三者 416/416 互相印证；
-编译器已能把 C 编成 RM 代码并在模拟器上跑对，条件执行 pass 能把控制流菱形消成 csel。
+rmcc 已能把 C 编成 RM 代码并在模拟器上跑对 dhrystone / CoreMark / Linpack，条件执行 pass 能把控制流菱形消成 csel；
+下一步按用户要求转完整 LLVM 官方后端。

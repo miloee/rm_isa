@@ -456,6 +456,6 @@ function run(words, maxSteps=100000, trace=false, initRegs=null, initMem=null, i
     const top = [...__hist.entries()].sort((a,b)=>b[1]-a[1]).slice(0,15);
     globalThis.__PROFILE_RESULT = top;
   }
-  return { r, mem, dv, steps };
+  return { r, mem, dv, steps, hist: globalThis.__PROFILE ? __hist : null };
 }
 module.exports = { assemble, run, MASK };

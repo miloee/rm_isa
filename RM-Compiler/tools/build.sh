@@ -12,16 +12,16 @@ STUBS="$(cd "$ROOT/.." && pwd)/benchmarks/stubs"
 mkdir -p "$OUT"
 rm -f "$OUT"/*.ll
 
-BASE="--target=riscv64-unknown-elf -march=rv64imafd -mabi=lp64d -fno-builtin -ffreestanding -std=gnu89 -w -S -emit-llvm"
+BASE="--target=riscv64-unknown-elf -march=rv64imafd -mabi=lp64d -fno-builtin -ffreestanding -std=gnu89 -w -S -emit-llvm ${EXTRA:-}"
 
 for src in "$@"; do
   base=$(basename "$src" .c)
   case "$src" in
     */rm_libc.c) "$CL" $BASE -O1 -fno-inline -I"$ROOT/lib" -o "$OUT/$base.ll" "$src" ;;
     *)           if [ -d "$STUBS" ]; then
-                   "$CL" $BASE -O2 -I"$ROOT/lib" -I"$STUBS" -o "$OUT/$base.ll" "$src"
+                   "$CL" $BASE -O${OPT:-2} -I"$ROOT/lib" -I"$STUBS" -o "$OUT/$base.ll" "$src"
                  else
-                   "$CL" $BASE -O2 -I"$ROOT/lib" -o "$OUT/$base.ll" "$src"
+                   "$CL" $BASE -O${OPT:-2} -I"$ROOT/lib" -o "$OUT/$base.ll" "$src"
                  fi ;;
   esac
 done
