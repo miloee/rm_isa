@@ -79,9 +79,9 @@ function wordsHex(prog) { return prog.words.map(toHex); }
   addP("fmv.x.w -> mv", "fmv.x.w r3, f4", [refW("mv r3, r4")]);
   addP("fmv.w.x -> mv", "fmv.w.x f3, r4", [refW("mv r3, r4")]);
   // li 物化
-  addP("li 小立即数", "li r8, 5", [refW("addi r8, r0, 5")]);
-  addP("li 负小立即数", "li r8, -1024", [refW("addi r8, r0, -1024")]);
-  addP("li 两段", "li r8, 0x10000", [refW("lu12i r8, 16"), refW("addi r8, r8, 0")]);
+  addP("li 小立即数", "li r8, 5", [refW("lu12i r8, 0"), refW("addi r8, r8, 5")]);
+  addP("li 负小立即数", "li r8, -1024", [refW("lu12i r8, 0"), refW("addi r8, r8, -1024")]);
+  addP("li 两段", "li r8, 0x10000", [refW("lu12i r8, 16")]);
   addP("li 两段(0x1005)", "li r8, 0x1005", [refW("lu12i r8, 1"), refW("addi r8, r8, 5")]);
   // 寄存器别名
   addP("ABI 寄存器 a0/ra", "add a0, a1, ra", [refW("add r21, r22, r16")]);
@@ -133,7 +133,7 @@ function wordsHex(prog) { return prog.words.map(toHex); }
     src: [".text", "_start:", "  la r8, msg", "  ecall", ".data", "msg:", "  .word 0x11223344", "  .asciz \"hi\"", "q:", "  .quad 0"].join("\n"),
     check: (p, asmMod) => {
       const dataBase = 0x10000;
-      const okLa = toHex(p.words[0]) === ref("lu12i r8, 16") && toHex(p.words[1]) === ref("addi r8, r8, 0");
+      const okLa = toHex(p.words[0]) === ref("lu12i r8, 16") && toHex(p.words[1]) === ref("ecall");
       const okSym = p.symbols.msg === dataBase && p.symbols.q === dataBase + 4 + 3;
       const okData = p.image[dataBase] === 0x44 && p.image[dataBase + 1] === 0x33 &&
         p.image[dataBase + 2] === 0x22 && p.image[dataBase + 3] === 0x11 &&

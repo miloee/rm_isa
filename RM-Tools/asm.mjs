@@ -203,7 +203,9 @@ function liPlan(v, rd) {
   if (r >= 2048n) { hi += 1n; r -= 4096n; }
   if (hi >= -131072n && hi <= 131071n) {
     const seq = ["lu12i r" + rd + ", " + String(hi)];
-    for (const lo of splitAddends(r)) seq.push("addi r" + rd + ", r" + rd + ", " + String(lo));
+    if (r !== 0n)
+      for (const lo of splitAddends(r))
+        seq.push("addi r" + rd + ", r" + rd + ", " + String(lo));
     return seq;
   }
   const seq = ["lu12i r" + rd + ", 0"];
@@ -224,7 +226,17 @@ function parseBigImm(raw) {
 }
 function liWordCount(op, ops, sym) {
   if (ops.length < 2) return 1;
-  try { return liPlan(parseBigImm(ops[1]), 0).length; } catch { return 32; }
+  try {
+    return liPlan(parseBigImm(ops[1]), 0).length;
+  } catch {
+    // 符号操作数：符号已知时用符号值估算实际长度（保证布局迭代收敛）
+    try {
+      const v = evalStrict(ops[1], sym, null);
+      return liPlan(BigInt(Math.trunc(v)), 0).length;
+    } catch {
+      return 32;
+    }
+  }
 }
 function isFne(mn) { return /^fne\.(s|d|h|bf)$/.test(mn); }
 
@@ -277,7 +289,10 @@ function encodeInstruction(op, ops, addr, sym, line) {
   if (mn === "li" || mn === "la") {
     if (ops.length !== 2) throw new Error("操作数个数不符: " + mn + (line ? " | " + line : ""));
     const rd = parseReg(ops[0]);
-    const v = sym && sym.has && sym.has(ops[1].trim()) ? evalStrict(ops[1], sym, line) : parseBigImm(ops[1]);
+    const key = ops[1].trim();
+    const v = (sym && Object.prototype.hasOwnProperty.call(sym, key))
+      ? evalStrict(ops[1], sym, line)
+      : parseBigImm(ops[1]);
     return liPlan(v, rd).map((c) => encOne(c, line));
   }
   throw new Error("未知助记符: " + op + (line ? " | " + line : ""));
@@ -428,11 +443,18 @@ export function assemble(src) {
 
   // 文本编码
   const words = new Array(layout.textAddr / 4).fill(0n);
-  for (const ti of layout.textItems) {
+  const nop = encOne("addi r0, r0, 0");
+  for (let k = 0; k < layout.textItems.length; k++) {
+    const ti = layout.textItems[k];
+    const end = k + 1 < layout.textItems.length ? layout.textItems[k + 1].addr
+                                               : layout.textAddr;
+    const planned = (end - ti.addr) / 4;
     const ws = encodeInstruction(ti.op, ti.ops, ti.addr, symbols, ti.srcLine);
-    const expect = instructionWords(ti.op, ti.ops, symbols);
-    if (ws.length !== expect) throw new Error("内部错误：伪指令展开长度不一致 " + ti.op + " | " + ti.srcLine);
+    if (ws.length > planned)
+      throw new Error("内部错误：伪指令展开长度超出 " + ti.op + " | " + ti.srcLine);
     for (let i = 0; i < ws.length; i++) words[ti.addr / 4 + i] = ws[i];
+    // 符号未知时按上限预留的长度，用 nop 填充
+    for (let i = ws.length; i < planned; i++) words[ti.addr / 4 + i] = nop;
   }
   out.words = words;
   out.memStart = DATA_BASE;
