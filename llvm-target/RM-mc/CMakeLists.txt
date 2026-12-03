@@ -8,6 +8,8 @@ tablegen(LLVM RMGenInstrInfo.inc -gen-instr-info)
 tablegen(LLVM RMGenMCCodeEmitter.inc -gen-emitter)
 tablegen(LLVM RMGenRegisterInfo.inc -gen-register-info)
 tablegen(LLVM RMGenDisassemblerTables.inc -gen-disassembler)
+tablegen(LLVM RMGenCallingConv.inc -gen-callingconv)
+tablegen(LLVM RMGenSDNodeInfo.inc -gen-sd-node-info)
 tablegen(LLVM RMGenSubtargetInfo.inc -gen-subtarget)
 
 add_public_tablegen_target(RMCommonTableGen)

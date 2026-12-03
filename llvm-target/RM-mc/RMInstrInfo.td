@@ -15,6 +15,9 @@ class RM_SYS<string asmstr, bits<7> funct> : InstRM<0x04, (outs), (ins), asmstr>
   let Inst{13-7} = funct;
 }
 class RM_RET : InstRM<0x72, (outs), (ins), "ret"> {
+  let isReturn = 1;
+  let isTerminator = 1;
+  let isBarrier = 1;
   let Inst{31-26} = 16;
 }
 

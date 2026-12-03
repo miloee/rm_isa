@@ -3,6 +3,8 @@
 include "llvm/Target/Target.td"
 include "RMSchedule.td"
 include "RMRegisterInfo.td"
+include "RMCallingConv.td"
+include "RMISel.td"
 include "RMInstrInfo.td"
 
 defm : RemapAllTargetPseudoPointerOperands<GPR>;

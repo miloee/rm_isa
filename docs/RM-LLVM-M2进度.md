@@ -1,6 +1,6 @@
 # RM 完整 LLVM 后端 —— M2（CodeGen）进度
 
-> 日期：2026-12-03　状态：**刚开始，地基文件已就位，尚未接入构建**
+> 日期：2026-12-03　状态：**TableGen 地基已接入并通过 llvm-mc 构建验证；CodeGen C++ 已开始写（2 个文件），llc 尚未构建**
 
 ## 一、本轮做了什么
 
@@ -35,3 +35,23 @@
 
 - M1 仍全绿：`llvm-mc -triple=rm` 汇编 416/416、反汇编往返 416/416（提交 37e7bd6）。
 
+
+## 五、第二轮进展（2026-12-03 晚）
+
+- 已接入并通过构建验证的 TableGen 改动：
+  - `RM.td` 引入 `RMCallingConv.td`、`RMISel.td`；
+  - `RMCallingConv.td`：RM ABI（参数 r21–r28、返回 r21、CSR ra/sp）；
+  - `RMISel.td`：`RMISD::RET`、`callseq_start`/`callseq_end` 节点；
+  - `RMInstrFormats.td`：`RM_Pseudo` 基类 + ADJCALLSTACKDOWN/UP 伪指令；B1/B2/J 加 isBranch/isTerminator/isBarrier；JIRL 加 isCall；RET 加 isReturn/isTerminator。
+- 验证：`build-rm` 重新配置（加 `-gen-callingconv`、`-gen-sd-node-info`）后 **llvm-mc 构建通过**，M1 编码能力不受影响。
+- CodeGen C++ 已开始：`CodeGen/RM.h`、`CodeGen/RMRegisterInfo.h/.cpp`（注册信息/帧索引消解）；其余文件待写。
+
+### 下一步（按顺序）
+
+1. `RMSubtarget.h/.cpp`（RMGenSubtargetInfo + TTI）
+2. `RMInstrInfo.h/.cpp`（copyPhysReg、栈槽 load/store）
+3. `RMFrameLowering.h/.cpp`（空 prologue/epilogue 起步）
+4. `RMTargetMachine.h/.cpp` + `RMPassConfig` + TTI
+5. `RMISelLowering` / `RMISelDAGToDAG`（先支持 constant/ALU/ret，再 formals/branches）
+6. `RMAsmPrinter` + `RMMCInstLower` + `RMTargetObjectFile`
+7. CMake CodeGen 库 + 子目录；构建 `llc`，跑首个 IR。
