@@ -2,6 +2,7 @@
 #include "RMAsmPrinter.h"
 #include "RM.h"
 #include "RMMCInstLower.h"
+#include <string>
 #include "TargetInfo/RMTargetInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/MC/MCInst.h"

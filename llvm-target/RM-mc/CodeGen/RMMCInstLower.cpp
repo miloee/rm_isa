@@ -17,7 +17,8 @@ void RMMCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     MCOperand MCOp;
     switch (MO.getType()) {
     case MachineOperand::MO_Register:
-      if (MO.isImplicit())
+      // 隐式寄存器与 noreg 都不进 MCInst（否则 AsmPrinter 打印 noreg 会崩）
+      if (MO.isImplicit() || !MO.getReg())
         continue;
       MCOp = MCOperand::createReg(MO.getReg());
       break;
