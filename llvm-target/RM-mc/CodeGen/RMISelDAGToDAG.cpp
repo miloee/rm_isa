@@ -94,6 +94,32 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceUses(SDValue(N, 0), N->getOperand(0));
     CurDAG->RemoveDeadNode(N);
     return;
+  case ISD::BR: {
+    ReplaceNode(N, CurDAG->getMachineNode(RM::B, DL, MVT::Other,
+                                          N->getOperand(0), N->getOperand(1)));
+    return;
+  }
+  case RMISD::BR_CC: {
+    ISD::CondCode CC = (ISD::CondCode)cast<ConstantSDNode>(N->getOperand(3))->getZExtValue();
+    unsigned Opc = 0;
+    switch (CC) {
+    case ISD::SETEQ: Opc = RM::BEQ; break;
+    case ISD::SETNE: Opc = RM::BNE; break;
+    case ISD::SETLT: Opc = RM::BLT; break;
+    case ISD::SETGE: Opc = RM::BGE; break;
+    case ISD::SETULT: Opc = RM::BLTU; break;
+    case ISD::SETUGE: Opc = RM::BGEU; break;
+    case ISD::SETGT:
+    case ISD::SETLE: Opc = RM::BLE; break;
+    case ISD::SETUGT:
+    case ISD::SETULE: Opc = RM::BLEU; break;
+    default: llvm_unreachable("unsupported branch cc");
+    }
+    SDValue Ops[] = {N->getOperand(0), N->getOperand(1), N->getOperand(2),
+                     N->getOperand(4)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::Other, Ops));
+    return;
+  }
   case RMISD::RET: {
     ReplaceNode(N, CurDAG->getMachineNode(RM::RET, DL, MVT::Other, N->getOperand(0)));
     return;

@@ -12,3 +12,7 @@ def callseq_start : SDNode<"ISD::CALLSEQ_START", SDT_RMCallSeqStart,
                            [SDNPHasChain, SDNPInGlue]>;
 def callseq_end : SDNode<"ISD::CALLSEQ_END", SDT_RMCallSeqEnd,
                          [SDNPHasChain, SDNPInGlue]>;
+
+// 条件分支：chain, lhs, rhs, cc(目标常量), 目标基本块
+def SDT_RMBrCC : SDTypeProfile<0, 3, [SDTCisInt<0>, SDTCisInt<1>]>;
+def RMBrCC : SDNode<"RMISD::BR_CC", SDT_RMBrCC, [SDNPHasChain]>;

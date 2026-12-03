@@ -27,11 +27,23 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   setBooleanContents(ZeroOrOneBooleanContent);
   setBooleanVectorContents(ZeroOrOneBooleanContent);
 
+  setOperationAction(ISD::BR_CC, MVT::i64, Custom);
   computeRegisterProperties(STI.getRegisterInfo());
 }
 
 SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
-  return SDValue();
+  SDLoc DL(Op);
+  switch (Op.getOpcode()) {
+  case ISD::BR_CC: {
+    ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
+    return DAG.getNode(RMISD::BR_CC, DL, MVT::Other, Op.getOperand(0),
+                       Op.getOperand(2), Op.getOperand(3),
+                       DAG.getTargetConstant(CC, DL, MVT::i64),
+                       Op.getOperand(4));
+  }
+  default:
+    return SDValue();
+  }
 }
 
 SDValue RMTargetLowering::LowerReturn(
