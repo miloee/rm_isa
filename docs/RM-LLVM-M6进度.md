@@ -1,0 +1,35 @@
+# RM LLVM M6 进度：Linux 用户态（第一轮）
+
+## 已完成
+
+| 里程碑 | 证据 |
+|---|---|
+| 用户态 hello world（C main + crt0 + write/exit 系统调用） | `_tools/m6-hello.sh`：spike-rm `--syscall` 输出 `hello, RM userland!`，exit 0 |
+| 双模拟器差分（rmsim vs spike-rm，平面镜像） | `_tools/m6-hello-diff.sh`：两边输出一致、exit 0 |
+| libc-lite（puts/putchar/print_int/print_hex/malloc+brk/strlen/memcpy/memset） | `_tools/m6-libc.sh`：两模拟器输出**逐字节一致**，rc=0 |
+
+## 为运行 C 用户态补齐的编译器能力（本轮修复）
+
+1. **BRCOND 下降**：`&&`/`||`/布尔值分支产生 `ISD::BRCOND`（i1 条件）；改为“条件扩展后与 0 比较”的 `RMISD::BR_CC`。
+2. **CONDCODE 跳过**：CondCodeSDNode（dump 为 `ch = setlt`）不是可执行节点，选择器需标记已选择，否则误报/崩溃。
+3. **乘法高位**：常数除法强度削减生成 `MULHU/MULHS`，映射到 `mulhu/mulh`。
+4. **i8/i16 访存**：`lbu/lb/lhu/lh` 与 `sb/sh`（字符/短整型数组、字符串 C 代码必需）。
+5. 默认选择失败改为 `report_fatal_error`（避免 release 构建 `llvm_unreachable` UB 自旋）。
+
+## 系统调用 ABI
+
+见 [RM-ABI-syscall.md](RM-ABI-syscall.md)：ecall，r28=调用号，r21–r23=参数，r21=返回值；已实现 write(64)/exit(93)/brk(214)。
+
+## 全回归（官方 LLVM 23.1.7）
+
+- M1 300/300 + 往返 300/300；
+- M2 5/5；M3 11/11 + 4/4；
+- M4 目标文件/链接 ALL PASS；M5 C 套件 7/7、DWARF `No errors`；
+- M6 hello 与 libc-lite 均通过 rmsim/spike-rm 差分。
+
+## 后续
+
+1. read/open/close/fstat/argv 等系统调用；rmsim 增加 ELF 加载；
+2. libc 增强（printf 变参、qsort/stdio 等）与 musl 端口评估；
+3. 内核/特权级、异常中断模型（需要 ISA 特权级规范）；
+4. 动态链接（GOT/PLT/lazy binding）——远期。

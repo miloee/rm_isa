@@ -50,6 +50,9 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   setBooleanVectorContents(ZeroOrOneBooleanContent);
 
   setOperationAction(ISD::BR_CC, MVT::i64, Custom);
+  // C 的 && / || / 布尔值分支会生成 BRCOND（条件为 i1 值）；
+  // 统一改写成 "cond != 0" 的 BR_CC。
+  setOperationAction(ISD::BRCOND, MVT::Other, Custom);
   // M4: symbol addresses are materialised by a fixed auipc + 3 x addi
   // sequence (RMISD::ADDR -> LA_CG).
   setOperationAction(ISD::GlobalAddress, MVT::i64, Custom);
@@ -59,6 +62,16 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
 SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   SDLoc DL(Op);
   switch (Op.getOpcode()) {
+  case ISD::BRCOND: {
+    SDValue Chain = Op.getOperand(0);
+    SDValue Cond = Op.getOperand(1);
+    SDValue BB = Op.getOperand(2);
+    if (Cond.getValueType() != MVT::i64)
+      Cond = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i64, Cond);
+    SDValue Zero = DAG.getConstant(0, DL, MVT::i64);
+    return DAG.getNode(RMISD::BR_CC, DL, MVT::Other, Chain, Cond, Zero,
+                       DAG.getTargetConstant(ISD::SETNE, DL, MVT::i64), BB);
+  }
   case ISD::BR_CC: {
     ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
     return DAG.getNode(RMISD::BR_CC, DL, MVT::Other, Op.getOperand(0),

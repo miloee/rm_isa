@@ -23,7 +23,7 @@
 | Spike(RM) 模拟器 | ✅ | 模块化 `rm/`（12 文件，复用 Spike sim_t/HTIF/ELF）；差分 **305/305 PASS**；ELF 链路 A/B 通过；22.8 Msteps/s |
 | M5 DWARF | ✅ 首轮 | `_tools/m5-dwarf-accept.sh`：DWARF5 CU/行表/子程序/变量；`dwarfdump --verify` No errors；C 源码经通用 IR → RM 对象 → lld → spike-rm 执行 main=6 |
 | M5 差分/生产化 | ✅ 首轮 | C 级差分套件 **7/7 PASS**（算术/循环/数组/指针/递归 fib/switch/FP，与原生 gcc 结果一致）；修复调用破坏、div/rem、FrameIndex 取址三类缺陷 |
-| M6 Linux 用户态 | ⏳ | 待 M5 |
+| M6 Linux 用户态 | 🔄 第一轮 | hello world 与 libc-lite（puts/print_int/print_hex/malloc+brk）在 rmsim 与 spike-rm 上差分一致；系统调用 ABI：ecall、r28=号、r21–r23 参数；详见 docs/RM-LLVM-M6进度.md |
 
 ## 可复现验收命令
 
@@ -86,3 +86,11 @@ node RM-Tools/utils/test-asm-v13.cjs   # 338/338
 - 核心补丁：`llvm-target/RM-mc/patches/llvm-official-23.1.7.patch`（Triple/DataLayout/CMake/ELF EM_RM/RM.def/ELF.cpp/ELFObjectFile.h）；
 - 重建脚本：`llvm-target/RM-mc/build-official-23.1.7.sh`（目标）与 `build-rm-lld.sh`（含 lld）；
 - 源码兼容：`GET_CALLING_CONV_IMPL`（23.1.7 需要）与 `llvm/ADT/Twine.h` include。
+
+## M6 验收命令
+
+```bash
+bash _tools/m6-hello.sh        # hello world（spike-rm --syscall）
+bash _tools/m6-hello-diff.sh   # rmsim vs spike-rm 平面镜像差分
+bash _tools/m6-libc.sh         # libc-lite 差分（输出逐字节一致）
+```

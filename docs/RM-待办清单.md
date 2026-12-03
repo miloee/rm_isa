@@ -146,3 +146,11 @@ li 展开（最多约 12 条）。语义/校验值不变。
 - [x] 修复：BL 调用破坏寄存器列表、div/rem 选择、FrameIndex 取址、默认选择 fatal error
 - [ ] M5 剩余：随机差分/基准差分、.debug_frame/CFI、参数寄存器位置优化
 - [ ] M6：Linux 用户态（syscall 完整、动态加载、musl）
+
+## M6 进度（2026-12-04 凌晨）
+- [x] 用户态 hello world（crt0 + write/exit 系统调用），rmsim/spike-rm 一致
+- [x] libc-lite（puts/print_int/print_hex/malloc+brk）差分一致
+- [x] 系统调用 ABI 文档（docs/RM-ABI-syscall.md）
+- [x] 编译器补齐：BRCOND、CONDCODE、MULHU/MULHS、i8/i16 load/store
+- [ ] read/open/close/fstat、argv/envp、rmsim ELF 加载
+- [ ] musl/libc 端口评估、内核（特权级/异常模型）

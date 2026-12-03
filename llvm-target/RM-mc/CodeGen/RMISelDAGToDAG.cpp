@@ -309,6 +309,13 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, S2));
     return;
   }
+  // 乘法高位（常数除法的强度削减会用到）：mulhu/mulh
+  case ISD::MULHU: case ISD::MULHS: {
+    unsigned Opc = N->getOpcode() == ISD::MULHU ? RM::MULHU : RM::MULH;
+    SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::i64, Ops));
+    return;
+  }
   case ISD::ADD: case ISD::SUB: case ISD::AND: case ISD::OR: case ISD::XOR:
   case ISD::MUL: case ISD::SHL: case ISD::SRA: case ISD::SRL: {
     unsigned Opc = 0;
@@ -337,6 +344,7 @@ void RMDAGToDAGISel::Select(SDNode *N) {
                                           N->getValueType(0), Addr));
     return;
   }
+  case ISD::CONDCODE:
   case ISD::RegisterMask:
   case ISD::CopyFromReg:
   case ISD::CopyToReg:
@@ -372,6 +380,10 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     unsigned Opc;
     if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::LD;
     else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::LWU;
+    else if (MemVT == MVT::i16)
+      Opc = LN->getExtensionType() == ISD::SEXTLOAD ? RM::LH : RM::LHU;
+    else if (MemVT == MVT::i8)
+      Opc = LN->getExtensionType() == ISD::SEXTLOAD ? RM::LB : RM::LBU;
     else break;
     SDValue Base = N->getOperand(1);
     SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
@@ -397,6 +409,8 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     unsigned Opc;
     if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::SD;
     else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::SW;
+    else if (MemVT == MVT::i16) Opc = RM::SH;
+    else if (MemVT == MVT::i8) Opc = RM::SB;
     else break;
     SDValue Base = N->getOperand(2);
     SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
@@ -459,7 +473,7 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     errs() << "RM ISel: cannot select node ";
     N->print(errs(), CurDAG);
     errs() << "\n";
-    llvm_unreachable("Cannot select node");
+    report_fatal_error("RM ISel: cannot select node");
   }
 }
 
