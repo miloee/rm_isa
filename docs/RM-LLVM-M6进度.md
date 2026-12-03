@@ -27,9 +27,16 @@
 - M4 目标文件/链接 ALL PASS；M5 C 套件 7/7、DWARF `No errors`；
 - M6 hello 与 libc-lite 均通过 rmsim/spike-rm 差分。
 
-## 后续
+## 第二轮：ELF 加载 + ELF 级差分
+
+- `rmsim` 新增 `--elf prog.elf`：解析 ELF64（EM_RM）PT_LOAD 段并加载，设置入口；与 spike-rm 的 ELF 加载路径对齐。
+- `_tools/m6-hello-elf.sh`：hello ELF 直接在 **rmsim `--elf`** 与 **spike-rm ELF** 上运行，输出与退出码一致（PASS）。
+- 现在用户态验收同时覆盖平面镜像（`--image`）和 ELF（`--elf` / spike-rm ELF）两种加载方式。
+
+## 后续(更新)
 
 1. read/open/close/fstat/argv 等系统调用；rmsim 增加 ELF 加载；
 2. libc 增强（printf 变参、qsort/stdio 等）与 musl 端口评估；
 3. 内核/特权级、异常中断模型（需要 ISA 特权级规范）；
 4. 动态链接（GOT/PLT/lazy binding）——远期。
+- [x] rmsim ELF 加载（`--elf`），hello ELF 双模拟器差分 PASS（`_tools/m6-hello-elf.sh`）

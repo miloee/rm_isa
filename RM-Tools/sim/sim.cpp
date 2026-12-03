@@ -1422,6 +1422,51 @@ static bool loadImage(Sim &s, const char *path) {
   return true;
 }
 
+// ELF64（RM ELF，e_machine=EM_RM）装载：把 PT_LOAD 段复制到平面内存；
+// 返回入口地址（失败返回 0xFFFFFFFFFFFFFFFF）。
+static uint64_t loadElf(Sim &s, const char *path) {
+  FILE *fp = std::fopen(path, "rb");
+  if (!fp) return ~0ull;
+  std::fseek(fp, 0, SEEK_END);
+  const long flen = std::ftell(fp);
+  std::fseek(fp, 0, SEEK_SET);
+  if (flen <= 0 || static_cast<size_t>(flen) > kMemSize * 8) {
+    std::fclose(fp);
+    return ~0ull;
+  }
+  std::vector<uint8_t> buf(static_cast<size_t>(flen));
+  const bool ok = std::fread(buf.data(), 1, buf.size(), fp) == buf.size();
+  std::fclose(fp);
+  if (!ok || buf.size() < 64 || buf[0] != 0x7f || buf[1] != 'E' || buf[2] != 'L' ||
+      buf[3] != 'F' || buf[4] != 2)
+    return ~0ull;
+  auto rd16 = [&](size_t off) -> uint16_t {
+    uint16_t v; std::memcpy(&v, buf.data() + off, 2); return v;
+  };
+  auto rd32 = [&](size_t off) -> uint32_t {
+    uint32_t v; std::memcpy(&v, buf.data() + off, 4); return v;
+  };
+  auto rd64 = [&](size_t off) -> uint64_t {
+    uint64_t v; std::memcpy(&v, buf.data() + off, 8); return v;
+  };
+  const uint64_t entry = rd64(24);
+  const uint64_t phoff = rd64(32);
+  const uint16_t phentsize = rd16(54);
+  const uint16_t phnum = rd16(56);
+  for (unsigned i = 0; i < phnum; i++) {
+    const size_t ph = static_cast<size_t>(phoff) + i * phentsize;
+    if (ph + 56 > buf.size()) return ~0ull;
+    const uint32_t type = rd32(ph);
+    if (type != 1) continue;  // PT_LOAD
+    const uint64_t off = rd64(ph + 8), vaddr = rd64(ph + 16);
+    const uint64_t filesz = rd64(ph + 32), memsz = rd64(ph + 40);
+    if (vaddr + memsz > kMemSize || off + filesz > buf.size()) return ~0ull;
+    if (filesz) std::memcpy(s.mem.data() + vaddr, buf.data() + off, filesz);
+    if (memsz > filesz) std::memset(s.mem.data() + vaddr + filesz, 0, memsz - filesz);
+  }
+  return entry;
+}
+
 static void formatInsn(const Insn &d, char *buf, size_t n) {
   int off = std::snprintf(buf, n, "%s", d.mn);
   for (int i = 0; i < d.nops && off < static_cast<int>(n); ++i) {
@@ -1440,6 +1485,7 @@ static void formatInsn(const Insn &d, char *buf, size_t n) {
 
 int main(int argc, char **argv) {
   const char *image = nullptr;
+  const char *elf = nullptr;
   const char *outAddrStr = nullptr;
   const char *entryStr = nullptr;
   const char *checkCsv = nullptr;
@@ -1449,6 +1495,7 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--image" && i + 1 < argc) image = argv[++i];
+    else if (a == "--elf" && i + 1 < argc) elf = argv[++i];
     else if (a == "--check-encoding" && i + 1 < argc) checkCsv = argv[++i];
     else if (a == "--out-addr" && i + 1 < argc) outAddrStr = argv[++i];
     else if (a == "--entry" && i + 1 < argc) entryStr = argv[++i];
@@ -1465,15 +1512,22 @@ int main(int argc, char **argv) {
     }
   }
   if (checkCsv) return runCheckEncoding(checkCsv);
-  if (!image) {
+  if (!image && !elf) {
     std::fprintf(stderr,
-                 "usage: rmsim --image prog.bin [--out-addr HEX] [--max-steps N] "
+                 "usage: rmsim (--image prog.bin | --elf prog.elf) [--out-addr HEX] [--max-steps N] "
                  "[--entry HEX] [--trace] [--stats] [--dump-regs] [--syscall]\n"
                  "       rmsim --check-encoding RM-Test-Vectors-v13.csv\n");
     return 1;
   }
   Sim s;
-  if (!loadImage(s, image)) {
+  if (elf) {
+    const uint64_t e = loadElf(s, elf);
+    if (e == ~0ull) {
+      std::fprintf(stderr, "rmsim: cannot load ELF %s\n", elf);
+      return 2;
+    }
+    s.pc = e;
+  } else if (!loadImage(s, image)) {
     std::fprintf(stderr, "rmsim: cannot load image %s\n", image);
     return 1;
   }

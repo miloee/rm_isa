@@ -152,5 +152,6 @@ li 展开（最多约 12 条）。语义/校验值不变。
 - [x] libc-lite（puts/print_int/print_hex/malloc+brk）差分一致
 - [x] 系统调用 ABI 文档（docs/RM-ABI-syscall.md）
 - [x] 编译器补齐：BRCOND、CONDCODE、MULHU/MULHS、i8/i16 load/store
-- [ ] read/open/close/fstat、argv/envp、rmsim ELF 加载
+- [x] rmsim ELF 加载（--elf），hello ELF 双模拟器差分通过
+- [ ] read/open/close/fstat、argv/envp
 - [ ] musl/libc 端口评估、内核（特权级/异常模型）
