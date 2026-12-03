@@ -222,3 +222,15 @@ lines=3 words=5 chars=31
 alpha / bravo / charlie / delta / echo
 RESULT: PASS (file stats + qsort: rmsim == spike-rm == expected)
 ```
+
+## M6 第九轮：行排序/去重工具（2026-12-04 凌晨）
+
+新增 `linetool.c`：`openat`/`read` 读取文件 → 按 `\n` 切分行 → `qsort`+`strcmp` 排序 → 输出去重后的行与统计。
+
+验收 `_tools/m6-lines.sh`（M6 汇总 **11/11 PASS**）：
+
+```
+apple / banana / cherry / pear
+lines=7 uniq=4
+RESULT: PASS (line sort/uniq: rmsim == spike-rm == expected)
+```
