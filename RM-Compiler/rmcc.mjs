@@ -334,27 +334,29 @@ export function codegen(func, mod) {
   const hasCall = func.blocks.some(b => b.instrs.some(i => i.op === "call" && i.callee && !i.callee.startsWith("llvm.")));
   const L = (l) => ".L" + func.name + "_" + l;
   const E = (s) => out.push("  " + s);
+  // I-ALU 只有 imm11（[-1024,1023]）：超出的低 12 位残差拆成多条 addi
+  const split11 = (r) => {
+    const out = [];
+    while (r > 1023) { out.push(1023); r -= 1023; }
+    while (r < -1024) { out.push(-1024); r += 1024; }
+    out.push(r);
+    return out;
+  };
   const loadImm = (reg, v) => {
     v = Number(v);
     if (!Number.isSafeInteger(v) || v < -2147483648 || v > 2147483647) { loadImm64(reg, BigInt(Math.trunc(v))); return; }
-    if (v >= -2048 && v <= 2047) { E("addi  " + reg + ", r0, " + v); return; }
-    let hi = Math.round(v / 4096);
-    let lo = v - hi * 4096;
-    if (lo > 2047) { hi += 1; lo -= 4096; }
-    if (lo < -2048) { hi -= 1; lo += 4096; }
+    if (v >= -1024 && v <= 1023) { E("addi  " + reg + ", r0, " + v); return; }
+    const hi = Math.round(v / 4096);
+    const lo = v - hi * 4096;
+    if (hi < -131072 || hi > 131071) { E("li    " + reg + ", " + v); return; }   // lu12i 只有 imm18，超出交给 li
     E("lu12i " + reg + ", " + hi);
-    if (lo !== 0) E("addi  " + reg + ", " + reg + ", " + lo);
+    if (lo !== 0) for (const a of split11(lo)) E("addi  " + reg + ", " + reg + ", " + a);
   };
-  // 64 位立即数：lu12i/addi 只覆盖 32 位有符号范围，其余用 movz/movk 按 16 位拼
+  // 64 位立即数：v1.3 无 movz/movk，用 li 让汇编器展开（lu12i + addi/slli 序列）
   const loadImm64 = (reg, v) => {
-    const x = BigInt.asUintN(64, BigInt(v));
-    const s = BigInt.asIntN(64, x);
+    const s = BigInt.asIntN(64, BigInt(v));
     if (s >= -2147483648n && s <= 2147483647n) { loadImm(reg, Number(s)); return; }
-    E("movz  " + reg + ", " + Number(x & 0xffffn) + ", lsl0");
-    for (let sh = 1; sh < 4; sh++) {
-      const chunk = Number((x >> BigInt(16 * sh)) & 0xffffn);
-      if (chunk !== 0) E("movk  " + reg + ", " + chunk + ", lsl" + (16 * sh));
-    }
+    E("li    " + reg + ", " + String(s));
   };
   const isHexFPLit = (s) => /^-?f?0x[0-9a-fA-F]{8}(?:[0-9a-fA-F]{8})?$/.test(String(s).trim());
   const fpBits = (v) => {
@@ -411,7 +413,7 @@ export function codegen(func, mod) {
   const storeVal = (reg, v) => { const s = slot.get(v); if (s === undefined) return; memStore(reg, s); };
 
   out.push(func.name + ":");
-  if (frame <= 2047) E("addi  sp, sp, -" + frame); else { loadImm(T2, -frame); E("add  sp, sp, " + T2); }
+  if (frame <= 1023) E("addi  sp, sp, -" + frame); else { loadImm(T2, -frame); E("add  sp, sp, " + T2); }
   if (hasCall) memStore(RA, frame - 8);   // 帧大时偏移超过 imm12，必须走 memStore
   func.params.forEach((p, i) => { if (i < 8) storeVal(ARG[i], p.name); });
 
@@ -441,7 +443,7 @@ export function codegen(func, mod) {
         case "copy": { loadOp(T0, ins.a); storeVal(T0, ins.dst); break; }
         case "alloca": {
           const a = allocaAddr.has(ins.dst) ? allocaAddr.get(ins.dst) : -8;
-          if (a >= -2048 && a <= 2047) E("addi  " + T0 + ", sp, " + a);
+          if (a >= -1024 && a <= 1023) E("addi  " + T0 + ", sp, " + a);
           else { loadImm("r63", a); E("add  " + T0 + ", sp, r63"); }
           storeVal(T0, ins.dst); break;
         }
@@ -606,10 +608,10 @@ export function codegen(func, mod) {
             break;
           }
           if (ins.callee.startsWith("%")) {
-            // 间接调用：函数指针先装进 r2，再 jirl（RM 的间接跳转带链接）
+            // 间接调用：函数指针先装进 r2，再 jalr（RM 的间接跳转带链接，rd=ra 即 bl 的间接形式）
             loadOp("r2", ins.callee);
             ins.args.forEach((a, i) => { if (i < 8) loadOp(ARG[i], a.v); });
-            E("jirl  ra, r2, 0");
+            E("jalr  ra, r2, 0");
           } else {
             ins.args.forEach((a, i) => { if (i < 8) loadOp(ARG[i], a.v); });
             E("bl    " + ins.callee);
@@ -650,8 +652,8 @@ export function codegen(func, mod) {
   }
   out.push(L("epi") + ":");
   if (hasCall) memLoad(RA, frame - 8);
-  if (frame <= 2047) E("addi  sp, sp, " + frame); else { loadImm(T2, frame); E("add  sp, sp, " + T2); }
-  E("jr    ra, 0");
+  if (frame <= 1023) E("addi  sp, sp, " + frame); else { loadImm(T2, frame); E("add  sp, sp, " + T2); }
+  E("ret");
   return out.join("\n") + "\n";
 }
 

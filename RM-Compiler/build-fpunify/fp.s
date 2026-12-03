@@ -51,7 +51,7 @@ f32_mul:
   b     .Lf32_mul_epi
 .Lf32_mul_epi:
   addi  sp, sp, 96
-  jr    ra, 0
+  ret
 f64_mul:
   addi  sp, sp, -96
   sd    r21, 24(sp)
@@ -81,7 +81,7 @@ f64_mul:
   b     .Lf64_mul_epi
 .Lf64_mul_epi:
   addi  sp, sp, 96
-  jr    ra, 0
+  ret
 f64_fma:
   addi  sp, sp, -128
   sd    r21, 32(sp)
@@ -122,7 +122,7 @@ f64_fma:
   b     .Lf64_fma_epi
 .Lf64_fma_epi:
   addi  sp, sp, 128
-  jr    ra, 0
+  ret
 f64_sqrt:
   addi  sp, sp, -64
   sd    r16, 56(sp)
@@ -144,7 +144,7 @@ f64_sqrt:
 .Lf64_sqrt_epi:
   ld    r16, 56(sp)
   addi  sp, sp, 64
-  jr    ra, 0
+  ret
 f64_abs:
   addi  sp, sp, -64
   sd    r21, 16(sp)
@@ -164,7 +164,7 @@ f64_abs:
   b     .Lf64_abs_epi
 .Lf64_abs_epi:
   addi  sp, sp, 64
-  jr    ra, 0
+  ret
 f64_gt:
   addi  sp, sp, -96
   sd    r21, 24(sp)
@@ -199,7 +199,7 @@ f64_gt:
   b     .Lf64_gt_epi
 .Lf64_gt_epi:
   addi  sp, sp, 96
-  jr    ra, 0
+  ret
 f64_lt:
   addi  sp, sp, -96
   sd    r21, 24(sp)
@@ -234,7 +234,7 @@ f64_lt:
   b     .Lf64_lt_epi
 .Lf64_lt_epi:
   addi  sp, sp, 96
-  jr    ra, 0
+  ret
 f64_ord:
   addi  sp, sp, -144
   sd    r21, 32(sp)
@@ -295,7 +295,7 @@ f64_ord:
   b     .Lf64_ord_epi
 .Lf64_ord_epi:
   addi  sp, sp, 144
-  jr    ra, 0
+  ret
 d2l:
   addi  sp, sp, -64
   sd    r21, 16(sp)
@@ -315,7 +315,7 @@ d2l:
   b     .Ld2l_epi
 .Ld2l_epi:
   addi  sp, sp, 64
-  jr    ra, 0
+  ret
 l2d:
   addi  sp, sp, -64
   sd    r21, 16(sp)
@@ -335,7 +335,7 @@ l2d:
   b     .Ll2d_epi
 .Ll2d_epi:
   addi  sp, sp, 64
-  jr    ra, 0
+  ret
 main:
   addi  sp, sp, -464
   sd    r16, 456(sp)
@@ -345,15 +345,12 @@ main:
   addi  r29, r0, 0
   ld    r30, 16(sp)
   sw    r29, 0(r30)
-  movz  r21, 0, lsl0
-  movk  r21, 16376, lsl48
-  movz  r22, 0, lsl0
-  movk  r22, 16384, lsl48
+  li    r21, 4609434218613702656
+  li    r22, 4611686018427387904
   bl    f32_mul
   sd    r21, 24(sp)
   ld    r29, 24(sp)
-  movz  r30, 0, lsl0
-  movk  r30, 16392, lsl48
+  li    r30, 4613937818241073152
   fne.d r31, f29, f30
   sd    r31, 32(sp)
   ld    r29, 32(sp)
@@ -380,15 +377,12 @@ main:
   sw    r29, 0(r30)
   b     .Lmain_8
 .Lmain_8:
-  movz  r21, 0, lsl0
-  movk  r21, 16392, lsl48
-  movz  r22, 0, lsl0
-  movk  r22, 16400, lsl48
+  li    r21, 4613937818241073152
+  li    r22, 4616189618054758400
   bl    f64_mul
   sd    r21, 64(sp)
   ld    r29, 64(sp)
-  movz  r30, 0, lsl0
-  movk  r30, 16424, lsl48
+  li    r30, 4622945017495814144
   fne.d r31, f29, f30
   sd    r31, 72(sp)
   ld    r29, 72(sp)
@@ -415,17 +409,13 @@ main:
   sw    r29, 0(r30)
   b     .Lmain_15
 .Lmain_15:
-  movz  r21, 0, lsl0
-  movk  r21, 16384, lsl48
-  movz  r22, 0, lsl0
-  movk  r22, 16392, lsl48
-  movz  r23, 0, lsl0
-  movk  r23, 16368, lsl48
+  li    r21, 4611686018427387904
+  li    r22, 4613937818241073152
+  li    r23, 4607182418800017408
   bl    f64_fma
   sd    r21, 104(sp)
   ld    r29, 104(sp)
-  movz  r30, 0, lsl0
-  movk  r30, 16412, lsl48
+  li    r30, 4619567317775286272
   fne.d r31, f29, f30
   sd    r31, 112(sp)
   ld    r29, 112(sp)
@@ -452,13 +442,11 @@ main:
   sw    r29, 0(r30)
   b     .Lmain_22
 .Lmain_22:
-  movz  r21, 0, lsl0
-  movk  r21, 16418, lsl48
+  li    r21, 4621256167635550208
   bl    f64_sqrt
   sd    r21, 144(sp)
   ld    r29, 144(sp)
-  movz  r30, 0, lsl0
-  movk  r30, 16392, lsl48
+  li    r30, 4613937818241073152
   fne.d r31, f29, f30
   sd    r31, 152(sp)
   ld    r29, 152(sp)
@@ -485,13 +473,11 @@ main:
   sw    r29, 0(r30)
   b     .Lmain_29
 .Lmain_29:
-  movz  r21, 0, lsl0
-  movk  r21, 49174, lsl48
+  li    r21, -4605493568939753472
   bl    f64_abs
   sd    r21, 184(sp)
   ld    r29, 184(sp)
-  movz  r30, 0, lsl0
-  movk  r30, 16406, lsl48
+  li    r30, 4617878467915022336
   fne.d r31, f29, f30
   sd    r31, 192(sp)
   ld    r29, 192(sp)
@@ -518,10 +504,8 @@ main:
   sw    r29, 0(r30)
   b     .Lmain_36
 .Lmain_36:
-  movz  r21, 0, lsl0
-  movk  r21, 16384, lsl48
-  movz  r22, 0, lsl0
-  movk  r22, 16368, lsl48
+  li    r21, 4611686018427387904
+  li    r22, 4607182418800017408
   bl    f64_gt
   sd    r21, 224(sp)
   ld    r29, 224(sp)
@@ -553,10 +537,8 @@ main:
   sw    r29, 0(r30)
   b     .Lmain_43
 .Lmain_43:
-  movz  r21, 0, lsl0
-  movk  r21, 16384, lsl48
-  movz  r22, 0, lsl0
-  movk  r22, 16368, lsl48
+  li    r21, 4611686018427387904
+  li    r22, 4607182418800017408
   bl    f64_lt
   sd    r21, 264(sp)
   ld    r29, 264(sp)
@@ -588,10 +570,8 @@ main:
   sw    r29, 0(r30)
   b     .Lmain_50
 .Lmain_50:
-  movz  r21, 0, lsl0
-  movk  r21, 16368, lsl48
-  movz  r22, 0, lsl0
-  movk  r22, 16384, lsl48
+  li    r21, 4607182418800017408
+  li    r22, 4611686018427387904
   bl    f64_ord
   sd    r21, 304(sp)
   ld    r29, 304(sp)
@@ -623,8 +603,7 @@ main:
   sw    r29, 0(r30)
   b     .Lmain_57
 .Lmain_57:
-  movz  r21, 0, lsl0
-  movk  r21, 49180, lsl48
+  li    r21, -4603804719079489536
   bl    d2l
   sd    r21, 344(sp)
   ld    r29, 344(sp)
@@ -660,8 +639,7 @@ main:
   bl    l2d
   sd    r21, 384(sp)
   ld    r29, 384(sp)
-  movz  r30, 0, lsl0
-  movk  r30, 16453, lsl48
+  li    r30, 4631107791820423168
   fne.d r31, f29, f30
   sd    r31, 392(sp)
   ld    r29, 392(sp)
@@ -715,4 +693,4 @@ main:
 .Lmain_epi:
   ld    r16, 456(sp)
   addi  sp, sp, 464
-  jr    ra, 0
+  ret

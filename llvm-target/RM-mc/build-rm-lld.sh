@@ -1,0 +1,59 @@
+#!/bin/bash
+# Install the RM target + the M4 ELF/lld support into a WSL LLVM tree, then
+# configure/build llvm-mc, llc, llvm-readobj, llvm-objdump, llvm-objcopy and
+# ld.lld with the RM target enabled.
+#
+# Usage: bash build-rm-lld.sh [LLVM_SRC] [BUILD_DIR]
+#   LLVM_SRC  default /home/milo/rvv-alt/llvm-project
+#   BUILD_DIR default $LLVM_SRC/build-rm  (reused/reconfigured in place)
+set -e
+LLVM_SRC=${1:-/home/milo/rvv-alt/llvm-project}
+BUILD_DIR=${2:-$LLVM_SRC/build-rm}
+HERE=$(cd "$(dirname "$0")" && pwd)
+
+echo "== 1) install RM target sources into $LLVM_SRC/llvm/lib/Target/RM =="
+if [ -d "$LLVM_SRC/llvm/lib/Target/RM" ]; then
+  rm -rf "$LLVM_SRC/../RM-backup-$(date +%Y%m%d-%H%M%S)"
+  mv "$LLVM_SRC/llvm/lib/Target/RM" "$LLVM_SRC/../RM-backup-$(date +%Y%m%d-%H%M%S)"
+fi
+mkdir -p "$LLVM_SRC/llvm/lib/Target/RM"
+cp -r "$HERE/." "$LLVM_SRC/llvm/lib/Target/RM/"
+# AsmPrinters.def only globs the target root for *AsmPrinter.cpp.
+cp "$HERE/CodeGen/RMAsmPrinter.cpp" "$LLVM_SRC/llvm/lib/Target/RM/RMAsmPrinter.cpp"
+cp "$HERE/CodeGen/RMAsmPrinter.h" "$LLVM_SRC/llvm/lib/Target/RM/RMAsmPrinter.h"
+rm -f "$LLVM_SRC/llvm/lib/Target/RM/CodeGen/RMAsmPrinter.cpp" \
+      "$LLVM_SRC/llvm/lib/Target/RM/CodeGen/RMAsmPrinter.h"
+# Non-target payload: ELF relocation definitions, lld arch file, patch script.
+cp "$HERE/M4/ELFRelocs/RM.def" "$LLVM_SRC/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def"
+mkdir -p "$LLVM_SRC/lld/ELF/Arch"
+cp "$HERE/M4/lld/ELF/Arch/RM.cpp" "$LLVM_SRC/lld/ELF/Arch/RM.cpp"
+rm -rf "$LLVM_SRC/llvm/lib/Target/RM/M4" \
+       "$LLVM_SRC/llvm/lib/Target/RM/patches" \
+       "$LLVM_SRC/llvm/lib/Target/RM/utils/check-encodings.mjs" \
+       "$LLVM_SRC/llvm/lib/Target/RM/build-rm-mc.sh" \
+       "$LLVM_SRC/llvm/lib/Target/RM/build-rm-lld.sh" \
+       "$LLVM_SRC/llvm/lib/Target/RM/README.md"
+
+echo "== 2) apply LLVM/lld patches (Triple/DataLayout + EM_RM + lld wiring) =="
+cd "$LLVM_SRC"
+if ! grep -q 'RM (RISC-V MILO)' llvm/include/llvm/TargetParser/Triple.h; then
+  git apply "$HERE/patches/llvm-rm-arch.patch"
+fi
+python3 "$HERE/M4/apply-llvm-m4.py" "$LLVM_SRC"
+
+echo "== 3) configure (RM experimental target + lld project) =="
+cmake -S llvm -B "$BUILD_DIR" \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DLLVM_TARGETS_TO_BUILD=RISCV \
+  -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=RM \
+  -DLLVM_ENABLE_PROJECTS=lld \
+  -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
+  -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
+  -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_ENABLE_LIBXML2=OFF \
+  -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF \
+  -DLLVM_BUILD_UTILS=OFF -DLLVM_BUILD_TOOLS=ON
+
+echo "== 4) build llvm-mc, llc, llvm-readobj, llvm-objdump, llvm-objcopy, ld.lld =="
+cmake --build "$BUILD_DIR" -j"${JOBS:-$(nproc)}" --target \
+  llvm-mc llc llvm-readobj llvm-objdump llvm-objcopy lld ld.lld
+echo "== done: $BUILD_DIR/bin/{llvm-mc,llc,llvm-readobj,llvm-objdump,llvm-objcopy,ld.lld} =="

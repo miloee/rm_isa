@@ -42,9 +42,11 @@
 
 ## 验证命令备忘
 
-- 编码：`python3 _tools/check-encodings.py` → 416/416
-- 反汇编往返：`python3 _tools/check-roundtrip.py` → 416/416
-- 模拟器三基准：`node RM-Compiler/tools/run-{dhrystone,coremark,linpack}-sim.mjs`
+- 编码：`python3 _tools/check-encodings.py` → 416/416（旧编码清单；v1.3 见 300 条向量）
+- 反汇编往返：`python3 _tools/check-roundtrip.py` → 416/416（同上，旧编码）
+- v1.3 编码/伪指令/标签：`node RM-Tools/utils/test-asm-v13.cjs` → 300/300 + 32/32 + 6/6 = 338/338
+- 模拟器三基准（v1.3）：`node RM-Compiler/tools/run-{dhrystone,coremark,linpack}-sim.mjs`（`run-*.mjs` 兼容名指向同一实现）
+- rmcc 自测（v1.3）：`node RM-Compiler/tools/run-e2e-sim.mjs`、`node RM-Compiler/tools/run-fp-unify-sim.mjs`
 
 
 ## 编码 v1.0（4 位 major）迁移 —— 主线
@@ -57,8 +59,9 @@
 - [x] 重新生成 LLVM TableGen（按 RM-Test-Vectors-v13.csv），llvm-mc 编码 300/300、往返 300/300、伪指令 31/31
 - [x] asm.mjs 迁移到 v1.3（300/300 编码向量、32/32 伪指令、6/6 标签）
 - [x] C++ 模拟器 decode 重写（--check-encoding 300/300；35/35 执行自检）
-- [ ] rmcc/LLVM 适配：lu12i+addi 常量、mv 替代 fmv、整数访存替代 FP 访存
-- [ ] 回归：编码/往返、三基准、LLVM MC/CodeGen
+- [x] rmcc 适配 v1.3：64 位常量走 `li`（movz/movk 已删除）、imm11 立即数拆分、jirl→jalr、jr→ret、帧/偏移阈值按新范围收紧
+- [x] 回归：三基准（v1.3 编码 + rmsim 执行）+ rmcc 自测（详见下节「rmcc v1.3 迁移记录」）
+- [ ] 回归（LLVM 侧）：编码/往返已 300/300，MC/CodeGen 见 M2/M3 进度
 - [ ] ISA 手册编码章节更新
 
 ## 待 review / 待确认
@@ -78,5 +81,61 @@
 - [x] M3 第二轮：f16/bf16 lowering（run-llc-fp16 4/4 PASS）、llvm.fmuladd → fmul+fadd（fp 套件 11/11）
 - [ ] M3 收尾（可选）：fmadd 指令级 FMA（td 读改写 + 两地址约束）、NaN/无序比较、fcsr 舍入
 - [ ] M4：ELF 重定位 + lld（object 输出、符号 fixup、pcrel 重定位、静态链接）
-- [ ] rmcc 迁移到 v1.3（当前 rmcc 仍生成旧编码）
-- [ ] 用 v1.3 工具链重建三基准（dhrystone/CoreMark/Linpack）
+- [x] rmcc 迁移到 v1.3（2026-12-03，commit `rmcc(v1.3):`）
+- [x] 用 v1.3 工具链重建三基准（dhrystone/CoreMark/Linpack，全部通过，见下节）
+## rmcc v1.3 迁移记录（2026-12-03）
+
+### 改了什么（只动 `RM-Compiler/rmcc.mjs` + `RM-Compiler/tools/`）
+
+```
+rmcc.mjs
+  - loadImm：addi 立即数范围 2047 -> 1023（I-ALU imm11）；lu12i 只有 imm18（±512MB），
+    超范围改发 li；低 12 位残差 >1023 时拆成多条 addi（split11）
+  - loadImm64：删除 movz/movk（v1.3 已移除），改为 li，交给汇编器展开任意 64 位常量
+  - 间接调用 jirl ra, r2, 0 -> jalr ra, r2, 0
+  - 返回 jr ra, 0 -> ret
+  - 函数序/尾声 addi sp 阈值 2047 -> 1023；alloca 的 addi 阈值同步收紧
+tools/
+  - run-{dhrystone,coremark,linpack}-sim.mjs：先 mergeIR + rmcc 再汇编/出镜像（原来只读旧 .s），
+    并把 rmsim 的 stderr/stats 合并进输出；rmsim 退出码=程序返回值（部分基准 main 是 void），不再当失败
+  - run-{dhrystone,coremark,linpack}.mjs：v1.3 下 JS iss.cjs 只能当旧编码 oracle，改为委托 -sim 入口
+  - build-all.sh（新）：WSL 内一条命令重建三基准 IR（RM_CLANG 可覆盖）
+  - run-e2e-sim.mjs（新）：tests/run.mjs 的 v1.3 版（demo.ll + ifconv.ll -> rmcc -> rmsim）
+```
+
+FP 值继续放在统一整数寄存器里（fN 是 rN 的别名），没有用 fmv/fld/fsw；FMA 仍未用
+（llvm.fma 仍是 fmul.d + fadd.d），bgt/ble 等别名也未使用（rmcc 只发 slt/sltu + 分支）。
+
+### 验收命令与结果
+
+```bash
+# 0) 重建 IR（WSL；默认 RM_CLANG=clang）
+RM_CLANG=/home/milo/rvv-alt/llvm-project/build/bin/clang bash RM-Compiler/tools/build-all.sh
+
+# 1) 三基准（-sim 是实际实现，不带 -sim 是兼容入口）
+node RM-Compiler/tools/run-dhrystone-sim.mjs
+node RM-Compiler/tools/run-coremark-sim.mjs
+node RM-Compiler/tools/run-linpack-sim.mjs
+```
+
+| 基准 | 结果 | 关键输出 |
+|---|---|---|
+| dhrystone 2.0（100 runs） | PASS | 531,295 步；Int_Glob=5、Bool_Glob=1、Arr_1_Glob[8]=7、Arr_2_Glob[8][7]=110、Int_1/2/3_Loc=5/13/7 全部等于 should be |
+| CoreMark 1.0（profile, 10 iter, 1.2K） | PASS | 5,081,215 步；seedcrc=0x4eaf、crclist=0x6a79、crcmatrix=0x5608、crcstate=0xe5a4；Correct operation validated |
+| Linpack（double 24x24, 1 rep） | PASS | 218,331 步；check: info=0 norm=1.945618 b0=1.000000 b1=1.000000 bN=1.000000 |
+| rmcc 自测 e2e | PASS | PASS 端到端 (abs2/sum/fib/vsum) -> 42, 15, 55, 100；PASS 条件执行 pass: csel=3, 分支=0 |
+| rmcc 自测 fp-unify | PASS | FP-UNIFY PASS / RESULT: PASS |
+
+步数与旧编码基线（dhrystone 528,296 / Linpack 205,747）不完全相同是预期的：v1.3 的 I-ALU 立即数只有
+imm11（旧 imm12），部分常量由 1 条 addi 变 2 条；64 位 FP 位型常量从 movz/movk（2-4 条）变成
+li 展开（最多约 12 条）。语义/校验值不变。
+
+### 剩余 gap / 注意
+
+- 分支范围 ±8KB：rmcc 没有长分支展开。当前三基准所有条件分支目标都在范围内（汇编器会报
+  branch off out of range），但超大单个函数（>8KB 的条件跳转跨度）需要后续补「反向分支 + jal」。
+- la/li + 符号依赖 asm.mjs 的符号求值修复（本次由 lead 在 RM-Tools/asm.mjs 修好，否则
+  la rX, sym 报 Cannot convert sym to a BigInt）。
+- tests/run.mjs、tests/data-test.mjs 仍用旧编码的 JS iss.cjs，v1.3 下不能跑；对应能力已由
+  tools/run-e2e-sim.mjs + tools/run-fp-unify-sim.mjs 覆盖。
+- LLVM 后端（llc）仍按同一编码规范迁移；rmcc 与 llc 的差分测试（M5）未开始。
