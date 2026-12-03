@@ -42,6 +42,7 @@ namespace {
 struct Options {
   std::string image;
   std::string elf;
+  std::string args;  // --args "a b c"：空格分隔的 argv[1..]
   uint64_t entry = 0;
   bool entry_set = false;
   uint64_t max_steps = 0;
@@ -67,7 +68,7 @@ void usage(const char* argv0) {
                "options: --image FILE --entry HEX --max-steps N --dump-regs\n"
                "         --out-addr HEX --stats --trace [--trace-from N --trace-to M]\n"
                "         --syscall --mem-base HEX --mem-size HEX --tohost HEX\n"
-               "         --elf-base HEX --help --version\n",
+               "         --elf-base HEX --args \"a b\" --help --version\n",
                argv0, argv0);
 }
 
@@ -129,6 +130,9 @@ bool parse_args(int argc, char** argv, Options* opt) {
     } else if (a == "--trace-to") {
       if (!need("--trace-to")) return false;
       opt->trace_to = std::strtoull(argv[++i], nullptr, 0);
+    } else if (a == "--args") {
+      if (!need("--args")) return false;
+      opt->args = argv[++i];
     } else if (a == "--syscall") {
       opt->syscall = true;
     } else if (a == "--mem-base") {
@@ -204,6 +208,20 @@ int main(int argc, char** argv) {
   proc.set_syscall_mode(opt.syscall);
   if (opt.trace) proc.set_trace(true, opt.trace_from, opt.trace_to);
   sim.set_processor(&proc);
+  {
+    std::vector<std::string> av;
+    std::string cur;
+    for (const char *q = opt.args.c_str();; q++) {
+      if (*q == ' ' || *q == '\0') {
+        if (!cur.empty()) av.push_back(cur);
+        cur.clear();
+        if (*q == '\0') break;
+      } else {
+        cur.push_back(*q);
+      }
+    }
+    sim.set_args(std::move(av));
+  }
 
   if (!opt.image.empty()) {
     std::vector<uint8_t> image;

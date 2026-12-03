@@ -148,6 +148,39 @@ uint64_t Sim::elf_lowest_load_addr(const std::string& path) const {
   return (lowest == ~0ull) ? DRAM_BASE : lowest;
 }
 
+// 进程初始栈（与 rmsim 布局一致）：RM 地址空间栈顶 0xE0000，
+// sp -> [argc][argv0..argvN][NULL][envp NULL]，argv[0]="prog"。
+void Sim::setup_initial_stack() {
+  // 栈上字符串/数组必须按字节写：write_target 以 8 字节块写，短字符串会
+  // 用零填充覆盖相邻字符串（例如 "beta" 覆盖 "alpha" 的开头）。
+  simif_t* iface = static_cast<simif_t*>(this);
+  auto put_bytes = [&](const uint8_t* data, size_t len, reg_t addr) {
+    for (size_t i = 0; i < len; i++)
+      iface->mmio_store(addr + i + mem_offset_, 1, data + i);
+  };
+  std::vector<std::string> av;
+  av.push_back("prog");
+  for (const auto& a : args_) av.push_back(a);
+  reg_t p = 0xE0000;
+  std::vector<reg_t> addrs;
+  for (const auto& a : av) {
+    p -= static_cast<reg_t>(a.size() + 1);
+    put_bytes(reinterpret_cast<const uint8_t*>(a.c_str()), a.size() + 1, p);
+    addrs.push_back(p);
+  }
+  p &= ~static_cast<reg_t>(15);
+  const reg_t n = av.size();
+  p -= (n + 3) * 8;
+  std::vector<uint64_t> words;
+  words.push_back(n);
+  for (reg_t a : addrs) words.push_back(a);
+  words.push_back(0);
+  words.push_back(0);
+  put_bytes(reinterpret_cast<const uint8_t*>(words.data()),
+            words.size() * sizeof(uint64_t), p);
+  if (proc_) proc_->set_reg(18, p);
+}
+
 void Sim::start() {
   if (has_flat_image_) {
     // 平面镜像：程序地址空间与 rmsim --image 完全一致（0 基地址，入口默认 0），
@@ -157,6 +190,7 @@ void Sim::start() {
     write_target(flat_image_.data(), flat_image_.size(), flat_load_addr_);
     entry_ = entry_override_.value_or(entry_);
     proc_->reset(entry_);
+    setup_initial_stack();
     return;
   }
 
@@ -165,6 +199,7 @@ void Sim::start() {
     proc_->set_mem_offset(mem_offset_);
     entry_ = entry_override_.value_or(entry_);
     proc_->reset(entry_);
+    setup_initial_stack();
     return;
   }
 

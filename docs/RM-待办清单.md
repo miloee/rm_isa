@@ -153,5 +153,6 @@ li 展开（最多约 12 条）。语义/校验值不变。
 - [x] 系统调用 ABI 文档（docs/RM-ABI-syscall.md）
 - [x] 编译器补齐：BRCOND、CONDCODE、MULHU/MULHS、i8/i16 load/store
 - [x] rmsim ELF 加载（--elf），hello ELF 双模拟器差分通过
-- [ ] read/open/close/fstat、argv/envp
+- [x] argv/envp 初始栈（--args），rmsim/spike-rm 差分通过
+- [ ] read/open/close/fstat
 - [ ] musl/libc 端口评估、内核（特权级/异常模型）

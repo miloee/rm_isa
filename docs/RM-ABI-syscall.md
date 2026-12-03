@@ -24,6 +24,23 @@
 
 未实现调用返回 `-ENOSYS`（r21 = -38）。
 
+## 进程初始栈（argv/envp）
+
+进程入口 `_start` 时 `sp`(r18) 指向：
+
+```
+sp + 0      : argc
+sp + 8      : argv[0] -> "prog"
+sp + 16     : argv[1]
+...
+sp + 8*(argc+1) : NULL
+sp + 8*(argc+2) : envp NULL
+```
+
+- 模拟器（rmsim / spike-rm）用 `--args "a b c"` 提供 argv[1..]，argv[0] 固定 "prog"；
+- 栈顶位于内存高地址（rmsim 1MB 内存内、spike-rm 同一 RM 地址空间）；
+- crt0 负责把 argc/argv 传给 main，`_start` 不再无条件覆盖 sp（见 `crt0_args.s`）。
+
 ## libc-lite（M6 测试用）
 
 - `RM-Compiler/tests/m6/libc.c`：`strlen/memcpy/memset/puts/putchar/print_int/print_hex/malloc(free)`；

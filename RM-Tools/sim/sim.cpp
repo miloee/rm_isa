@@ -1467,6 +1467,36 @@ static uint64_t loadElf(Sim &s, const char *path) {
   return entry;
 }
 
+// 进程初始栈（与 Linux 类似）：sp -> [argc][argv0..argvN][NULL][envp NULL]
+// argv[0] 固定为 "prog"。返回 sp。
+static uint64_t buildStack(Sim &s, const std::vector<std::string> &args) {
+  std::vector<std::string> av;
+  av.push_back("prog");
+  for (const auto &a : args) av.push_back(a);
+  uint64_t p = kMemSize - 0x100;  // 从内存顶部向下留出栈区
+  std::vector<uint64_t> addrs;
+  for (const auto &a : av) {
+    const uint64_t need = a.size() + 1;
+    p -= need;
+    if (p < 0x1000) return 0;
+    std::memcpy(s.mem.data() + p, a.c_str(), need);
+    addrs.push_back(p);
+  }
+  p &= ~uint64_t(15);
+  const uint64_t n = av.size();
+  p -= (n + 3) * 8;  // argc + argv[] + NULL + envp NULL
+  if (p < 0x1000) return 0;
+  const uint64_t sp = p;
+  auto wr64 = [&](uint64_t off, uint64_t v) {
+    std::memcpy(s.mem.data() + sp + off, &v, 8);
+  };
+  wr64(0, n);
+  for (size_t i = 0; i < n; i++) wr64((i + 1) * 8, addrs[i]);
+  wr64((n + 1) * 8, 0);  // argv NULL
+  wr64((n + 2) * 8, 0);  // envp NULL
+  return sp;
+}
+
 static void formatInsn(const Insn &d, char *buf, size_t n) {
   int off = std::snprintf(buf, n, "%s", d.mn);
   for (int i = 0; i < d.nops && off < static_cast<int>(n); ++i) {
@@ -1486,6 +1516,7 @@ static void formatInsn(const Insn &d, char *buf, size_t n) {
 int main(int argc, char **argv) {
   const char *image = nullptr;
   const char *elf = nullptr;
+  const char *argsStr = nullptr;
   const char *outAddrStr = nullptr;
   const char *entryStr = nullptr;
   const char *checkCsv = nullptr;
@@ -1496,6 +1527,7 @@ int main(int argc, char **argv) {
     std::string a = argv[i];
     if (a == "--image" && i + 1 < argc) image = argv[++i];
     else if (a == "--elf" && i + 1 < argc) elf = argv[++i];
+    else if (a == "--args" && i + 1 < argc) argsStr = argv[++i];
     else if (a == "--check-encoding" && i + 1 < argc) checkCsv = argv[++i];
     else if (a == "--out-addr" && i + 1 < argc) outAddrStr = argv[++i];
     else if (a == "--entry" && i + 1 < argc) entryStr = argv[++i];
@@ -1515,7 +1547,7 @@ int main(int argc, char **argv) {
   if (!image && !elf) {
     std::fprintf(stderr,
                  "usage: rmsim (--image prog.bin | --elf prog.elf) [--out-addr HEX] [--max-steps N] "
-                 "[--entry HEX] [--trace] [--stats] [--dump-regs] [--syscall]\n"
+                 "[--entry HEX] [--trace] [--stats] [--dump-regs] [--syscall] [--args \"a b\"]\n"
                  "       rmsim --check-encoding RM-Test-Vectors-v13.csv\n");
     return 1;
   }
@@ -1532,6 +1564,27 @@ int main(int argc, char **argv) {
     return 1;
   }
   if (entryStr) s.pc = std::strtoull(entryStr, nullptr, 16);
+  {
+    std::vector<std::string> args;
+    if (argsStr) {
+      std::string cur;
+      for (const char *q = argsStr;; q++) {
+        if (*q == ' ' || *q == '\0') {
+          if (!cur.empty()) args.push_back(cur);
+          cur.clear();
+          if (*q == '\0') break;
+        } else {
+          cur.push_back(*q);
+        }
+      }
+    }
+    const uint64_t sp = buildStack(s, args);
+    if (!sp) {
+      std::fprintf(stderr, "rmsim: cannot build initial stack\n");
+      return 2;
+    }
+    s.r[18] = sp;
+  }
   s.syscallMode = syscallMode;
   const auto t0 = std::chrono::steady_clock::now();
   while (!s.halt && static_cast<long>(s.steps) < maxSteps) {

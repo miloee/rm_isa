@@ -42,6 +42,8 @@ class Sim : public sim_t {
   void set_elf_path(std::string path, reg_t elf_base = 0);
 
   void set_processor(Processor* proc) { proc_ = proc; }
+  // 进程参数（argv[1..]；argv[0] 固定 "prog"）
+  void set_args(std::vector<std::string> a) { args_ = std::move(a); }
   void set_entry_override(uint64_t entry) { entry_override_ = entry; }
   // RM 低地址镜像的物理落点（默认 kFlatMemBase；仅供 --mem-base 调优）。
   void set_flat_mem_base(reg_t base) { flat_mem_base_ = base; }
@@ -62,11 +64,13 @@ class Sim : public sim_t {
 
  private:
   void write_target(const uint8_t* data, size_t len, reg_t addr);
+  void setup_initial_stack();
   bool maybe_load_relocatable_elf();
   // 读 ELF 的最小 PT_LOAD 物理地址，决定是否需要低地址平移。
   uint64_t elf_lowest_load_addr(const std::string& path) const;
 
   Processor* proc_ = nullptr;
+  std::vector<std::string> args_;
   std::vector<uint8_t> flat_image_;
   bool has_flat_image_ = false;
   reg_t flat_load_addr_ = 0;

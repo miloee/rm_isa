@@ -33,6 +33,12 @@
 - `_tools/m6-hello-elf.sh`：hello ELF 直接在 **rmsim `--elf`** 与 **spike-rm ELF** 上运行，输出与退出码一致（PASS）。
 - 现在用户态验收同时覆盖平面镜像（`--image`）和 ELF（`--elf` / spike-rm ELF）两种加载方式。
 
+## 第三轮：argv/envp 初始栈
+
+- ABI：入口 `_start` 时 sp 指向 `[argc][argv0..argvN][NULL][envp NULL]`（argv[0]="prog"）；
+- rmsim 与 spike-rm 均支持 `--args "a b c"` 构建初始栈（spike-rm 侧用逐字节写，修复 8 字节块写覆盖相邻字符串的问题）；
+- `_tools/m6-argv.sh`：C 程序 `main(argc, argv)` 打印 argv[1]、返回 argc，两个模拟器输出 `alpha`、退出码 3，**完全一致 PASS**。
+
 ## 后续(更新)
 
 1. read/open/close/fstat/argv 等系统调用；rmsim 增加 ELF 加载；
@@ -40,3 +46,5 @@
 3. 内核/特权级、异常中断模型（需要 ISA 特权级规范）；
 4. 动态链接（GOT/PLT/lazy binding）——远期。
 - [x] rmsim ELF 加载（`--elf`），hello ELF 双模拟器差分 PASS（`_tools/m6-hello-elf.sh`）
+
+- [x] argv/envp 初始栈（`--args`），rmsim/spike-rm 差分 PASS（`_tools/m6-argv.sh`）
