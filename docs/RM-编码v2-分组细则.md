@@ -32,13 +32,13 @@
 | 18 | 0x24 | JALR（间接跳转+链接） | rd[31:26], rs1[25:20], imm13[19:7]（字节，±4KB）；jr = jalr r0, rs, 0（伪），ret = jalr r0, ra, 0（伪） |
 | 19 | 0x26 | BT（位测试分支） | rs[31:26], bit6[25:20], off10[19:10], funct3[9:7]；funct 0 tbz, 1 tbnz；±2KB（需松弛） |
 | 20 | 0x28 | SYS | funct[13:7]：0 ecall,1 ebreak,2 wfi,3 fence,4 fence.i,5 pause,6 rdcycle,7 rdtime |
-| 21 | 0x2A | U | lu12i |
-| 22 | 0x2C | U | auipc |
-| 23 | 0x2E | MZ | movz |
-| 24 | 0x30 | MZ | movk |
+| 21 | 0x2A | T-U（立即数装载/上高位） | rd[31:26], imm18[25:8], funct3[7:5]；funct 0 lu12i,1 auipc,2 movz,3 movk,4-7 预留 |
 
-| 25-26 | 0x32-0x34 | — | **按族备用**：JALR 扩展、BRANCH 新条件 |
-| 27-63 | 0x36-0x7E | — | **纯预留（37 类）** |
+
+
+
+| 22-23 | 0x2C-0x2E | — | **按族备用**：JALR 扩展、BRANCH 新条件 |
+| 24-63 | 0x30-0x7E | — | **纯预留（40 类）** |
 
 > 说明：CSR 采用方案 A：csr10（1024 个 CSR：priv 2 位 + index 8 位）+ funct2，寄存器/立即数形式各占 1 类。
 
@@ -77,8 +77,7 @@
 | JAL | rd[31:26], off19[25:7], major[6:0] |
 | JALR | rd[31:26], rs1[25:20], imm13[19:7], major[6:0] |
 | BT | rs[31:26], bit6[25:20], off10[19:10], funct3[9:7], major[6:0] |
-| U | rd[31:26], imm19[25:7], major[6:0] |
-| MZ | rd[31:26], imm16[25:10], sh[9:8], major[6:0] |
+| T-U | rd[31:26], imm18[25:8]（解释由 funct3 决定）, funct3[7:5], major[6:0]：lu12i/auipc 用 imm18<<12（±512MB）；movz/movk 用 imm18 = sh[17:16]<<16 \| imm16 |
 | SYS | funct[13:7], rd/rs1 视指令, major[6:0] |
 
 ## 3.1 ldp/stp 归入 load/store 类（已确认）
@@ -88,6 +87,13 @@
   这样同一类内所有访存指令共用一条“按访存大小缩放”的规则，编解码一致；
 - 范围：LOAD imm9 → lb ±256B、lh ±512B、lw/ld ±1–2KB；ldp ±2KB；STORE imm10 → 最大 ±4KB；
 - 对齐：ldp 要求 rd 为偶数、地址 8 字节对齐；stp 同理。
+
+## 3.1.1 U/MZ 合并说明（已确认）
+
+- lu12i、auipc、movz、movk 统一放在 **T-U 一个类**：rd[31:26], imm18[25:8], funct3[7:5]；
+- funct3：0 lu12i, 1 auipc, 2 movz, 3 movk（4–7 预留）；
+- lu12i/auipc：imm18 左移 12 位（±512MB）；movz/movk：imm18 = {sh[1:0], imm16}；
+- 省下 3 个类（原 U×2 + MZ×2 → 1 类），代价是 lu12i/auipc 范围从 ±1GB 降到 ±512MB（仍足够，超大常量由多条 movz/movk 拼）。
 
 ## 3.2 控制流格式分组（RISC-V 式，已确认）
 
