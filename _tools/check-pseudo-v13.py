@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 
-MC = sys.argv[1] if len(sys.argv) > 1 else "/home/milo/rvv-alt/llvm-project/build-rm/bin/llvm-mc"
+MC = sys.argv[1] if len(sys.argv) > 1 else "/home/milo/rvv-alt/llvm-official/build-official/bin/llvm-mc"
 TRIPLE = "rm"
 
 CASES = [
@@ -49,8 +49,10 @@ CASES = [
     ("fmv.x.w r3, f4", "mv r3, r4"),
     ("fmv.w.x f3, r4", "mv r3, r4"),
     # li materialisation (lu12i + addi)
-    ("li r8, 5", "addi r8, r0, 5"),
-    ("li r8, -1024", "addi r8, r0, -1024"),
+    # NOTE: r0 不是硬连线零寄存器（统一 64 寄存器模型），所以小常量也不能用
+    # "addi rd, r0, imm" 捷径，必须 lu12i rd, 0 建立零基址。
+    ("li r8, 5", "lu12i r8, 0\naddi r8, r8, 5"),
+    ("li r8, -1024", "lu12i r8, 0\naddi r8, r8, -1024"),
     ("li r8, 0x10000", "lu12i r8, 16\naddi r8, r8, 0"),
     ("li r8, 0x1005", "lu12i r8, 1\naddi r8, r8, 5"),
     # ABI register names map onto the same encoding
