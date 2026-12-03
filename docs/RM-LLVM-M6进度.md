@@ -362,3 +362,17 @@ rmsim 与 spike-rm 继续同步实现 musl 启动会用到的系统调用：
 tid=1 uid=0 futex=0 sig=0 yield=0 nsleep=0 fstat=0:0 statx=0:0 mremap=-38
 RESULT: PASS (musl startup syscalls identical on both simulators)
 ```
+
+## M6 第十九轮：真实程序 SHA-256（2026-12-04 凌晨）
+
+新增 `sha256tool.c`：自包含 SHA-256 实现（消息调度 + 压缩函数 + 填充），用 `snprintf("%02x")` 输出摘要。
+经 **llc -O2** 编译、链接 libc-lite 后在双模拟器上运行，与标准测试向量逐字节一致：
+
+```
+abc:   ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+long:  248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1
+empty: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+RESULT: PASS (SHA-256 real program: rmsim == spike-rm == known vectors)
+```
+
+M6 汇总 **20/20 PASS**（accept-all 全套仍 PASS=19 个套件、FAIL=0）。

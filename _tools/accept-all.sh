@@ -53,7 +53,7 @@ if [ "$FULL" = "1" ]; then
   run 'M5 random seeds'  bash _tools/m5-random-diff-multi.sh
   run 'M5 CoreMark matrix' bash _tools/m5-bench-levels.sh
 fi
-echo '--- M6: Linux 用户态（19 个差分测试）'
+echo '--- M6: Linux 用户态（20 个差分测试）'
 run 'M6 userland' bash _tools/m6-all.sh
 
 elapsed=$(( $(date +%s) - start_all ))
