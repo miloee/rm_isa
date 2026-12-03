@@ -13,7 +13,9 @@
 - [x] TableGen：calling conv、RMISD::RET、callseq、Pseudo/ADJCALLSTACK、分支/调用/返回 flags（已接入构建，llvm-mc 绿）。
 - [x] CodeGen 源文件（WIP）：RM.h、RegisterInfo、Subtarget、InstrInfo、FrameLowering、TTI、ISelLowering、ISelDAGToDAG、AsmPrinter、MCInstLower、TargetObjectFile、TargetMachine、CodeGen/CMakeLists。
 - [x] 已对齐本版本重构 API：`AsmPrinter(TargetMachine&, unique_ptr<MCStreamer>)`、`CodeGenTargetMachineImpl(T, DataLayoutString, ...)`。
+- [x] ADR-001 统一寄存器：ISA 附录 Z、C++/JS 仿真器、rmcc 去 fmv 全部完成（Linpack 205,747 步）。
 - [ ] 去掉 `RMISelDAGToDAG.cpp` 里的 `#include "RMGenDAGISel.inc"`（纯手写 Select，不需要 dag-isel 表；或加 `-gen-dag-isel` 后二选一）。
+- [ ] LLVM target 按统一寄存器改：单一 RegisterClass（i64+全部 FP 格式）、单 ABI、MC 层 FP 寄存器类合并。
 - [ ] `CMakeLists.txt` 重新加 `add_subdirectory(CodeGen)`，`make llc` 并逐个修错。
 - [ ] 验收：`llc -mtriple=rm -O0` 编 `define i64 @f(i64 %a, i64 %b)` → RM 汇编，且 `llvm-mc -triple=rm` 能汇编。
 
