@@ -18,7 +18,7 @@ import sys
 import tempfile
 
 CSV = sys.argv[1] if len(sys.argv) > 1 else "/mnt/d/dsh_workspace/RM-Test-Vectors-v13.csv"
-LLVM_MC = sys.argv[2] if len(sys.argv) > 2 else "/home/milo/rvv-alt/llvm-project/build-rm/bin/llvm-mc"
+LLVM_MC = sys.argv[2] if len(sys.argv) > 2 else "/home/milo/rvv-alt/llvm-official/build-official/bin/llvm-mc"
 TRIPLE = "rm"
 
 

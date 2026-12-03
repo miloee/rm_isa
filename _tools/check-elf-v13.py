@@ -25,7 +25,7 @@ import subprocess
 import sys
 import tempfile
 
-BIN = sys.argv[1] if len(sys.argv) > 1 else "/home/milo/rvv-alt/llvm-project/build-rm/bin"
+BIN = sys.argv[1] if len(sys.argv) > 1 else "/home/milo/rvv-alt/llvm-official/build-official/bin"
 LLC = os.path.join(BIN, "llc")
 MC = os.path.join(BIN, "llvm-mc")
 READOBJ = os.path.join(BIN, "llvm-readobj")

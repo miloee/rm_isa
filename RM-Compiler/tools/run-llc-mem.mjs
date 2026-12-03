@@ -16,7 +16,7 @@ writeFileSync(resolve(OUT, "mem.ll"), "define i64 @memtest(ptr %p, i64 %v) {" + 
   "  %r = load i64, ptr %p" + NL +
   "  ret i64 %r" + NL + "}" + NL);
 execFileSync("wsl", ["-e", "bash", "-lc",
-  "cd $(dirname " + (process.env.RM_LLC || "/home/milo/rvv-alt/llvm-project/build-rm/bin/llc") + ") && ./" + (process.env.RM_LLC ? "llc" : "llc") + " -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/build-llc/mem.ll -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/mem.s"],
+  "cd $(dirname " + (process.env.RM_LLC || "/home/milo/rvv-alt/llvm-official/build-official/bin/llc") + ") && ./" + (process.env.RM_LLC ? "llc" : "llc") + " -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/build-llc/mem.ll -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/mem.s"],
   { stdio: "inherit" });
 const asm = readFileSync(resolve(OUT, "mem.s"), "utf8").split(NL)
   .map(l => l.replace(/\s*#.*$/, ""))

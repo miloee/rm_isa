@@ -8,7 +8,10 @@
 
 using namespace llvm;
 
+// LLVM 23.1.7 gates -gen-callingconv behind GET_CALLING_CONV_IMPL; older
+// snapshots ignore the extra macro, so define both for source compatibility.
 #define GET_CALLING_CONV
+#define GET_CALLING_CONV_IMPL
 #include "RMGenCallingConv.inc"
 
 #define GET_SDNODE_INFO

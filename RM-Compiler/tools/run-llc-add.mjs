@@ -12,7 +12,7 @@ const ROOT = resolve(HERE, "..");
 const OUT = resolve(ROOT, "build-llc");
 mkdirSync(OUT, { recursive: true });
 execFileSync("wsl", ["-e", "bash", "-lc",
-  "cd $(dirname " + (process.env.RM_LLC || "/home/milo/rvv-alt/llvm-project/build-rm/bin/llc") + ") && ./" + (process.env.RM_LLC ? "llc" : "llc") + " -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/tests/llc-add.ll -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/f.s"],
+  "cd $(dirname " + (process.env.RM_LLC || "/home/milo/rvv-alt/llvm-official/build-official/bin/llc") + ") && ./" + (process.env.RM_LLC ? "llc" : "llc") + " -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/tests/llc-add.ll -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/f.s"],
   { stdio: "inherit" });
 
 let asm = readFileSync(resolve(OUT, "f.s"), "utf8").split("\n")

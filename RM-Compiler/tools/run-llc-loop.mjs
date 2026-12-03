@@ -22,7 +22,7 @@ writeFileSync(resolve(OUT, "loop.ll"), "define i64 @sum(i64 %n) {" + NL +
   "  br label %loop" + NL +
   "exit:" + NL + "  ret i64 %s" + NL + "}" + NL);
 execFileSync("wsl", ["-e", "bash", "-lc",
-  "cd $(dirname " + (process.env.RM_LLC || "/home/milo/rvv-alt/llvm-project/build-rm/bin/llc") + ") && ./" + (process.env.RM_LLC ? "llc" : "llc") + " -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/build-llc/loop.ll -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/loop.s"],
+  "cd $(dirname " + (process.env.RM_LLC || "/home/milo/rvv-alt/llvm-official/build-official/bin/llc") + ") && ./" + (process.env.RM_LLC ? "llc" : "llc") + " -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/build-llc/loop.ll -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/loop.s"],
   { stdio: "inherit" });
 const asm = readFileSync(resolve(OUT, "loop.s"), "utf8").split(NL)
   .map(l => l.replace(/\s*#.*$/, ""))

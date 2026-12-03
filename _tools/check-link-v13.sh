@@ -16,7 +16,7 @@
 # Usage: bash _tools/check-link-v13.sh [bindir]
 # Exit status: 0 iff every check passed.
 set -u
-BIN=${1:-/home/milo/rvv-alt/llvm-project/build-rm/bin}
+BIN=${1:-/home/milo/rvv-alt/llvm-official/build-official/bin}
 LLC=$BIN/llc
 MC=$BIN/llvm-mc
 LD=$BIN/ld.lld

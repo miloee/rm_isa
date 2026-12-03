@@ -8,7 +8,7 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, "..");
 const OUT = resolve(ROOT, "build-llc");
 mkdirSync(OUT, { recursive: true });
-const LLVM_BIN = process.env.RM_LLVM_BIN || "/home/milo/rvv-alt/llvm-project/build-rm/bin";
+const LLVM_BIN = process.env.RM_LLVM_BIN || "/home/milo/rvv-alt/llvm-official/build-official/bin";
 const SPIKE = process.env.RM_SPIKE || "/home/milo/rvv-alt/riscv-isa-sim/riscv-isa-sim/build/rm-spike";
 const startup = ["  .text", "  .globl _start", "_start:", "  li sp, 0x80000", "  li r21, 42", "  bl st", "  bl ld", "  ecall"].join("\n") + "\n";
 writeFileSync(resolve(OUT, "global-startup.s"), startup, "utf8");
