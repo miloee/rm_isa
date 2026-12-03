@@ -25,9 +25,6 @@ public:
         ST(TM->getSubtargetImpl(F)),
         TLI(ST->getTargetLowering()) {}
 
-  unsigned getRegisterBitWidth(TargetTransformInfo::RegisterKind K) const {
-    return 64;
-  }
 };
 
 } // namespace llvm

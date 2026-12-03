@@ -13,7 +13,7 @@ using namespace llvm;
 
 RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
                                    const RMSubtarget &STI)
-    : TargetLowering(TM) {
+    : TargetLowering(TM, STI) {
   addRegisterClass(MVT::i64, &RM::GPRRegClass);
 
   // 基础 ALU 合法
