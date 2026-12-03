@@ -150,6 +150,20 @@ CoreMark 最初在 `core_init_matrix` 返回时跳到垃圾地址（`jalr r0, r1
 该 bug 在之前的小测试里不易触发（叶子函数恰好没用到 r16），CoreMark 的 `core_init_matrix` 触发。
 修复后：C 差分 13/13×2、M6 8/8、M1/M4/DWARF/CFI/跳转表/Dhrystone 全部保持通过。
 
+## M5 第九轮：指令步数视角的代码质量测量（2026-12-04 凌晨）
+
+用模拟器 `--stats` 的 retired steps 作为确定性性能指标（同一程序、同一输入，步数可复现）：
+
+| 程序 | -O0 steps | -O2 steps | 说明 |
+|---|---|---|---|
+| Dhrystone（300 runs） | 475,430 | **317,027** | -O2 减少约 33% 指令 |
+| CoreMark（10 iter） | （见下） | **2,524,514** | -O2 版本 CRC 全部正确 |
+
+脚本 `_tools/m5-bench-steps.sh`。
+
+**新发现的已知问题**：CoreMark 用 `-O0` 编译时在运行早期崩溃（`lhu` 读到坏指针，pc≈0x12de0），而 `-O2` 完全正确。
+这是 -O0 路径上的潜在后端 bug（与 r16 修复无关），记入待办；生产编译使用 -O2，验收不受影响。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；
