@@ -39,3 +39,8 @@ RM-Compiler/tests/sym-dump.mjs
 RM-Tools/iss-dbg.cjs
 RM-Compiler/tests/block-trace.mjs
 RM-Compiler/tests/coremark-dbg*.mjs
+RM-Tools/sim/rmsim
+RM-Tools/sim/*.bin
+RM-Tools/sim/*.json
+RM-Tools/sim/*.s
+RM-Tools/sim/core

@@ -12,7 +12,7 @@
 | `RM-Encoding-Table.adoc` | 完整编码表，逐条含语义与示例编码 |
 | `RM-Test-Vectors.csv` | 编码测试向量 |
 | `RM-Compiler/` | 自研编译器后端：LLVM IR → RM 汇编（含条件执行 pass） |
-| `RM-Tools/` | 汇编器 + 模拟器（`asm.mjs` / `iss.cjs`） |
+| `RM-Tools/` | 汇编器 `asm.mjs`；**C++ 功能模拟器 `sim/`（新，推荐）**；JS ISS `iss.cjs`（保留作 oracle） |
 | `llvm-target/RM/` | 旧 LLVM 官方后端骨架（12-01 放弃，留作参考） |
 | `llvm-target/RM-mc/` | RM 的完整 LLVM MC 层（M1 已通过：汇编 416/416 编码一致、反汇编往返 416/416） |
 
@@ -56,6 +56,11 @@ node RM-Tools/tests.cjs               # 指令级 10 项
 node RM-Compiler/tools/run-dhrystone.mjs   # dhrystone 全流程
 node RM-Compiler/tools/run-coremark.mjs    # CoreMark（需先 build-coremark.sh）
 node RM-Compiler/tools/run-linpack.mjs     # Linpack（需先 build-linpack.sh）
+
+# C++ 模拟器（推荐，~500 Msteps/s）：
+cd RM-Tools/sim && make
+node RM-Compiler/tools/run-dhrystone-sim.mjs
+node RM-Compiler/tools/run-coremark-sim.mjs
 ```
 
 > 当前是 **clang 前端 + 自研 rmcc 后端 + 自研 ISS** 的可用链路。

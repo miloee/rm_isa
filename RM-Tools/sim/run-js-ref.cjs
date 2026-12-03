@@ -1,0 +1,11 @@
+const { readFileSync } = require("node:fs");
+const { run } = require("../iss.cjs");
+const img = readFileSync(process.argv[2]);
+const words = [];
+for (let i = 0; i + 4 <= img.length; i += 4) words.push(img.readUInt32LE(i));
+const max = Number(process.argv[3] || 1000);
+const res = run(words, max, false, {}, null, img);
+const regs = [];
+for (let i = 0; i < 64; i++) if (res.r[i] !== 0n) regs.push("r" + i + "=0x" + res.r[i].toString(16));
+console.log(regs.join(" "), "pc=0x" + (res.steps * 0 + 0).toString(16));
+console.log("steps:", res.steps);
