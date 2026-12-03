@@ -13,6 +13,10 @@ if [ -d "$LLVM_SRC/llvm/lib/Target/RM" ]; then
 fi
 mkdir -p "$LLVM_SRC/llvm/lib/Target/RM"
 cp -r "$HERE/." "$LLVM_SRC/llvm/lib/Target/RM/"
+# AsmPrinters.def 只 glob target 根目录的 *AsmPrinter.cpp，所以把 CodeGen 下的挪到根
+cp "$HERE/CodeGen/RMAsmPrinter.cpp" "$LLVM_SRC/llvm/lib/Target/RM/RMAsmPrinter.cpp"
+cp "$HERE/CodeGen/RMAsmPrinter.h" "$LLVM_SRC/llvm/lib/Target/RM/RMAsmPrinter.h"
+rm -f "$LLVM_SRC/llvm/lib/Target/RM/CodeGen/RMAsmPrinter.cpp" "$LLVM_SRC/llvm/lib/Target/RM/CodeGen/RMAsmPrinter.h"
 rm -rf "$LLVM_SRC/llvm/lib/Target/RM/patches" \
        "$LLVM_SRC/llvm/lib/Target/RM/utils/check-encodings.mjs" \
        "$LLVM_SRC/llvm/lib/Target/RM/build-rm-mc.sh" \

@@ -87,3 +87,11 @@
 2. 让 `RMGenDAGISel.inc`（`-gen-dag-isel`）与手写 Select 共存；
 3. 重新接入 CMake，构建 `llc`，逐个修编译错误；
 4. 验收 `llc -mtriple=rm -O0` 的输出能被 `llvm-mc -triple=rm` 汇编。
+
+## 九、AsmPrinter 新 API 适配（2026-12-03）
+
+- 已确认本版本 AsmPrinter 接入方式：
+  - 构造：`AsmPrinter(TargetMachine &TM, std::unique_ptr<MCStreamer> Streamer)`；
+  - 注册：在 `<Target>AsmPrinter.cpp` 里 `INITIALIZE_PASS(...)` + `RegisterAsmPrinter<RMAsmPrinter> X(getTheRMTarget());`（模板 allocator 会把 Streamer 传进来）；
+  - 初始化由 `LLVMInitializeAllAsmPrinters` 触发，来自 `AsmPrinters.def`；**该 def 由 `llvm/CMakeLists.txt` glob `"${td}/*AsmPrinter.cpp"` 生成，文件必须在 target 根目录**，所以 `RMAsmPrinter.cpp` 要放到 `llvm/lib/Target/RM/` 根下（不能只在 CodeGen/ 子目录）。
+- 已按此改写 `CodeGen/RMAsmPrinter.h/.cpp`；安装脚本后续要把它拷到 target 根目录。

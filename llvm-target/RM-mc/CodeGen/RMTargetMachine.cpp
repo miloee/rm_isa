@@ -1,6 +1,5 @@
 //===- RMTargetMachine.cpp - RM Target Machine -------------*- C++ -*-===//
 #include "RMTargetMachine.h"
-#include "RMAsmPrinter.h"
 #include "RM.h"
 #include "RMTargetObjectFile.h"
 #include "RMTargetTransformInfo.h"

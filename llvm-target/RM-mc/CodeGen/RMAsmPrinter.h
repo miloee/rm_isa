@@ -9,8 +9,11 @@ class MCStreamer;
 
 class RMAsmPrinter : public AsmPrinter {
 public:
-  RMAsmPrinter(TargetMachine &TM, std::unique_ptr<MCAsmInfo> MAI)
-      : AsmPrinter(TM, std::move(MAI)) {}
+  static char ID;
+
+  // 本版本 LLVM 的 AsmPrinter 构造：TM + Streamer（由 RegisterAsmPrinter 传入）
+  RMAsmPrinter(TargetMachine &TM, std::unique_ptr<MCStreamer> Streamer)
+      : AsmPrinter(TM, std::move(Streamer)) {}
 
   StringRef getPassName() const override { return "RM Assembly Printer"; }
 
