@@ -52,8 +52,9 @@
 > 规范：[RM-编码规范-v1.md](RM-编码规范-v1.md)（4 位 major：bit0 长度 + 3 位 class，8 类：7 用 + 1 预留；payload 28 位）
 
 - [x] 编码规范 v1.0 定稿
-- [ ] 映射脚本：按 v1.0 重新编码全部指令（删除 FP 访存/fmv/movz/movk；bgt/ret/jr/j/call 改伪指令；FP 命名改 RISC-V 风格）
-- [ ] 重新生成 LLVM TableGen，llvm-mc 编码/往返全绿
+- [x] 映射脚本：按 v1.3.1 重新生成编码表（416 旧指令 → 300 条 v1.3 指令，删除 116 条；encode/decode 往返 300/300）
+- [x] RM-Test-Vectors-v13.csv + RM-Tools/isa-v13.json（汇编器/模拟器数据源）
+- [ ] 重新生成 LLVM TableGen（按 RM-Test-Vectors-v13.csv），llvm-mc 编码/往返全绿
 - [ ] asm.mjs 改为读取 CSV 生成的 JSON
 - [ ] C++/JS 模拟器 decode 重写
 - [ ] rmcc/LLVM 适配：lu12i+addi 常量、mv 替代 fmv、整数访存替代 FP 访存

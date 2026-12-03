@@ -1,4 +1,4 @@
-# RM 编码规范 v1.3
+# RM 编码规范 v1.3.1
 
 > 版本：**v1.3**（2026-12-03；在 v1.2 基础上完成“编号审计”：class/group/subop/funct/flag 的序号统一与对称化——按相关指令族未来扩展预留槽位；明确 load/store 只保留必要变体）
 > 适用：RM 32 位标量指令集；64 位扩展仅预留。
@@ -269,6 +269,38 @@ ARM A64 的 load/store 编码组非常大：imm12 缩放、imm9 非缩放、寄�
 | 2 | 比较 | 0x00-0x02（feq/flt/fle，编号与统一操作 SLT 无关，单列）；其余预留 |
 | 3 | 转换/分类 | 0x00-0x37 fp↔fp（src3<<3|dst3，格式 s=0,d=1,h=2,bf=3,e4m3=4,e5m2=5,ue5m3=6）；0x38-0x47 int↔fp；0x48-0x4B fclass；其余预留 |
 
+
+## 附录 B：实现校对修正（v1.3.1）
+
+按编码器/解码器实际实现校对后的补充规定：
+
+### B.1 R3 FP 转换的编码（group 重排）
+
+funct8 只有 2 位 group（group0-3），group3 只有 64 个 op 槽，放不下“7×7 fp↔fp + 32 个整数↔FP + fclass”。实际分配：
+
+| group | op 范围 | 内容 |
+|---|---|---|
+| 3（0xC0） | 0-41 | fp↔fp 转换：op = 6×src + dst'（src≠dst，dst'=dst 或 dst-1），格式 id：s=0,d=1,h=2,bf=3,e4m3=4,e5m2=5,ue5m3=6 |
+| 3（0xC0） | 42-45 | fclass：op = 42 + fmt（s=0,d=1,h=2,bf=3） |
+| 3（0xC0） | 48-63 | 整数→FP：op = 48 + fmt×4 + kind（kind：w=0,wu=1,l=2,lu=3），fmt 限 s/d/h/bf |
+| 2（0x80） | 8-23 | FP→整数：op = 8 + fmt×4 + kind（同上） |
+
+> fp↔fp 不允许同格式（fcvt.s.s 无意义）；整数↔FP 只对 s/d/h/bf 定义。
+
+### B.2 divu / remu 的位置
+
+R3 整数 group0 的 op5 只有 32 槽（16 规范操作 + 16 扩展），RV64-W 与 mulh 家族已占 15 个扩展槽，divu/remu 放不下，实际放入 **group2（一元/杂项）op 7/8**：
+
+| group2 op | 指令 |
+|---|---|
+| 0-6 | mv/neg/not/sltz/sgtz/seqz/snez |
+| 7 | divu |
+| 8 | remu |
+
+### B.3 整数↔FP8 转换
+
+**不支持**（e4m3/e5m2/ue5m3 与整数之间没有转换）；fp8 只做 fp↔fp 的量化/反量化。
+
 ## 8. 版本历史
 
 | 版本 | 日期 | 说明 |
@@ -277,3 +309,4 @@ ARM A64 的 load/store 编码组非常大：imm12 缩放、imm9 非缩放、寄�
 | v1.1 | 2026-12-03 | 最小化 funct（最大 8 位）、R3 加 flags2 对称、三级子分类（subop→group→funct）、LOAD/STORE 方向位对称、CSR 寄存器/立即数编号对称 |
 | v1.2 | 2026-12-03 | 按扩展族登记 funct 预留预算；明确 load/store 变体范围 |
 | v1.3 | 2026-12-03 | 编号审计：class/subop/funct/flag 统一序号；FP 格式统一 s=0,d=1,h=2,bf=3；统一操作编号（含 I-ALU 对齐）；R3 AMO+CAS 合并到 group4，ldp/stp 修正到 LOAD/STORE；CSR funct3 寄存器/立即数成对 |
+| v1.3.1 | 2026-12-03 | 按实现校对：FP 转换 group 重排（fp↔fp 42 槽、fclass 42-45、整数↔FP 分别在 group3/group2）、divu/remu 放入 group2、整数↔FP8 转换不支持 |

@@ -1,0 +1,1818 @@
+{
+ "isa": "RM-ISA",
+ "version": "v1.3.1",
+ "date": "2026-12-03",
+ "note": "Generated from RM-Test-Vectors-v13.csv by RM-Tools/utils/gen-asm-json.cjs; do not hand-edit.",
+ "classes": {
+  "0": "R3 整数",
+  "1": "R3 FP",
+  "2": "ALU/CSEL",
+  "3": "LOAD/STORE",
+  "4": "SYSTEM",
+  "5": "BRANCH",
+  "6": "JAL/JALR",
+  "7": "预留"
+ },
+ "instructions": [
+  {
+   "mnemonic": "add",
+   "class": 0,
+   "encoding": "0x20928000",
+   "assembly": "add r8, r9, r10"
+  },
+  {
+   "mnemonic": "sub",
+   "class": 0,
+   "encoding": "0x20928040",
+   "assembly": "sub r8, r9, r10"
+  },
+  {
+   "mnemonic": "and",
+   "class": 0,
+   "encoding": "0x20928280",
+   "assembly": "and r8, r9, r10"
+  },
+  {
+   "mnemonic": "or",
+   "class": 0,
+   "encoding": "0x209282c0",
+   "assembly": "or r8, r9, r10"
+  },
+  {
+   "mnemonic": "xor",
+   "class": 0,
+   "encoding": "0x20928300",
+   "assembly": "xor r8, r9, r10"
+  },
+  {
+   "mnemonic": "nor",
+   "class": 0,
+   "encoding": "0x20928340",
+   "assembly": "nor r8, r9, r10"
+  },
+  {
+   "mnemonic": "sll",
+   "class": 0,
+   "encoding": "0x209281c0",
+   "assembly": "sll r8, r9, r10"
+  },
+  {
+   "mnemonic": "srl",
+   "class": 0,
+   "encoding": "0x20928200",
+   "assembly": "srl r8, r9, r10"
+  },
+  {
+   "mnemonic": "sra",
+   "class": 0,
+   "encoding": "0x20928240",
+   "assembly": "sra r8, r9, r10"
+  },
+  {
+   "mnemonic": "slt",
+   "class": 0,
+   "encoding": "0x20928380",
+   "assembly": "slt r8, r9, r10"
+  },
+  {
+   "mnemonic": "sltu",
+   "class": 0,
+   "encoding": "0x209283c0",
+   "assembly": "sltu r8, r9, r10"
+  },
+  {
+   "mnemonic": "mul",
+   "class": 0,
+   "encoding": "0x20928080",
+   "assembly": "mul r8, r9, r10"
+  },
+  {
+   "mnemonic": "mulh",
+   "class": 0,
+   "encoding": "0x20928680",
+   "assembly": "mulh r8, r9, r10"
+  },
+  {
+   "mnemonic": "mulhu",
+   "class": 0,
+   "encoding": "0x20928700",
+   "assembly": "mulhu r8, r9, r10"
+  },
+  {
+   "mnemonic": "mulhsu",
+   "class": 0,
+   "encoding": "0x209286c0",
+   "assembly": "mulhsu r8, r9, r10"
+  },
+  {
+   "mnemonic": "div",
+   "class": 0,
+   "encoding": "0x209280c0",
+   "assembly": "div r8, r9, r10"
+  },
+  {
+   "mnemonic": "divu",
+   "class": 0,
+   "encoding": "0x209291c0",
+   "assembly": "divu r8, r9, r10"
+  },
+  {
+   "mnemonic": "rem",
+   "class": 0,
+   "encoding": "0x20928100",
+   "assembly": "rem r8, r9, r10"
+  },
+  {
+   "mnemonic": "remu",
+   "class": 0,
+   "encoding": "0x20929200",
+   "assembly": "remu r8, r9, r10"
+  },
+  {
+   "mnemonic": "addw",
+   "class": 0,
+   "encoding": "0x20928400",
+   "assembly": "addw r8, r9, r10"
+  },
+  {
+   "mnemonic": "subw",
+   "class": 0,
+   "encoding": "0x20928440",
+   "assembly": "subw r8, r9, r10"
+  },
+  {
+   "mnemonic": "sllw",
+   "class": 0,
+   "encoding": "0x20928480",
+   "assembly": "sllw r8, r9, r10"
+  },
+  {
+   "mnemonic": "srlw",
+   "class": 0,
+   "encoding": "0x209284c0",
+   "assembly": "srlw r8, r9, r10"
+  },
+  {
+   "mnemonic": "sraw",
+   "class": 0,
+   "encoding": "0x20928500",
+   "assembly": "sraw r8, r9, r10"
+  },
+  {
+   "mnemonic": "mulw",
+   "class": 0,
+   "encoding": "0x20928540",
+   "assembly": "mulw r8, r9, r10"
+  },
+  {
+   "mnemonic": "divw",
+   "class": 0,
+   "encoding": "0x20928580",
+   "assembly": "divw r8, r9, r10"
+  },
+  {
+   "mnemonic": "divuw",
+   "class": 0,
+   "encoding": "0x209285c0",
+   "assembly": "divuw r8, r9, r10"
+  },
+  {
+   "mnemonic": "remw",
+   "class": 0,
+   "encoding": "0x20928600",
+   "assembly": "remw r8, r9, r10"
+  },
+  {
+   "mnemonic": "remuw",
+   "class": 0,
+   "encoding": "0x20928640",
+   "assembly": "remuw r8, r9, r10"
+  },
+  {
+   "mnemonic": "slli",
+   "class": 2,
+   "encoding": "0x20938044",
+   "assembly": "slli r8, r9, 4"
+  },
+  {
+   "mnemonic": "srli",
+   "class": 2,
+   "encoding": "0x20940044",
+   "assembly": "srli r8, r9, 4"
+  },
+  {
+   "mnemonic": "srai",
+   "class": 2,
+   "encoding": "0x20948044",
+   "assembly": "srai r8, r9, 4"
+  },
+  {
+   "mnemonic": "clz",
+   "class": 0,
+   "encoding": "0x20900800",
+   "assembly": "clz r8, r9"
+  },
+  {
+   "mnemonic": "ctz",
+   "class": 0,
+   "encoding": "0x20900840",
+   "assembly": "ctz r8, r9"
+  },
+  {
+   "mnemonic": "cpop",
+   "class": 0,
+   "encoding": "0x20900880",
+   "assembly": "cpop r8, r9"
+  },
+  {
+   "mnemonic": "rev8",
+   "class": 0,
+   "encoding": "0x209008c0",
+   "assembly": "rev8 r8, r9"
+  },
+  {
+   "mnemonic": "rev16",
+   "class": 0,
+   "encoding": "0x20900900",
+   "assembly": "rev16 r8, r9"
+  },
+  {
+   "mnemonic": "rol",
+   "class": 0,
+   "encoding": "0x20928940",
+   "assembly": "rol r8, r9, r10"
+  },
+  {
+   "mnemonic": "ror",
+   "class": 0,
+   "encoding": "0x20928980",
+   "assembly": "ror r8, r9, r10"
+  },
+  {
+   "mnemonic": "andn",
+   "class": 0,
+   "encoding": "0x209289c0",
+   "assembly": "andn r8, r9, r10"
+  },
+  {
+   "mnemonic": "orn",
+   "class": 0,
+   "encoding": "0x20928a00",
+   "assembly": "orn r8, r9, r10"
+  },
+  {
+   "mnemonic": "xnor",
+   "class": 0,
+   "encoding": "0x20928a40",
+   "assembly": "xnor r8, r9, r10"
+  },
+  {
+   "mnemonic": "min",
+   "class": 0,
+   "encoding": "0x20928140",
+   "assembly": "min r8, r9, r10"
+  },
+  {
+   "mnemonic": "max",
+   "class": 0,
+   "encoding": "0x20928180",
+   "assembly": "max r8, r9, r10"
+  },
+  {
+   "mnemonic": "minu",
+   "class": 0,
+   "encoding": "0x20928740",
+   "assembly": "minu r8, r9, r10"
+  },
+  {
+   "mnemonic": "maxu",
+   "class": 0,
+   "encoding": "0x20928780",
+   "assembly": "maxu r8, r9, r10"
+  },
+  {
+   "mnemonic": "sext.b",
+   "class": 0,
+   "encoding": "0x20900a80",
+   "assembly": "sext.b r8, r9"
+  },
+  {
+   "mnemonic": "sext.h",
+   "class": 0,
+   "encoding": "0x20900ac0",
+   "assembly": "sext.h r8, r9"
+  },
+  {
+   "mnemonic": "zext.b",
+   "class": 0,
+   "encoding": "0x20900b00",
+   "assembly": "zext.b r8, r9"
+  },
+  {
+   "mnemonic": "zext.h",
+   "class": 0,
+   "encoding": "0x20900b40",
+   "assembly": "zext.h r8, r9"
+  },
+  {
+   "mnemonic": "orc.b",
+   "class": 0,
+   "encoding": "0x20900b80",
+   "assembly": "orc.b r8, r9"
+  },
+  {
+   "mnemonic": "pack",
+   "class": 0,
+   "encoding": "0x20928bc0",
+   "assembly": "pack r8, r9, r10"
+  },
+  {
+   "mnemonic": "packh",
+   "class": 0,
+   "encoding": "0x20928c00",
+   "assembly": "packh r8, r9, r10"
+  },
+  {
+   "mnemonic": "bset",
+   "class": 0,
+   "encoding": "0x20928d40",
+   "assembly": "bset r8, r9, r10"
+  },
+  {
+   "mnemonic": "bclr",
+   "class": 0,
+   "encoding": "0x20928c40",
+   "assembly": "bclr r8, r9, r10"
+  },
+  {
+   "mnemonic": "binv",
+   "class": 0,
+   "encoding": "0x20928cc0",
+   "assembly": "binv r8, r9, r10"
+  },
+  {
+   "mnemonic": "bext",
+   "class": 0,
+   "encoding": "0x20928dc0",
+   "assembly": "bext r8, r9, r10"
+  },
+  {
+   "mnemonic": "bseti",
+   "class": 0,
+   "encoding": "0x20910d80",
+   "assembly": "bseti r8, r9, 4"
+  },
+  {
+   "mnemonic": "bclri",
+   "class": 0,
+   "encoding": "0x20910c80",
+   "assembly": "bclri r8, r9, 4"
+  },
+  {
+   "mnemonic": "binvi",
+   "class": 0,
+   "encoding": "0x20910d00",
+   "assembly": "binvi r8, r9, 4"
+  },
+  {
+   "mnemonic": "bexti",
+   "class": 0,
+   "encoding": "0x20910e00",
+   "assembly": "bexti r8, r9, 4"
+  },
+  {
+   "mnemonic": "mv",
+   "class": 0,
+   "encoding": "0x20901000",
+   "assembly": "mv r8, r9"
+  },
+  {
+   "mnemonic": "neg",
+   "class": 0,
+   "encoding": "0x20901040",
+   "assembly": "neg r8, r9"
+  },
+  {
+   "mnemonic": "not",
+   "class": 0,
+   "encoding": "0x20901080",
+   "assembly": "not r8, r9"
+  },
+  {
+   "mnemonic": "sltz",
+   "class": 0,
+   "encoding": "0x209010c0",
+   "assembly": "sltz r8, r9"
+  },
+  {
+   "mnemonic": "sgtz",
+   "class": 0,
+   "encoding": "0x20901100",
+   "assembly": "sgtz r8, r9"
+  },
+  {
+   "mnemonic": "seqz",
+   "class": 0,
+   "encoding": "0x20901140",
+   "assembly": "seqz r8, r9"
+  },
+  {
+   "mnemonic": "snez",
+   "class": 0,
+   "encoding": "0x20901180",
+   "assembly": "snez r8, r9"
+  },
+  {
+   "mnemonic": "csel",
+   "class": 2,
+   "encoding": "0x20985084",
+   "assembly": "csel r8, r9, r10, c1"
+  },
+  {
+   "mnemonic": "cmov",
+   "class": 2,
+   "encoding": "0x209a0104",
+   "assembly": "cmov r8, r9, c2"
+  },
+  {
+   "mnemonic": "ecall",
+   "class": 4,
+   "encoding": "0x02800008",
+   "assembly": "ecall"
+  },
+  {
+   "mnemonic": "ebreak",
+   "class": 4,
+   "encoding": "0x02800018",
+   "assembly": "ebreak"
+  },
+  {
+   "mnemonic": "wfi",
+   "class": 4,
+   "encoding": "0x02800028",
+   "assembly": "wfi"
+  },
+  {
+   "mnemonic": "fence",
+   "class": 4,
+   "encoding": "0x02800038",
+   "assembly": "fence"
+  },
+  {
+   "mnemonic": "fence.i",
+   "class": 4,
+   "encoding": "0x02800048",
+   "assembly": "fence.i"
+  },
+  {
+   "mnemonic": "pause",
+   "class": 4,
+   "encoding": "0x02800058",
+   "assembly": "pause"
+  },
+  {
+   "mnemonic": "rdcycle",
+   "class": 4,
+   "encoding": "0x02800068",
+   "assembly": "rdcycle"
+  },
+  {
+   "mnemonic": "rdtime",
+   "class": 4,
+   "encoding": "0x02800078",
+   "assembly": "rdtime"
+  },
+  {
+   "mnemonic": "lbx",
+   "class": 0,
+   "encoding": "0x20929800",
+   "assembly": "lbx r8, r9, r10"
+  },
+  {
+   "mnemonic": "lbux",
+   "class": 0,
+   "encoding": "0x20929840",
+   "assembly": "lbux r8, r9, r10"
+  },
+  {
+   "mnemonic": "lhx",
+   "class": 0,
+   "encoding": "0x20929880",
+   "assembly": "lhx r8, r9, r10"
+  },
+  {
+   "mnemonic": "lhux",
+   "class": 0,
+   "encoding": "0x209298c0",
+   "assembly": "lhux r8, r9, r10"
+  },
+  {
+   "mnemonic": "lwx",
+   "class": 0,
+   "encoding": "0x20929900",
+   "assembly": "lwx r8, r9, r10"
+  },
+  {
+   "mnemonic": "lwux",
+   "class": 0,
+   "encoding": "0x20929940",
+   "assembly": "lwux r8, r9, r10"
+  },
+  {
+   "mnemonic": "ldx",
+   "class": 0,
+   "encoding": "0x20929980",
+   "assembly": "ldx r8, r9, r10"
+  },
+  {
+   "mnemonic": "sbx",
+   "class": 0,
+   "encoding": "0x289219c0",
+   "assembly": "sbx r10, r9, r8"
+  },
+  {
+   "mnemonic": "shx",
+   "class": 0,
+   "encoding": "0x28921a00",
+   "assembly": "shx r10, r9, r8"
+  },
+  {
+   "mnemonic": "swx",
+   "class": 0,
+   "encoding": "0x28921a40",
+   "assembly": "swx r10, r9, r8"
+  },
+  {
+   "mnemonic": "sdx",
+   "class": 0,
+   "encoding": "0x28921a80",
+   "assembly": "sdx r10, r9, r8"
+  },
+  {
+   "mnemonic": "amoadd.d",
+   "class": 0,
+   "encoding": "0x20a26000",
+   "assembly": "amoadd.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amoadd.w",
+   "class": 0,
+   "encoding": "0x20a26040",
+   "assembly": "amoadd.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amoswap.d",
+   "class": 0,
+   "encoding": "0x20a26080",
+   "assembly": "amoswap.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amoswap.w",
+   "class": 0,
+   "encoding": "0x20a260c0",
+   "assembly": "amoswap.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amoand.d",
+   "class": 0,
+   "encoding": "0x20a26100",
+   "assembly": "amoand.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amoand.w",
+   "class": 0,
+   "encoding": "0x20a26140",
+   "assembly": "amoand.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amoor.d",
+   "class": 0,
+   "encoding": "0x20a26180",
+   "assembly": "amoor.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amoor.w",
+   "class": 0,
+   "encoding": "0x20a261c0",
+   "assembly": "amoor.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amoxor.d",
+   "class": 0,
+   "encoding": "0x20a26200",
+   "assembly": "amoxor.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amoxor.w",
+   "class": 0,
+   "encoding": "0x20a26240",
+   "assembly": "amoxor.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amomin.d",
+   "class": 0,
+   "encoding": "0x20a26280",
+   "assembly": "amomin.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amomin.w",
+   "class": 0,
+   "encoding": "0x20a262c0",
+   "assembly": "amomin.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amomax.d",
+   "class": 0,
+   "encoding": "0x20a26300",
+   "assembly": "amomax.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amomax.w",
+   "class": 0,
+   "encoding": "0x20a26340",
+   "assembly": "amomax.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amominu.d",
+   "class": 0,
+   "encoding": "0x20a26380",
+   "assembly": "amominu.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amominu.w",
+   "class": 0,
+   "encoding": "0x20a263c0",
+   "assembly": "amominu.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amomaxu.d",
+   "class": 0,
+   "encoding": "0x20a26400",
+   "assembly": "amomaxu.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "amomaxu.w",
+   "class": 0,
+   "encoding": "0x20a26440",
+   "assembly": "amomaxu.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "cas.d",
+   "class": 0,
+   "encoding": "0x20a26480",
+   "assembly": "cas.d r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "cas.w",
+   "class": 0,
+   "encoding": "0x20a264c0",
+   "assembly": "cas.w r8, r9, (r10)"
+  },
+  {
+   "mnemonic": "ldp",
+   "class": 3,
+   "encoding": "0xb1270006",
+   "assembly": "ldp r44, 0(sp)"
+  },
+  {
+   "mnemonic": "stp",
+   "class": 3,
+   "encoding": "0xb12c0006",
+   "assembly": "stp r44, 0(sp)"
+  },
+  {
+   "mnemonic": "fadd.s",
+   "class": 1,
+   "encoding": "0x20928002",
+   "assembly": "fadd.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsub.s",
+   "class": 1,
+   "encoding": "0x20928042",
+   "assembly": "fsub.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmul.s",
+   "class": 1,
+   "encoding": "0x20928082",
+   "assembly": "fmul.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fdiv.s",
+   "class": 1,
+   "encoding": "0x209280c2",
+   "assembly": "fdiv.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmin.s",
+   "class": 1,
+   "encoding": "0x20928142",
+   "assembly": "fmin.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmax.s",
+   "class": 1,
+   "encoding": "0x20928182",
+   "assembly": "fmax.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnj.s",
+   "class": 1,
+   "encoding": "0x20928402",
+   "assembly": "fsgnj.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnjn.s",
+   "class": 1,
+   "encoding": "0x20928442",
+   "assembly": "fsgnjn.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnjx.s",
+   "class": 1,
+   "encoding": "0x20928482",
+   "assembly": "fsgnjx.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsqrt.s",
+   "class": 1,
+   "encoding": "0x209004c2",
+   "assembly": "fsqrt.s f8, f9"
+  },
+  {
+   "mnemonic": "fadd.d",
+   "class": 1,
+   "encoding": "0x20928012",
+   "assembly": "fadd.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsub.d",
+   "class": 1,
+   "encoding": "0x20928052",
+   "assembly": "fsub.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmul.d",
+   "class": 1,
+   "encoding": "0x20928092",
+   "assembly": "fmul.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fdiv.d",
+   "class": 1,
+   "encoding": "0x209280d2",
+   "assembly": "fdiv.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmin.d",
+   "class": 1,
+   "encoding": "0x20928152",
+   "assembly": "fmin.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmax.d",
+   "class": 1,
+   "encoding": "0x20928192",
+   "assembly": "fmax.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnj.d",
+   "class": 1,
+   "encoding": "0x20928412",
+   "assembly": "fsgnj.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnjn.d",
+   "class": 1,
+   "encoding": "0x20928452",
+   "assembly": "fsgnjn.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnjx.d",
+   "class": 1,
+   "encoding": "0x20928492",
+   "assembly": "fsgnjx.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsqrt.d",
+   "class": 1,
+   "encoding": "0x209004d2",
+   "assembly": "fsqrt.d f8, f9"
+  },
+  {
+   "mnemonic": "fadd.h",
+   "class": 1,
+   "encoding": "0x20928022",
+   "assembly": "fadd.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsub.h",
+   "class": 1,
+   "encoding": "0x20928062",
+   "assembly": "fsub.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmul.h",
+   "class": 1,
+   "encoding": "0x209280a2",
+   "assembly": "fmul.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fdiv.h",
+   "class": 1,
+   "encoding": "0x209280e2",
+   "assembly": "fdiv.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmin.h",
+   "class": 1,
+   "encoding": "0x20928162",
+   "assembly": "fmin.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmax.h",
+   "class": 1,
+   "encoding": "0x209281a2",
+   "assembly": "fmax.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnj.h",
+   "class": 1,
+   "encoding": "0x20928422",
+   "assembly": "fsgnj.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnjn.h",
+   "class": 1,
+   "encoding": "0x20928462",
+   "assembly": "fsgnjn.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnjx.h",
+   "class": 1,
+   "encoding": "0x209284a2",
+   "assembly": "fsgnjx.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsqrt.h",
+   "class": 1,
+   "encoding": "0x209004e2",
+   "assembly": "fsqrt.h f8, f9"
+  },
+  {
+   "mnemonic": "fadd.bf",
+   "class": 1,
+   "encoding": "0x20928032",
+   "assembly": "fadd.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsub.bf",
+   "class": 1,
+   "encoding": "0x20928072",
+   "assembly": "fsub.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmul.bf",
+   "class": 1,
+   "encoding": "0x209280b2",
+   "assembly": "fmul.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fdiv.bf",
+   "class": 1,
+   "encoding": "0x209280f2",
+   "assembly": "fdiv.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmin.bf",
+   "class": 1,
+   "encoding": "0x20928172",
+   "assembly": "fmin.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmax.bf",
+   "class": 1,
+   "encoding": "0x209281b2",
+   "assembly": "fmax.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnj.bf",
+   "class": 1,
+   "encoding": "0x20928432",
+   "assembly": "fsgnj.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnjn.bf",
+   "class": 1,
+   "encoding": "0x20928472",
+   "assembly": "fsgnjn.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsgnjx.bf",
+   "class": 1,
+   "encoding": "0x209284b2",
+   "assembly": "fsgnjx.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fsqrt.bf",
+   "class": 1,
+   "encoding": "0x209004f2",
+   "assembly": "fsqrt.bf f8, f9"
+  },
+  {
+   "mnemonic": "fmadd.s",
+   "class": 1,
+   "encoding": "0x20929002",
+   "assembly": "fmadd.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmsub.s",
+   "class": 1,
+   "encoding": "0x20929042",
+   "assembly": "fmsub.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fnmadd.s",
+   "class": 1,
+   "encoding": "0x20929082",
+   "assembly": "fnmadd.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fnmsub.s",
+   "class": 1,
+   "encoding": "0x209290c2",
+   "assembly": "fnmsub.s f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmadd.d",
+   "class": 1,
+   "encoding": "0x20929012",
+   "assembly": "fmadd.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmsub.d",
+   "class": 1,
+   "encoding": "0x20929052",
+   "assembly": "fmsub.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fnmadd.d",
+   "class": 1,
+   "encoding": "0x20929092",
+   "assembly": "fnmadd.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fnmsub.d",
+   "class": 1,
+   "encoding": "0x209290d2",
+   "assembly": "fnmsub.d f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmadd.h",
+   "class": 1,
+   "encoding": "0x20929022",
+   "assembly": "fmadd.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmsub.h",
+   "class": 1,
+   "encoding": "0x20929062",
+   "assembly": "fmsub.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fnmadd.h",
+   "class": 1,
+   "encoding": "0x209290a2",
+   "assembly": "fnmadd.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fnmsub.h",
+   "class": 1,
+   "encoding": "0x209290e2",
+   "assembly": "fnmsub.h f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmadd.bf",
+   "class": 1,
+   "encoding": "0x20929032",
+   "assembly": "fmadd.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fmsub.bf",
+   "class": 1,
+   "encoding": "0x20929072",
+   "assembly": "fmsub.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fnmadd.bf",
+   "class": 1,
+   "encoding": "0x209290b2",
+   "assembly": "fnmadd.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "fnmsub.bf",
+   "class": 1,
+   "encoding": "0x209290f2",
+   "assembly": "fnmsub.bf f8, f9, f10"
+  },
+  {
+   "mnemonic": "feq.s",
+   "class": 1,
+   "encoding": "0x2092a002",
+   "assembly": "feq.s r8, f9, f10"
+  },
+  {
+   "mnemonic": "flt.s",
+   "class": 1,
+   "encoding": "0x2092a042",
+   "assembly": "flt.s r8, f9, f10"
+  },
+  {
+   "mnemonic": "fle.s",
+   "class": 1,
+   "encoding": "0x2092a082",
+   "assembly": "fle.s r8, f9, f10"
+  },
+  {
+   "mnemonic": "feq.d",
+   "class": 1,
+   "encoding": "0x2092a012",
+   "assembly": "feq.d r8, f9, f10"
+  },
+  {
+   "mnemonic": "flt.d",
+   "class": 1,
+   "encoding": "0x2092a052",
+   "assembly": "flt.d r8, f9, f10"
+  },
+  {
+   "mnemonic": "fle.d",
+   "class": 1,
+   "encoding": "0x2092a092",
+   "assembly": "fle.d r8, f9, f10"
+  },
+  {
+   "mnemonic": "feq.h",
+   "class": 1,
+   "encoding": "0x2092a022",
+   "assembly": "feq.h r8, f9, f10"
+  },
+  {
+   "mnemonic": "flt.h",
+   "class": 1,
+   "encoding": "0x2092a062",
+   "assembly": "flt.h r8, f9, f10"
+  },
+  {
+   "mnemonic": "fle.h",
+   "class": 1,
+   "encoding": "0x2092a0a2",
+   "assembly": "fle.h r8, f9, f10"
+  },
+  {
+   "mnemonic": "feq.bf",
+   "class": 1,
+   "encoding": "0x2092a032",
+   "assembly": "feq.bf r8, f9, f10"
+  },
+  {
+   "mnemonic": "flt.bf",
+   "class": 1,
+   "encoding": "0x2092a072",
+   "assembly": "flt.bf r8, f9, f10"
+  },
+  {
+   "mnemonic": "fle.bf",
+   "class": 1,
+   "encoding": "0x2092a0b2",
+   "assembly": "fle.bf r8, f9, f10"
+  },
+  {
+   "mnemonic": "fcvt.d.s",
+   "class": 1,
+   "encoding": "0x20903002",
+   "assembly": "fcvt.d.s f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.s",
+   "class": 1,
+   "encoding": "0x20903042",
+   "assembly": "fcvt.h.s f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.s",
+   "class": 1,
+   "encoding": "0x20903082",
+   "assembly": "fcvt.bf.s f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e4m3.s",
+   "class": 1,
+   "encoding": "0x209030c2",
+   "assembly": "fcvt.e4m3.s f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e5m2.s",
+   "class": 1,
+   "encoding": "0x20903102",
+   "assembly": "fcvt.e5m2.s f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.ue5m3.s",
+   "class": 1,
+   "encoding": "0x20903142",
+   "assembly": "fcvt.ue5m3.s f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.d",
+   "class": 1,
+   "encoding": "0x20903182",
+   "assembly": "fcvt.s.d f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.d",
+   "class": 1,
+   "encoding": "0x209031c2",
+   "assembly": "fcvt.h.d f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.d",
+   "class": 1,
+   "encoding": "0x20903202",
+   "assembly": "fcvt.bf.d f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e4m3.d",
+   "class": 1,
+   "encoding": "0x20903242",
+   "assembly": "fcvt.e4m3.d f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e5m2.d",
+   "class": 1,
+   "encoding": "0x20903282",
+   "assembly": "fcvt.e5m2.d f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.ue5m3.d",
+   "class": 1,
+   "encoding": "0x209032c2",
+   "assembly": "fcvt.ue5m3.d f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.h",
+   "class": 1,
+   "encoding": "0x20903302",
+   "assembly": "fcvt.s.h f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.d.h",
+   "class": 1,
+   "encoding": "0x20903342",
+   "assembly": "fcvt.d.h f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.h",
+   "class": 1,
+   "encoding": "0x20903382",
+   "assembly": "fcvt.bf.h f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e4m3.h",
+   "class": 1,
+   "encoding": "0x209033c2",
+   "assembly": "fcvt.e4m3.h f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e5m2.h",
+   "class": 1,
+   "encoding": "0x20903402",
+   "assembly": "fcvt.e5m2.h f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.ue5m3.h",
+   "class": 1,
+   "encoding": "0x20903442",
+   "assembly": "fcvt.ue5m3.h f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.bf",
+   "class": 1,
+   "encoding": "0x20903482",
+   "assembly": "fcvt.s.bf f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.d.bf",
+   "class": 1,
+   "encoding": "0x209034c2",
+   "assembly": "fcvt.d.bf f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.bf",
+   "class": 1,
+   "encoding": "0x20903502",
+   "assembly": "fcvt.h.bf f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e4m3.bf",
+   "class": 1,
+   "encoding": "0x20903542",
+   "assembly": "fcvt.e4m3.bf f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e5m2.bf",
+   "class": 1,
+   "encoding": "0x20903582",
+   "assembly": "fcvt.e5m2.bf f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.ue5m3.bf",
+   "class": 1,
+   "encoding": "0x209035c2",
+   "assembly": "fcvt.ue5m3.bf f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.e4m3",
+   "class": 1,
+   "encoding": "0x20903602",
+   "assembly": "fcvt.s.e4m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.d.e4m3",
+   "class": 1,
+   "encoding": "0x20903642",
+   "assembly": "fcvt.d.e4m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.e4m3",
+   "class": 1,
+   "encoding": "0x20903682",
+   "assembly": "fcvt.h.e4m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.e4m3",
+   "class": 1,
+   "encoding": "0x209036c2",
+   "assembly": "fcvt.bf.e4m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e5m2.e4m3",
+   "class": 1,
+   "encoding": "0x20903702",
+   "assembly": "fcvt.e5m2.e4m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.ue5m3.e4m3",
+   "class": 1,
+   "encoding": "0x20903742",
+   "assembly": "fcvt.ue5m3.e4m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.e5m2",
+   "class": 1,
+   "encoding": "0x20903782",
+   "assembly": "fcvt.s.e5m2 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.d.e5m2",
+   "class": 1,
+   "encoding": "0x209037c2",
+   "assembly": "fcvt.d.e5m2 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.e5m2",
+   "class": 1,
+   "encoding": "0x20903802",
+   "assembly": "fcvt.h.e5m2 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.e5m2",
+   "class": 1,
+   "encoding": "0x20903842",
+   "assembly": "fcvt.bf.e5m2 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e4m3.e5m2",
+   "class": 1,
+   "encoding": "0x20903882",
+   "assembly": "fcvt.e4m3.e5m2 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.ue5m3.e5m2",
+   "class": 1,
+   "encoding": "0x209038c2",
+   "assembly": "fcvt.ue5m3.e5m2 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.ue5m3",
+   "class": 1,
+   "encoding": "0x20903902",
+   "assembly": "fcvt.s.ue5m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.d.ue5m3",
+   "class": 1,
+   "encoding": "0x20903942",
+   "assembly": "fcvt.d.ue5m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.ue5m3",
+   "class": 1,
+   "encoding": "0x20903982",
+   "assembly": "fcvt.h.ue5m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.ue5m3",
+   "class": 1,
+   "encoding": "0x209039c2",
+   "assembly": "fcvt.bf.ue5m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e4m3.ue5m3",
+   "class": 1,
+   "encoding": "0x20903a02",
+   "assembly": "fcvt.e4m3.ue5m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.e5m2.ue5m3",
+   "class": 1,
+   "encoding": "0x20903a42",
+   "assembly": "fcvt.e5m2.ue5m3 f8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.w",
+   "class": 1,
+   "encoding": "0x20903c02",
+   "assembly": "fcvt.s.w f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.w.s",
+   "class": 1,
+   "encoding": "0x20902202",
+   "assembly": "fcvt.w.s r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.wu",
+   "class": 1,
+   "encoding": "0x20903c42",
+   "assembly": "fcvt.s.wu f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.wu.s",
+   "class": 1,
+   "encoding": "0x20902242",
+   "assembly": "fcvt.wu.s r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.l",
+   "class": 1,
+   "encoding": "0x20903c82",
+   "assembly": "fcvt.s.l f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.l.s",
+   "class": 1,
+   "encoding": "0x20902282",
+   "assembly": "fcvt.l.s r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.s.lu",
+   "class": 1,
+   "encoding": "0x20903cc2",
+   "assembly": "fcvt.s.lu f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.lu.s",
+   "class": 1,
+   "encoding": "0x209022c2",
+   "assembly": "fcvt.lu.s r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.d.w",
+   "class": 1,
+   "encoding": "0x20903d02",
+   "assembly": "fcvt.d.w f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.w.d",
+   "class": 1,
+   "encoding": "0x20902302",
+   "assembly": "fcvt.w.d r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.d.wu",
+   "class": 1,
+   "encoding": "0x20903d42",
+   "assembly": "fcvt.d.wu f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.wu.d",
+   "class": 1,
+   "encoding": "0x20902342",
+   "assembly": "fcvt.wu.d r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.d.l",
+   "class": 1,
+   "encoding": "0x20903d82",
+   "assembly": "fcvt.d.l f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.l.d",
+   "class": 1,
+   "encoding": "0x20902382",
+   "assembly": "fcvt.l.d r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.d.lu",
+   "class": 1,
+   "encoding": "0x20903dc2",
+   "assembly": "fcvt.d.lu f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.lu.d",
+   "class": 1,
+   "encoding": "0x209023c2",
+   "assembly": "fcvt.lu.d r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.w",
+   "class": 1,
+   "encoding": "0x20903e02",
+   "assembly": "fcvt.h.w f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.w.h",
+   "class": 1,
+   "encoding": "0x20902402",
+   "assembly": "fcvt.w.h r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.wu",
+   "class": 1,
+   "encoding": "0x20903e42",
+   "assembly": "fcvt.h.wu f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.wu.h",
+   "class": 1,
+   "encoding": "0x20902442",
+   "assembly": "fcvt.wu.h r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.l",
+   "class": 1,
+   "encoding": "0x20903e82",
+   "assembly": "fcvt.h.l f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.l.h",
+   "class": 1,
+   "encoding": "0x20902482",
+   "assembly": "fcvt.l.h r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.h.lu",
+   "class": 1,
+   "encoding": "0x20903ec2",
+   "assembly": "fcvt.h.lu f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.lu.h",
+   "class": 1,
+   "encoding": "0x209024c2",
+   "assembly": "fcvt.lu.h r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.w",
+   "class": 1,
+   "encoding": "0x20903f02",
+   "assembly": "fcvt.bf.w f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.w.bf",
+   "class": 1,
+   "encoding": "0x20902502",
+   "assembly": "fcvt.w.bf r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.wu",
+   "class": 1,
+   "encoding": "0x20903f42",
+   "assembly": "fcvt.bf.wu f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.wu.bf",
+   "class": 1,
+   "encoding": "0x20902542",
+   "assembly": "fcvt.wu.bf r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.l",
+   "class": 1,
+   "encoding": "0x20903f82",
+   "assembly": "fcvt.bf.l f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.l.bf",
+   "class": 1,
+   "encoding": "0x20902582",
+   "assembly": "fcvt.l.bf r8, f9"
+  },
+  {
+   "mnemonic": "fcvt.bf.lu",
+   "class": 1,
+   "encoding": "0x20903fc2",
+   "assembly": "fcvt.bf.lu f8, r9"
+  },
+  {
+   "mnemonic": "fcvt.lu.bf",
+   "class": 1,
+   "encoding": "0x209025c2",
+   "assembly": "fcvt.lu.bf r8, f9"
+  },
+  {
+   "mnemonic": "fclass.s",
+   "class": 1,
+   "encoding": "0x20903a82",
+   "assembly": "fclass.s  r8, f9"
+  },
+  {
+   "mnemonic": "fclass.d",
+   "class": 1,
+   "encoding": "0x20903ac2",
+   "assembly": "fclass.d  r8, f9"
+  },
+  {
+   "mnemonic": "fclass.h",
+   "class": 1,
+   "encoding": "0x20903b02",
+   "assembly": "fclass.h  r8, f9"
+  },
+  {
+   "mnemonic": "fclass.bf",
+   "class": 1,
+   "encoding": "0x20903b42",
+   "assembly": "fclass.bf  r8, f9"
+  },
+  {
+   "mnemonic": "addi",
+   "class": 2,
+   "encoding": "0x20907f84",
+   "assembly": "addi r8, r9, -8"
+  },
+  {
+   "mnemonic": "andi",
+   "class": 2,
+   "encoding": "0x20957f84",
+   "assembly": "andi r8, r9, -8"
+  },
+  {
+   "mnemonic": "ori",
+   "class": 2,
+   "encoding": "0x2095ff84",
+   "assembly": "ori r8, r9, -8"
+  },
+  {
+   "mnemonic": "xori",
+   "class": 2,
+   "encoding": "0x20967f84",
+   "assembly": "xori r8, r9, -8"
+  },
+  {
+   "mnemonic": "slti",
+   "class": 2,
+   "encoding": "0x20977f84",
+   "assembly": "slti r8, r9, -8"
+  },
+  {
+   "mnemonic": "sltiu",
+   "class": 2,
+   "encoding": "0x2097ff84",
+   "assembly": "sltiu r8, r9, -8"
+  },
+  {
+   "mnemonic": "addiw",
+   "class": 2,
+   "encoding": "0x2090ff84",
+   "assembly": "addiw r8, r9, -8"
+  },
+  {
+   "mnemonic": "lb",
+   "class": 3,
+   "encoding": "0x20900106",
+   "assembly": "lb r8, 16(r9)"
+  },
+  {
+   "mnemonic": "lbu",
+   "class": 3,
+   "encoding": "0x20910106",
+   "assembly": "lbu r8, 16(r9)"
+  },
+  {
+   "mnemonic": "lh",
+   "class": 3,
+   "encoding": "0x20920086",
+   "assembly": "lh r8, 16(r9)"
+  },
+  {
+   "mnemonic": "lhu",
+   "class": 3,
+   "encoding": "0x20930086",
+   "assembly": "lhu r8, 16(r9)"
+  },
+  {
+   "mnemonic": "lw",
+   "class": 3,
+   "encoding": "0x20940046",
+   "assembly": "lw r8, 16(r9)"
+  },
+  {
+   "mnemonic": "lwu",
+   "class": 3,
+   "encoding": "0x20950046",
+   "assembly": "lwu r8, 16(r9)"
+  },
+  {
+   "mnemonic": "ld",
+   "class": 3,
+   "encoding": "0x20960026",
+   "assembly": "ld r8, 16(r9)"
+  },
+  {
+   "mnemonic": "sb",
+   "class": 3,
+   "encoding": "0x28980106",
+   "assembly": "sb r10, 16(r9)"
+  },
+  {
+   "mnemonic": "sh",
+   "class": 3,
+   "encoding": "0x28990086",
+   "assembly": "sh r10, 16(r9)"
+  },
+  {
+   "mnemonic": "sw",
+   "class": 3,
+   "encoding": "0x289a0046",
+   "assembly": "sw r10, 16(r9)"
+  },
+  {
+   "mnemonic": "sd",
+   "class": 3,
+   "encoding": "0x289b0026",
+   "assembly": "sd r10, 16(r9)"
+  },
+  {
+   "mnemonic": "csrrw",
+   "class": 4,
+   "encoding": "0x20481008",
+   "assembly": "csrrw r8, 0x100, r9"
+  },
+  {
+   "mnemonic": "csrrs",
+   "class": 4,
+   "encoding": "0x204a1008",
+   "assembly": "csrrs r8, 0x100, r9"
+  },
+  {
+   "mnemonic": "csrrc",
+   "class": 4,
+   "encoding": "0x204c1008",
+   "assembly": "csrrc r8, 0x100, r9"
+  },
+  {
+   "mnemonic": "csrrwi",
+   "class": 4,
+   "encoding": "0x20491008",
+   "assembly": "csrrwi r8, 0x100, r9"
+  },
+  {
+   "mnemonic": "csrrsi",
+   "class": 4,
+   "encoding": "0x204b1008",
+   "assembly": "csrrsi r8, 0x100, r9"
+  },
+  {
+   "mnemonic": "csrrci",
+   "class": 4,
+   "encoding": "0x204d1008",
+   "assembly": "csrrci r8, 0x100, r9"
+  },
+  {
+   "mnemonic": "beq",
+   "class": 5,
+   "encoding": "0x2090004a",
+   "assembly": "beq r8, r9, +16"
+  },
+  {
+   "mnemonic": "bne",
+   "class": 5,
+   "encoding": "0x2091004a",
+   "assembly": "bne r8, r9, +16"
+  },
+  {
+   "mnemonic": "blt",
+   "class": 5,
+   "encoding": "0x2092004a",
+   "assembly": "blt r8, r9, +16"
+  },
+  {
+   "mnemonic": "bge",
+   "class": 5,
+   "encoding": "0x2093004a",
+   "assembly": "bge r8, r9, +16"
+  },
+  {
+   "mnemonic": "bltu",
+   "class": 5,
+   "encoding": "0x2094004a",
+   "assembly": "bltu r8, r9, +16"
+  },
+  {
+   "mnemonic": "bgeu",
+   "class": 5,
+   "encoding": "0x2095004a",
+   "assembly": "bgeu r8, r9, +16"
+  },
+  {
+   "mnemonic": "beqz",
+   "class": 5,
+   "encoding": "0x2006004a",
+   "assembly": "beqz r8, +16"
+  },
+  {
+   "mnemonic": "bnez",
+   "class": 5,
+   "encoding": "0x2007004a",
+   "assembly": "bnez r8, +16"
+  },
+  {
+   "mnemonic": "bltz",
+   "class": 5,
+   "encoding": "0x2008004a",
+   "assembly": "bltz r8, +16"
+  },
+  {
+   "mnemonic": "bgez",
+   "class": 5,
+   "encoding": "0x2009004a",
+   "assembly": "bgez r8, +16"
+  },
+  {
+   "mnemonic": "blez",
+   "class": 5,
+   "encoding": "0x200a004a",
+   "assembly": "blez r8, +16"
+  },
+  {
+   "mnemonic": "bgtz",
+   "class": 5,
+   "encoding": "0x200b004a",
+   "assembly": "bgtz r8, +16"
+  },
+  {
+   "mnemonic": "jal",
+   "class": 6,
+   "encoding": "0x4000008c",
+   "assembly": "jal r16, +0x20"
+  },
+  {
+   "mnemonic": "jalr",
+   "class": 6,
+   "encoding": "0x4248008c",
+   "assembly": "jalr r16, r9, 8"
+  },
+  {
+   "mnemonic": "tbz",
+   "class": 5,
+   "encoding": "0x205c004a",
+   "assembly": "tbz r8, 5, +16"
+  },
+  {
+   "mnemonic": "tbnz",
+   "class": 5,
+   "encoding": "0x205d004a",
+   "assembly": "tbnz r8, 5, +16"
+  },
+  {
+   "mnemonic": "lu12i",
+   "class": 4,
+   "encoding": "0x22123458",
+   "assembly": "lu12i r8, 0x12345"
+  },
+  {
+   "mnemonic": "auipc",
+   "class": 4,
+   "encoding": "0x22400108",
+   "assembly": "auipc r8, 0x10"
+  },
+  {
+   "mnemonic": "cseli",
+   "class": 2,
+   "encoding": "0x209c1444",
+   "assembly": "cseli r8, r9, 5, c1"
+  }
+ ]
+}
