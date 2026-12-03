@@ -199,3 +199,13 @@ RESULT: PASS (varargs + stack args：rmsim == spike-rm == expected, exit 0)
 - [x] 修复 li 伪指令使用 r0 当零寄存器的问题
 
 - [x] openat/close/lseek（宿主文件 fd 表），`_tools/m6-file.sh` 双模拟器差分 PASS
+## M6 第七轮：qsort/strcmp/函数指针回调（2026-12-04 凌晨）
+
+libc-lite 增加 `strcmp`/`strcpy`/`qsort`（插入排序实现，行为确定便于差分），新增用户态测试 `sorttest.c`：
+
+- 字符串数组按 `strcmp` 排序并通过 `puts` 输出；
+- 整数数组按自定义比较函数排序并打印；
+- 两个比较函数都以**函数指针**形式传给 `qsort`（间接调用 + 回调）。
+
+验收 `_tools/m6-sort.sh`：rmsim 与 spike-rm 输出逐字节相同、退出码 0、且与期望排序结果完全一致；
+加入 `_tools/m6-all.sh` 后 M6 汇总 **9/9 PASS**。

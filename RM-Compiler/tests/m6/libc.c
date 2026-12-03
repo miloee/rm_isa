@@ -119,3 +119,26 @@ void *malloc(unsigned long n) {
   return (void *)p;
 }
 void free(void *p) { (void)p; }
+int strcmp(const char *a, const char *b) {
+  while (*a && *a == *b) { a++; b++; }
+  return (int)((unsigned char)*a - (unsigned char)*b);
+}
+char *strcpy(char *d, const char *s) { char *p = d; while ((*p++ = *s++)) {} return d; }
+
+static void qswap(char *a, char *b, unsigned long sz) {
+  unsigned long i;
+  for (i = 0; i < sz; i++) { char t = a[i]; a[i] = b[i]; b[i] = t; }
+}
+
+void qsort(void *base, unsigned long n, unsigned long sz, int (*cmp)(const void *, const void *)) {
+  char *b = (char *)base;
+  unsigned long i, j;
+  /* 插入排序：小数组足够，行为确定、便于差分验证 */
+  for (i = 1; i < n; i++) {
+    j = i;
+    while (j > 0 && cmp(b + (j - 1) * sz, b + j * sz) > 0) {
+      qswap(b + (j - 1) * sz, b + j * sz, sz);
+      j--;
+    }
+  }
+}

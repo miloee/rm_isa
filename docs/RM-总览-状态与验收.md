@@ -90,7 +90,7 @@ node RM-Tools/utils/test-asm-v13.cjs   # 338/338
 ## M6 验收命令
 
 ```bash
-bash _tools/m6-all.sh         # 一次跑全部 M6 验收（7 项）
+bash _tools/m6-all.sh   # 含 qsort/函数指针回调 (m6-sort.sh)         # 一次跑全部 M6 验收（7 项）
 bash _tools/m6-hello.sh        # hello world（spike-rm --syscall）
 bash _tools/m6-hello-diff.sh   # rmsim vs spike-rm 平面镜像差分
 bash _tools/m6-libc.sh         # libc-lite 差分（输出逐字节一致）
