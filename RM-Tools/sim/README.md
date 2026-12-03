@@ -10,8 +10,9 @@
 | 语言/构建 | C++17，`make`（g++ -O2），单文件 `sim.cpp` |
 | dhrystone | 528,296 步，全部校验值正确（与 JS ISS 步数一致） |
 | CoreMark | 594,986 步，CRC 0x6a79/0x5608/0xe5a4，"Correct operation validated" |
+| Linpack | 220,267 步，info=0、norm=1.945618、b=1.0（与 JS/原生一致） |
 | 速度 | 约 **500–560 Msteps/s**（JS 版约 0.5 Msteps/s，快 ~1000 倍） |
-| 覆盖 | 整数 ALU/位操作/单目/csel/I-ALU/load/store/分支(B1/B2/J/BT)/U/MZ/ldp/stp/ecall |
+| 覆盖 | 整数 ALU/位操作/单目/csel/I-ALU/load/store/分支(B1/B2/J/BT)/U/MZ/ldp/stp、FP（f32/f64 算术/比较/fcvt/fmv）、AMO/CAS、CSR、ecall |
 
 ## 用法
 
@@ -36,7 +37,7 @@ node ../tools/asm-to-image.mjs a.s a.bin a.json   # 汇编 -> 扁平面镜像
 
 ## 路线图
 
-1. 补 FP（7 种格式）、AMO/CAS、CSR；
+1. 补 FP8/fp16/bf16 格式（f32/f64 已完成）与半精度 fmv；
 2. trap/异常模型（ecall 目前是停机，后续做成 syscall）；
 3. RM 的 MMU/特权级（等标准确定）；
 4. ELF 装载（M4 之后有 RM ELF）；

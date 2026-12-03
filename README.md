@@ -61,6 +61,7 @@ node RM-Compiler/tools/run-linpack.mjs     # Linpack（需先 build-linpack.sh�
 cd RM-Tools/sim && make
 node RM-Compiler/tools/run-dhrystone-sim.mjs
 node RM-Compiler/tools/run-coremark-sim.mjs
+node RM-Compiler/tools/run-linpack-sim.mjs
 ```
 
 > 当前是 **clang 前端 + 自研 rmcc 后端 + 自研 ISS** 的可用链路。

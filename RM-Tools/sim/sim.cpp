@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cmath>
 #include <string>
 #include <vector>
 #include <chrono>
@@ -29,8 +30,9 @@ constexpr int kMaxStepsDefault = 2000000000;
 
 struct Sim {
   uint64_t r[64] = {};
-  uint64_t f[64] = {};  // FP 原始位（后续按格式解释）
+  double f[64] = {};  // FP 数值（与 JS ISS 同模型：32 位运算用 float 往返）
   std::vector<uint8_t> mem;
+  uint64_t csr[4096] = {};
   uint64_t pc = 0;
   uint64_t steps = 0;
   bool halt = false;
@@ -237,7 +239,6 @@ bool execute(Sim &s) {
     else s.store64(addr, v);
     break;
   }
-  case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: break;  // CSR：暂空
   case 0x58: case 0x59: case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f: case 0x60: case 0x61: {
     const int64_t off = sext((w >> 7) & 0x1fff, 13) * 4;
     const uint64_t a = s.r[(w >> 26) & 0x3f];
@@ -312,8 +313,136 @@ bool execute(Sim &s) {
     else { s.store64(addr, s.r[rd]); s.store64(addr + 8, s.r[(rd + 1) & 63]); }
     break;
   }
+  case 0x0b: case 0x0c: {  // FP 算术：f32 / f64
+    const uint32_t op = funct & 0xf;
+    const bool is32 = major == 0x0b;
+    const double a32 = is32 ? static_cast<float>(s.f[rs1]) : s.f[rs1];
+    const double b32 = is32 ? static_cast<float>(s.f[rs2]) : s.f[rs2];
+    double r = 0;
+    switch (op) {
+    case 0: r = a32 + b32; break;
+    case 1: r = a32 - b32; break;
+    case 2: r = a32 * b32; break;
+    case 3: r = a32 / b32; break;
+    case 4: r = (std::isnan(a32) || std::isnan(b32)) ? NAN : std::fmin(a32, b32); break;
+    case 5: r = (std::isnan(a32) || std::isnan(b32)) ? NAN : std::fmax(a32, b32); break;
+    case 6: r = std::signbit(a32) ? -std::fabs(b32) : std::fabs(b32); break;
+    case 7: r = std::signbit(a32) ? std::fabs(b32) : -std::fabs(b32); break;
+    case 8: r = (std::signbit(a32) != std::signbit(b32)) ? -std::fabs(b32) : std::fabs(b32); break;
+    case 9: r = std::sqrt(a32); break;
+    default: fatal("FP op", pc);
+    }
+    s.f[rd] = is32 ? static_cast<float>(r) : r;
+    break;
+  }
+  case 0x16: {  // FP 比较
+    const uint32_t fmt = (funct >> 4) & 7, op = funct & 0xf;
+    if (fmt != 5 && fmt != 6) fatal("FP compare fmt", pc);
+    const double a32 = fmt == 5 ? static_cast<float>(s.f[rs1]) : s.f[rs1];
+    const double b32 = fmt == 5 ? static_cast<float>(s.f[rs2]) : s.f[rs2];
+    uint64_t r = 0;
+    switch (op) {
+    case 0: r = a32 == b32; break;
+    case 1: r = a32 < b32; break;
+    case 2: r = a32 <= b32; break;
+    case 3: r = !(a32 == b32); break;
+    case 4: r = a32 > b32; break;
+    case 5: r = a32 >= b32; break;
+    default: fatal("FP cmp op", pc);
+    }
+    s.r[rd] = r;
+    break;
+  }
+  case 0x18: {  // FCVT
+    const uint32_t fmt = (funct >> 4) & 7, itype = (funct >> 2) & 3, dir = (funct >> 1) & 1;
+    if (fmt != 5 && fmt != 6) fatal("FCVT fmt", pc);
+    const bool is32 = fmt == 5;
+    if (dir == 0) {  // int -> fp
+      uint64_t v = s.r[rs1];
+      if (itype == 0) v = static_cast<uint64_t>(sext(v, 32));
+      else if (itype == 1) v = v & 0xffffffff;
+      const double d = static_cast<double>(static_cast<int64_t>(v));
+      s.f[rd] = is32 ? static_cast<float>(d) : d;
+    } else {  // fp -> int
+      const double a32 = is32 ? static_cast<float>(s.f[rs1]) : s.f[rs1];
+      int64_t v = static_cast<int64_t>(std::trunc(a32));
+      if (itype == 0) v = static_cast<int64_t>(sext(static_cast<uint64_t>(v) & 0xffffffff, 32));
+      else if (itype == 1) v = static_cast<int64_t>(static_cast<uint64_t>(v) & 0xffffffff);
+      s.r[rd] = static_cast<uint64_t>(v);
+    }
+    break;
+  }
+  case 0x19: {  // FMV
+    const uint32_t op = funct & 0x7f;
+    if (op == 0) {  // fmv.x.w
+      const float fv = static_cast<float>(s.f[rs1]);
+      uint32_t bits; std::memcpy(&bits, &fv, 4);
+      s.r[rd] = static_cast<uint64_t>(sext(bits, 32));
+    } else if (op == 1) {  // fmv.w.x
+      const uint32_t bits = static_cast<uint32_t>(s.r[rs1]);
+      float fv; std::memcpy(&fv, &bits, 4);
+      s.f[rd] = static_cast<double>(fv);
+    } else if (op == 2) {  // fmv.x.d
+      uint64_t bits; std::memcpy(&bits, &s.f[rs1], 8);
+      s.r[rd] = bits;
+    } else if (op == 3) {  // fmv.d.x
+      uint64_t bits = s.r[rs1];
+      double dv; std::memcpy(&dv, &bits, 8);
+      s.f[rd] = dv;
+    } else {
+      fatal("FMV op", pc);
+    }
+    break;
+  }
+  case 0x07: {  // AMO
+    const uint32_t op = (funct >> 1) & 0xf;
+    const bool wd = funct & 1;
+    const uint64_t addr = s.r[rs1];
+    const uint64_t old = wd ? s.load32(addr) : s.load64(addr);
+    const uint64_t data = b;
+    uint64_t nv = 0;
+    switch (op) {
+    case 0: nv = old + data; break;
+    case 1: nv = data; break;
+    case 2: nv = old & data; break;
+    case 3: nv = old | data; break;
+    case 4: nv = old ^ data; break;
+    case 5: nv = (static_cast<int64_t>(sext(old, wd ? 32 : 64)) < static_cast<int64_t>(sext(data, wd ? 32 : 64))) ? old : data; break;
+    case 6: nv = (static_cast<int64_t>(sext(old, wd ? 32 : 64)) > static_cast<int64_t>(sext(data, wd ? 32 : 64))) ? old : data; break;
+    case 7: nv = old < data ? old : data; break;
+    case 8: nv = old > data ? old : data; break;
+    default: fatal("AMO op", pc);
+    }
+    if (wd) s.store32(addr, static_cast<uint32_t>(nv)); else s.store64(addr, nv);
+    s.r[rd] = wd ? static_cast<uint64_t>(sext(old, 32)) : old;
+    break;
+  }
+  case 0x08: {  // CAS
+    const bool wd = (funct >> 4) & 1;
+    const uint64_t addr = s.r[rs1];
+    const uint64_t old = wd ? s.load32(addr) : s.load64(addr);
+    const uint64_t expected = s.r[rd];
+    if (old == expected) { if (wd) s.store32(addr, static_cast<uint32_t>(b)); else s.store64(addr, b); }
+    s.r[rd] = wd ? static_cast<uint64_t>(sext(old, 32)) : old;
+    break;
+  }
+  case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: {  // CSR
+    const uint32_t addr = (w >> 8) & 0xfff;
+    const bool immForm = major >= 0x43;
+    const uint64_t src = immForm ? rs1 : s.r[rs1];
+    const uint64_t old = s.csr[addr];
+    uint64_t nv = 0;
+    if (major == 0x40 || major == 0x43) nv = src;
+    else if (major == 0x41 || major == 0x44) nv = old | src;
+    else nv = old & ~src;
+    s.csr[addr] = nv;
+    s.r[rd] = old;
+    break;
+  }
   case 0x04: {
     if (funct == 0) { s.halt = true; s.exitCode = static_cast<int>(s.r[21] & 0xff); }
+    else if (funct == 9) { s.pc = s.csr[0x341]; }  // mret
+    else if (funct == 0x0a) { s.halt = true; }     // exit
     else if (funct == 3 || funct == 4 || funct == 5) { /* fence */ }
     else fatal("SYS funct", pc);
     break;

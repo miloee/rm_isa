@@ -5,7 +5,7 @@
 ## 一、结论
 
 - 新的 C++ 模拟器：`RM-Tools/sim/rmsim`（单文件 `sim.cpp`，`make` 构建，g++ -O2）。
-- 已跑通 dhrystone / CoreMark，步数与 JS 版完全一致，校验值全对。
+- 已跑通 dhrystone / CoreMark / Linpack，步数与 JS 版完全一致，校验值全对。
 - 速度约 **500–560 Msteps/s**；对比 JS 版（约 0.5 Msteps/s）快约 1000 倍：
   - dhrystone：JS 约 70–90ms → C++ 0.9ms
   - CoreMark：JS 约 120ms → C++ 1.2ms
@@ -23,7 +23,8 @@
 ## 三、当前实现
 
 - `RM-Tools/sim/sim.cpp`：内存 1MB 扁平面、r0–r63、f0–f63、pc；`execute()` 一个大 switch；
-- 已覆盖：整数 ALU（含 32 位子字操作）、位操作/单目扩展、csel/cmov/cseli、I-ALU、load/store 各宽度、B1/B2/J/BT 分支、U、MZ、ldp/stp、ecall 停机；
+- 已覆盖：整数 ALU（含 32 位子字操作）、位操作/单目扩展、csel/cmov/cseli、I-ALU、load/store 各宽度、B1/B2/J/BT 分支、U、MZ、ldp/stp；
+- FP：f32/f64 算术（含 min/max/sgnj/sqrt）、比较、fcvt、fmv；AMO 9 种 + CAS；CSR 读写；ecall 停机/mret/exit；
 - 工具：`RM-Tools/tools/asm-to-image.mjs`（汇编 → 扁平面镜像 + 符号表）、`RM-Compiler/tools/run-dhrystone-sim.mjs`、`run-coremark-sim.mjs`；
 - 交叉验证：`RM-Tools/sim/compare.cjs` 逐步对比 C++ 与 JS 的寄存器状态（本次借它定位到 jr 的 rs 字段取错，修掉后步数完全一致）。
 
@@ -33,6 +34,7 @@
 |---|---|---|
 | dhrystone 2.0 | 528,296 | 全部校验值正确 |
 | CoreMark 1.0 profile | 594,986 | seedcrc=0x4eaf，crclist=0x6a79，crcmatrix=0x5608，crcstate=0xe5a4，validated |
+| Linpack (double 24x24) | 220,267 | info=0、norm=1.945618、b=1.0（与 JS/原生 gcc 一致） |
 
 ## 五、后续（Linux 相关）
 
