@@ -7,10 +7,11 @@
 
 namespace llvm {
 class FunctionPass;
+class MachineFunctionPass;
 class RMTargetMachine;
 class PassRegistry;
 
-FunctionPass *createRMISelDag(RMTargetMachine &TM);
+MachineFunctionPass *createRMISelDag(RMTargetMachine &TM);
 void initializeRMAsmPrinterPass(PassRegistry &);
 void initializeRMDAGToDAGISelLegacyPass(PassRegistry &);
 } // namespace llvm

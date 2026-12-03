@@ -16,7 +16,6 @@ public:
   RMDAGToDAGISel(RMTargetMachine &TM, CodeGenOptLevel OptLevel)
       : SelectionDAGISel(TM, OptLevel) {}
 
-  StringRef getPassName() const override { return "RM DAG->DAG Pattern Instruction Selection"; }
 
   void Select(SDNode *N) override;
 };
@@ -72,6 +71,6 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   }
 }
 
-FunctionPass *llvm::createRMISelDag(RMTargetMachine &TM) {
+MachineFunctionPass *llvm::createRMISelDag(RMTargetMachine &TM) {
   return new RMDAGToDAGISel(TM, TM.getOptLevel());
 }
