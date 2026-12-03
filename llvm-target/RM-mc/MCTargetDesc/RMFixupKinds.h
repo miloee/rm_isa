@@ -8,9 +8,11 @@
 namespace llvm {
 namespace RM {
 enum Fixups {
-  // 尚未实现重定位；M1 只做数值编码。
-  fixup_rm_invalid = FirstTargetFixupKind,
-  NumTargetFixupKinds = fixup_rm_invalid - FirstTargetFixupKind
+  // PC 相对分支目标：disp = S + A - P，编码时右移 2 位填入指令字段。
+  fixup_rm_pcrel_13 = FirstTargetFixupKind, // B2/BT/JIRL: off13 << 2，位 19:7
+  fixup_rm_pcrel_19,                        // B1: off19 << 2，位 25:7
+  fixup_rm_pcrel_25,                        // B/BL: off25 << 2，位 31:7
+  NumTargetFixupKinds = fixup_rm_pcrel_25 - FirstTargetFixupKind
 };
 } // namespace RM
 } // namespace llvm

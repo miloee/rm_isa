@@ -73,7 +73,20 @@ unsigned RMMCCodeEmitter::getMachineOpValue(const MCInst & /*MI*/,
 unsigned RMMCCodeEmitter::getImmScale4(const MCInst &MI, unsigned OpNo,
                                        SmallVectorImpl<MCFixup> &Fixups,
                                        const MCSubtargetInfo &STI) const {
-  return getMachineOpValue(MI, MI.getOperand(OpNo), Fixups, STI) >> 2;
+  const MCOperand &MO = MI.getOperand(OpNo);
+  if (MO.isExpr()) {
+    // 分支目标：按操作数个数区分 off13 / off19 / off25 三种位移字段
+    unsigned NumOps = MI.getNumOperands();
+    unsigned Kind = RM::fixup_rm_pcrel_13;
+    if (NumOps == 1)
+      Kind = RM::fixup_rm_pcrel_25;
+    else if (NumOps == 2)
+      Kind = RM::fixup_rm_pcrel_19;
+    Fixups.push_back(
+        MCFixup::create(0, MO.getExpr(), MCFixupKind(Kind)));
+    return 0;
+  }
+  return getMachineOpValue(MI, MO, Fixups, STI) >> 2;
 }
 
 unsigned RMMCCodeEmitter::getImmScale8(const MCInst &MI, unsigned OpNo,

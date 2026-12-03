@@ -22,10 +22,31 @@ public:
     return createRMELFObjectWriter(/*OSABI=*/0, /*Is64Bit=*/true);
   }
 
-  void applyFixup(const MCFragment &, const MCFixup &, const MCValue &,
-                  uint8_t *Data, uint64_t /*Value*/,
+  void applyFixup(const MCFragment &, const MCFixup &Fixup, const MCValue &,
+                  uint8_t *Data, uint64_t Value,
                   bool /*IsResolved*/) override {
-    // M1 没有重定位；数值编码由 MCCodeEmitter 完成。
+    unsigned Kind = Fixup.getKind();
+    if (Kind < FirstTargetFixupKind)
+      return;
+    uint32_t Inst = support::endian::read32le(Data);
+    int64_t Disp = static_cast<int64_t>(Value) >> 2;
+    switch (Kind) {
+    case RM::fixup_rm_pcrel_13:
+      Inst = (Inst & ~(0x1FFFu << 7)) |
+             ((static_cast<uint32_t>(Disp) & 0x1FFF) << 7);
+      break;
+    case RM::fixup_rm_pcrel_19:
+      Inst = (Inst & ~(0x7FFFFu << 7)) |
+             ((static_cast<uint32_t>(Disp) & 0x7FFFF) << 7);
+      break;
+    case RM::fixup_rm_pcrel_25:
+      Inst = (Inst & 0x7Fu) |
+             ((static_cast<uint32_t>(Disp) & 0x1FFFFFF) << 7);
+      break;
+    default:
+      llvm_unreachable("unknown RM fixup kind");
+    }
+    support::endian::write32le(Data, Inst);
   }
 
   bool writeNopData(raw_ostream &OS, uint64_t Count,
