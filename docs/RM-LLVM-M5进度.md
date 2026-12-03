@@ -317,6 +317,16 @@ LLVM 此前对 RM 的 atomic 节点直接报 `cannot select`。本轮接入了�
 
 验证：`atomictool.c` 的 i64 fetch_add/and/or/xor/exchange 反汇编中可见 `amoadd.d / amoand.d / amoor.d / amoxor.d / amoswap.d`，且双模拟器输出一致。
 
+## M5 第十九轮：atomic fence（2026-12-04 凌晨）
+
+`__atomic_thread_fence` / `__atomic_signal_fence` 之前会触发 `cannot select node: ch = AtomicFence`。
+修复：
+
+- `FENCE`/`FENCE_I` 指令 def 加 `hasSideEffects = 1`（屏障，不能与周围内存操作重排）；
+- 选择器新增 `ISD::ATOMIC_FENCE` case：构造带 chain 的 `FENCE` 机器节点。
+
+验证：fence 测试程序反汇编中可见 `fence` 指令；atomictool 加入 `__atomic_thread_fence`/`__atomic_signal_fence` 后双模拟器输出仍一致。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；

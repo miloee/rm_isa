@@ -134,8 +134,10 @@ def CMOV : RM_CMOV<(outs GPR:$rd), (ins GPR:$rs1, CReg:$cr), "cmov $rd, $rs1, $c
 def ECALL : RM_SYS<2, 0, "ecall">;
 def EBREAK : RM_SYS<2, 1, "ebreak">;
 def WFI : RM_SYS<2, 2, "wfi">;
+let hasSideEffects = 1 in {
 def FENCE : RM_SYS<2, 3, "fence">;
 def FENCE_I : RM_SYS<2, 4, "fence.i">;
+}
 def PAUSE : RM_SYS<2, 5, "pause">;
 def RDCYCLE : RM_SYS<2, 6, "rdcycle">;
 def RDTIME : RM_SYS<2, 7, "rdtime">;

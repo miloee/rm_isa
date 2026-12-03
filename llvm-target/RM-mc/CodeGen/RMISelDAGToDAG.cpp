@@ -543,6 +543,14 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, AMO);
     return;
   }
+  case ISD::ATOMIC_FENCE: {
+    // __atomic_thread_fence / atomic fence：直接发 FENCE 指令（单核下是屏障语义）。
+    SDValue Chain = N->getOperand(0);
+    SDValue Ops[] = {Chain};
+    SDNode *F = CurDAG->getMachineNode(RM::FENCE, DL, MVT::Other, Ops);
+    ReplaceNode(N, F);
+    return;
+  }
   case ISD::FREEZE:
     // freeze 对确定性的标量运算没有额外语义：直接透传操作数。
     ReplaceUses(SDValue(N, 0), N->getOperand(0));

@@ -9,7 +9,9 @@ long big;
 int main(void) {
   int expected, i, ok = 0;
   counter = 10;
+  __atomic_thread_fence(__ATOMIC_SEQ_CST);
   __atomic_fetch_add(&counter, 5, __ATOMIC_SEQ_CST);
+  __atomic_signal_fence(__ATOMIC_ACQUIRE);
   print_str("counter="); print_int(counter); puts("");
   big = 100;
   __atomic_fetch_add(&big, 23, __ATOMIC_SEQ_CST);

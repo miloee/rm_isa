@@ -311,3 +311,7 @@ RESULT: PASS (C11 atomics: i64 AMO + i32 NotAtomic, rmsim == spike-rm == expecte
 ```
 
 M6 汇总保持 **17/17 PASS**。
+
+## M6 第十六轮：atomic fence 用户态验证（2026-12-04 凌晨）
+
+atomictool 加入 `__atomic_thread_fence(__ATOMIC_SEQ_CST)` 与 `__atomic_signal_fence(__ATOMIC_ACQUIRE)`；llc 现在生成 `fence` 指令，双模拟器输出一致。
