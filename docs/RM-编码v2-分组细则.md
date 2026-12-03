@@ -22,8 +22,8 @@
 | 8 | 0x10 | CSEL | 0 csel, 1 cmov |
 | 9 | 0x12 | CSELI | 0 cseli |
 | 10 | 0x14 | I8F | ALU 立即数：funct4 + imm8；0 addi,1 andi,2 ori,3 xori,4 slti,5 sltiu,6 addiw,7 slli,8 srli,9 srai |
-| 11 | 0x16 | LOAD | funct3 + imm9：0 lb,1 lbu,2 lh,3 lhu,4 lw,5 lwu,6 ld |
-| 12 | 0x18 | STORE | funct2 + imm10：0 sb,1 sh,2 sw,3 sd |
+| 11 | 0x16 | LOAD | funct3 + imm9（立即数按访问大小缩放）：0 lb(×1),1 lbu(×1),2 lh(×2),3 lhu(×2),4 lw(×4),5 lwu(×4),6 ld(×8),7 **ldp(×8)** |
+| 12 | 0x18 | STORE | funct3 + imm10（立即数按访问大小缩放）：0 sb(×1),1 sh(×2),2 sw(×4),3 sd(×8),4 **stp(×8)**,5-7 预留 |
 | 13 | 0x1A | CSR（寄存器形式） | csr10 + funct2：0 csrrw,1 csrrs,2 csrrc |
 | 14 | 0x1C | CSR（立即数形式） | csr10 + funct2：0 csrrwi,1 csrrsi,2 csrrci |
 | 15 | 0x1E | B2 | beq |
@@ -42,9 +42,8 @@
 | 28 | 0x38 | MZ | movz |
 | 29 | 0x3A | MZ | movk |
 | 30 | 0x3C | SYS | funct：0 ecall,1 ebreak,2 wfi,3 fence,4 fence.i,5 pause,6 rdcycle,7 rdtime |
-| 31 | 0x3E | P | 0 ldp, 1 stp |
-| 32-36 | 0x40-0x48 | — | **按族备用**：J 扩展、B2×2、B1、STORE |
-| 37-63 | 0x4A-0x7E | — | **纯预留（27 类）** |
+| 31-34 | 0x3E-0x44 | — | **按族备用**：J 扩展、B2×2、B1 |
+| 35-63 | 0x46-0x7E | — | **纯预留（29 类）** |
 
 > 说明：CSR 采用方案 A：csr10（1024 个 CSR：priv 2 位 + index 8 位）+ funct2，寄存器/立即数形式各占 1 类。
 
@@ -73,8 +72,8 @@
 | CSEL | rd[31:26], rs1[25:20], rs2[19:14], cr[13:10], funct[9:7], major[6:0] |
 | CSELI | rd[31:26], rs1[25:20], imm8[19:12], cr[11:8], bit7 保留, major[6:0] |
 | I8F | rd[31:26], rs1[25:20], imm8[19:12], funct[11:8], bit7 保留, major[6:0] |
-| LOAD | rd[31:26], rs1[25:20], imm9[19:11], funct[10:8], major[6:0] |
-| STORE | rd[31:26](值), rs1[25:20](基址), imm10[19:10], funct[9:8], major[6:0] |
+| LOAD | rd[31:26], rs1[25:20], imm9[19:11]（按 funct 的访问大小缩放）, funct3[10:8], bit7 保留, major[6:0] |
+| STORE | rd[31:26](值), rs1[25:20](基址), imm10[19:10]（按 funct 缩放）, funct3[9:7], major[6:0] |
 | CSR | rd[31:26], rs1[25:20], csr10[19:10], funct[9:8], bit7 保留, major[6:0] |
 | B2 | rs1[31:26], rs2[25:20], off13[19:7], major[6:0] |
 | B1 | rs[31:26], off16[25:10], funct[9:7], major[6:0] |
@@ -82,8 +81,15 @@
 | BT | rs[31:26], bit6[25:20], off13[19:7], major[6:0] |
 | U | rd[31:26], imm19[25:7], major[6:0] |
 | MZ | rd[31:26], imm16[25:10], sh[9:8], major[6:0] |
-| P | rd[31:26]（偶数对）, rs1[25:20], imm13[19:7]（×8）, major[6:0] |
 | SYS | funct[13:7], rd/rs1 视指令, major[6:0] |
+
+## 3.1 ldp/stp 归入 load/store 类（已确认）
+
+- **ldp 放在 LOAD 类 funct 7，stp 放在 STORE 类 funct 4**，不再单独占 P 类；
+- 立即数规则：**偏移以“访问粒度”为单位**（lb ×1、lh ×2、lw ×4、ld ×8、ldp ×8；store 同理），
+  这样同一类内所有访存指令共用一条“按访存大小缩放”的规则，编解码一致；
+- 范围：LOAD imm9 → lb ±256B、lh ±512B、lw/ld ±1–2KB；ldp ±2KB；STORE imm10 → 最大 ±4KB；
+- 对齐：ldp 要求 rd 为偶数、地址 8 字节对齐；stp 同理。
 
 ## 4. FP 指令子集（v3）
 
