@@ -15,7 +15,7 @@ const f32 = (x) => { const b = Buffer.alloc(4); b.writeFloatBE(x); return "0x" +
 const li = (r, v) => ["  li " + r + ", " + v];
 function run(name, ll, drvLines, expect) {
   execFileSync("wsl", ["-e", "bash", "-lc",
-    "cd /home/milo/rvv-alt/llvm-project/build-rm && ./bin/llc -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/tests/" + ll + " -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/" + name + ".s"],
+    "cd $(dirname " + (process.env.RM_LLC || "/home/milo/rvv-alt/llvm-project/build-rm/bin/llc") + ") && ./" + (process.env.RM_LLC ? "llc" : "llc") + " -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/tests/" + ll + " -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/" + name + ".s"],
     { stdio: "pipe" });
   let asm = readFileSync(resolve(OUT, name + ".s"), "utf8").split("\n").filter(l => {
     const t = l.trim();

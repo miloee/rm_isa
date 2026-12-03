@@ -14,7 +14,7 @@ const li = (r, v) => ["  li " + r + ", " + v];
 function run(name, ll, drv, expect) {
   try {
     execFileSync("wsl", ["-e", "bash", "-lc",
-      "cd /home/milo/rvv-alt/llvm-project/build-rm && ./bin/llc -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/tests/" + ll + " -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/" + name + ".s > /dev/null 2>&1"],
+      "cd $(dirname " + (process.env.RM_LLC || "/home/milo/rvv-alt/llvm-project/build-rm/bin/llc") + ") && ./" + (process.env.RM_LLC ? "llc" : "llc") + " -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/tests/" + ll + " -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/" + name + ".s > /dev/null 2>&1"],
       { stdio: "pipe" });
   } catch (e) { console.log("ERR  " + name + " llc failed"); return false; }
   let asm = readFileSync(resolve(OUT, name + ".s"), "utf8").split("\n").filter(l => {

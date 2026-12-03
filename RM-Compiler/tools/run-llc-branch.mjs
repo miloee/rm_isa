@@ -17,7 +17,7 @@ writeFileSync(resolve(OUT, "g.ll"), "define i64 @g(i64 %a) {" + NL +
   "neg:" + NL + "  ret i64 -1" + NL +
   "pos:" + NL + "  ret i64 1" + NL + "}" + NL);
 execFileSync("wsl", ["-e", "bash", "-lc",
-  "cd /home/milo/rvv-alt/llvm-project/build-rm && ./bin/llc -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/build-llc/g.ll -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/g.s"],
+  "cd $(dirname " + (process.env.RM_LLC || "/home/milo/rvv-alt/llvm-project/build-rm/bin/llc") + ") && ./" + (process.env.RM_LLC ? "llc" : "llc") + " -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/build-llc/g.ll -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/g.s"],
   { stdio: "inherit" });
 let asm = readFileSync(resolve(OUT, "g.s"), "utf8").split(NL)
   .map(l => l.replace(/\s*#.*$/, ""))
