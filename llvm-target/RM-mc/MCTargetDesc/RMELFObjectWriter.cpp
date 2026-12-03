@@ -51,9 +51,8 @@ unsigned RMELFObjectWriter::getRelocType(const MCFixup &Fixup,
       reportError(Fixup.getLoc(), Twine("unsupported PC-relative relocation type"));
       return ELF::R_RM_NONE;
     case FK_Data_4:
-      // A PC-relative .word is not part of the RM ABI yet.
-      reportError(Fixup.getLoc(), Twine("unsupported PC-relative data relocation"));
-      return ELF::R_RM_NONE;
+      // 32 位 PC-relative 数据（.eh_frame 的 pcrel 编码需要）。
+      return ELF::R_RM_PCREL_32;
     case RM::fixup_rm_pcrel_12:
       return ELF::R_RM_PCREL_12;
     case RM::fixup_rm_pcrel_21:

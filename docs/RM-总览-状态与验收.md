@@ -22,7 +22,7 @@
 | 正式 LLVM 23.1.7 | ✅ | `/home/milo/rvv-alt/llvm-official/build-official`（llc/llvm-mc/llvm-readobj/llvm-objdump/llvm-objcopy/ld.lld）；M1 300/300、M2 5/5、M3 11/11+4/4、M4 检查全过 |
 | Spike(RM) 模拟器 | ✅ | 模块化 `rm/`（12 文件，复用 Spike sim_t/HTIF/ELF）；差分 **305/305 PASS**；ELF 链路 A/B 通过；22.8 Msteps/s |
 | M5 DWARF | ✅ 首轮 | `_tools/m5-dwarf-accept.sh`：DWARF5 CU/行表/子程序/变量；`dwarfdump --verify` No errors；C 源码经通用 IR → RM 对象 → lld → spike-rm 执行 main=6 |
-| M5 差分/生产化 | ✅ 第三轮 | C 差分套件 **-O0 9/9、-O2 9/9**（含 select/FP select/跳转表 switch）；修复 BL/r16/SP-RA 别名/live-in/RET/SELECT/TargetFrameIndex/截断存储；实现 BR_JT 跳转表（标签差表项 + 间接跳转），-O2 加 `-verify-machineinstrs`；varargs -O0/-O2 全通过 |
+| M5 DWARF/CFI/差分 | ✅ 第四轮 | C 差分套件 **-O0 9/9、-O2 9/9**（含 select/FP select/跳转表 switch）；修复 BL/r16/SP-RA 别名/live-in/RET/SELECT/TargetFrameIndex/截断存储；实现 BR_JT 跳转表（标签差表项 + 间接跳转），-O2 加 `-verify-machineinstrs`；varargs -O0/-O2 全通过 |
 | M6 Linux 用户态 | 🔄 第四轮 | 系统调用 ABI（write/exit/brk/read）、hello/libc-lite/ELF/argv/read stdin 全部双模拟器差分通过；详见 docs/RM-LLVM-M6进度.md |
 
 ## 可复现验收命令

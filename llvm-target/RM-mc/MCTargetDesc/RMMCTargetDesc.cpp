@@ -30,7 +30,7 @@ static MCInstrInfo *createRMMCInstrInfo() {
 
 static MCRegisterInfo *createRMMCRegisterInfo(const Triple & /*TT*/) {
   MCRegisterInfo *X = new MCRegisterInfo();
-  InitRMMCRegisterInfo(X, /*RA=*/RM::R0);
+  InitRMMCRegisterInfo(X, /*RA=*/RM::R16);
   return X;
 }
 

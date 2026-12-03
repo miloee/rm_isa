@@ -79,6 +79,28 @@ FrameIndex 带非零偏移时先 `addi rt, r18, %frameindex` 物化对象地址�
 附带修复（上一轮）：i32 的 SEXTLOAD 必须选 `lw`（符号扩展）而不是 `lwu`，否则
 `va_arg(ap,int)` 的负数、有符号 int 读取会错。跳转表仍未实现。
 
+## M5 第四轮：调用帧信息 CFI / .eh_frame（2026-12-04 凌晨）
+
+补齐 M5 的“调试信息”另一半：**栈回溯/异常所需的 .eh_frame**。
+
+实现要点：
+
+1. `RMMCAsmInfo::ExceptionsType = DwarfCFI`，并在 `RMTargetMachine` 构造后再设一次（`initAsmInfo()` 会用 `TargetOptions::ExceptionModel`（默认 None）覆盖构造函数的设置；这是本轮踩到的坑）。
+2. `RMFrameLowering` 在序言发 `CFI_INSTRUCTION`：`def_cfa_offset StackSize`、`def_cfa_register r18`、`offset r16, -StackSize`；尾声发 `restore r16`。
+3. CIE 的 `return_address_register` 来自 MC 层 `MCRegisterInfo::getRARegister()`，而 `RMMCTargetDesc.cpp` 里 `InitRMMCRegisterInfo(X, /*RA=*/RM::R0)` 把 RA 传成了 r0 → CIE 写成 0；改为 `RM::R16` 后 CIE 正确写 16。
+4. 新增重定位 **`R_RM_PCREL_32 = 8`**：`.eh_frame` 的 pcrel 编码需要 32 位 PC-relative 数据重定位；`RMELFObjectWriter`（`FK_Data_4` PCRel）、lld（`R_PC` + 32 位写入）、`RelocationResolver`（readobj/dwarfdump 解析）三处同步支持。
+
+### 验收
+
+```bash
+bash _tools/m5-cfi-accept.sh
+#  .eh_frame + .rela.eh_frame 生成；CIE: return_address_register = 16 (r16)；
+#  FDE: DW_CFA_def_cfa_register reg18 / DW_CFA_offset reg16；链接后 spike 运行 fib(10)=55；
+#  RESULT: PASS (eh_frame CFI emitted, linked and runs correctly)
+```
+
+说明：是否生成 `.eh_frame` 遵循 LLVM 规则——函数/模块带 `uwtable`（clang `-funwind-tables`/`-fexceptions`）时才发；普通 C 代码不加该选项不生成（与主流目标一致）。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；

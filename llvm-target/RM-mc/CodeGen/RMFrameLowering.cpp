@@ -6,6 +6,8 @@
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/TargetOpcodes.h"
+#include "llvm/MC/MCDwarf.h"
 
 using namespace llvm;
 
@@ -42,6 +44,7 @@ void RMFrameLowering::emitPrologue(MachineFunction &MF,
                                    MachineBasicBlock &MBB) const {
   const MachineFrameInfo &MFI = MF.getFrameInfo();
   const RMInstrInfo &TII = *STI.getInstrInfo();
+  const MCRegisterInfo &MRI = *STI.getRegisterInfo();
   MachineBasicBlock::iterator MBBI = MBB.begin();
   DebugLoc DL = MBBI != MBB.end() ? MBBI->getDebugLoc() : DebugLoc();
   uint64_t StackSize = MFI.getStackSize();
@@ -55,13 +58,22 @@ void RMFrameLowering::emitPrologue(MachineFunction &MF,
   adjustSP(MBB, MBBI, DL, *this, -(int64_t)StackSize, TII);
   // 有调用时保存 ra 到专用栈槽
   const auto *FI = MF.getInfo<RMMachineFunctionInfo>();
+  const unsigned R18Dwarf = MRI.getDwarfRegNum(RM::R18, false);
+  const unsigned R16Dwarf = MRI.getDwarfRegNum(RM::R16, false);
+  auto AddCFI = [&](MCCFIInstruction CFIInst) {
+    BuildMI(MBB, MBBI, DL, TII.get(TargetOpcode::CFI_INSTRUCTION))
+        .addCFIIndex(MF.addFrameInst(CFIInst));
+  };
+  // CFA = sp + StackSize（当前 sp 是调用者 sp - StackSize），帧基址寄存器 r18。
+  AddCFI(MCCFIInstruction::cfiDefCfaOffset(nullptr, (int64_t)StackSize));
+  AddCFI(MCCFIInstruction::createDefCfaRegister(nullptr, R18Dwarf));
   if (FI && FI->getRARegSaveIndex() >= 0) {
-    int64_t Off = MFI.getObjectOffset(FI->getRARegSaveIndex()) +
-                  (int64_t)MFI.getStackSize();
+    int64_t Off = MFI.getObjectOffset(FI->getRARegSaveIndex()) + StackSize;
     BuildMI(MBB, MBBI, DL, TII.get(RM::SD))
         .addImm(Off)
         .addReg(RM::R18)
         .addReg(RM::R16);
+    AddCFI(MCCFIInstruction::createOffset(nullptr, R16Dwarf, Off - (int64_t)StackSize));
   }
 }
 
@@ -77,6 +89,7 @@ void RMFrameLowering::emitEpilogue(MachineFunction &MF,
   if (!StackSize)
     return;
   // 先恢复 ra，再回退 sp
+  const MCRegisterInfo &MRI = *STI.getRegisterInfo();
   const auto *FI = MF.getInfo<RMMachineFunctionInfo>();
   if (FI && FI->getRARegSaveIndex() >= 0) {
     int64_t Off = MFI.getObjectOffset(FI->getRARegSaveIndex()) +
@@ -84,6 +97,9 @@ void RMFrameLowering::emitEpilogue(MachineFunction &MF,
     BuildMI(MBB, MBBI, DL, TII.get(RM::LD), RM::R16)
         .addImm(Off)
         .addReg(RM::R18);
+    BuildMI(MBB, MBBI, DL, TII.get(TargetOpcode::CFI_INSTRUCTION))
+        .addCFIIndex(MF.addFrameInst(MCCFIInstruction::createRestore(
+            nullptr, MRI.getDwarfRegNum(RM::R16, false))));
   }
   adjustSP(MBB, MBBI, DL, *this, (int64_t)StackSize, TII);
 }

@@ -9,6 +9,7 @@
 #include "TargetInfo/RMTargetInfo.h"
 #include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/MC/MCAsmInfo.h"
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Compiler.h"
 
@@ -29,6 +30,10 @@ RMTargetMachine::RMTargetMachine(const Target &T, const Triple &TT,
                                CM.value_or(CodeModel::Medium), OL),
       Subtarget(TT, CPU, FS, *this) {
   initAsmInfo();
+  // initAsmInfo() 会用 TargetOptions::ExceptionModel（默认 None）覆盖 MCAsmInfo
+  // 构造函数里的设置；RM 始终生成 DwarfCFI 调用帧信息（.eh_frame）。
+  const_cast<MCAsmInfo &>(getMCAsmInfo())
+      .setExceptionsType(ExceptionHandling::DwarfCFI);
   TLOF = std::make_unique<RMTargetObjectFile>();
 }
 

@@ -60,6 +60,7 @@ RelExpr RM::getRelExpr(RelType type, const Symbol &s,
   case R_RM_PCREL_12:
   case R_RM_PCREL_21:
   case R_RM_PCREL_15:
+  case R_RM_PCREL_32:
   case R_RM_PCREL_ADDR:
     return R_PC;
   case R_RM_32:
@@ -101,6 +102,11 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     patchImm(loc, 0x7FFF, static_cast<uint32_t>(disp));
     break;
   }
+  case R_RM_PCREL_32:
+    // .eh_frame 等数据里的 32 位 PC-relative 值
+    checkInt(ctx, loc, static_cast<int64_t>(val), 32, rel);
+    write32le(loc, static_cast<uint32_t>(val));
+    break;
   case R_RM_32:
     checkUInt(ctx, loc, val, 32, rel);
     write32le(loc, val);

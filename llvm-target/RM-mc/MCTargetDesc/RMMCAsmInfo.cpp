@@ -18,5 +18,7 @@ RMMCAsmInfo::RMMCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
   Data64bitsDirective = "\t.quad\t";
   // M5: emit DWARF debug info (.debug_info/.debug_abbrev/.debug_line/...).
   SupportsDebugInformation = true;
+  // 生成 .eh_frame（DwarfCFI）调用帧信息，供栈回溯/调试器使用。
+  ExceptionsType = ExceptionHandling::DwarfCFI;
   UseIntegratedAssembler = true;
 }
