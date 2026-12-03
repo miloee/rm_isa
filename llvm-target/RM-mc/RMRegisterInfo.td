@@ -19,7 +19,9 @@ let Namespace = "RM" in {
 def SP : RMReg<18, "sp">;
 def RA : RMReg<16, "ra">;
 
-def GPR : RegisterClass<"RM", [i64], 64,
+// ADR-001：统一寄存器类。GPR 同时承载整数与全部标量浮点类型（f64/f32/f16/bf16/fp8）。
+// 编码上 FP 指令的 6 位字段与整数寄存器共用同一编号空间。
+def GPR : RegisterClass<"RM", [i64, f64, f32, f16, bf16], 64,
                         (add (sequence "R%u", 0, 63), SP, RA)>;
 def FPR : RegisterClass<"RM", [f64], 64, (sequence "F%u", 0, 63)>;
 def CReg : RegisterClass<"RM", [i1], 16, (sequence "C%u", 0, 15)>;
