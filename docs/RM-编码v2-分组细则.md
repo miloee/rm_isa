@@ -32,7 +32,7 @@
 | 18 | 0x24 | JALR（间接跳转+链接） | rd[31:26], rs1[25:20], imm13[19:7]（字节，±4KB）；jr = jalr r0, rs, 0（伪），ret = jalr r0, ra, 0（伪） |
 | 19 | 0x26 | BT（位测试分支） | rs[31:26], bit6[25:20], off10[19:10], funct3[9:7]；funct 0 tbz, 1 tbnz；±2KB（需松弛） |
 | 20 | 0x28 | SYS | funct[13:7]：0 ecall,1 ebreak,2 wfi,3 fence,4 fence.i,5 pause,6 rdcycle,7 rdtime |
-| 21 | 0x2A | T-U（立即数装载/上高位） | rd[31:26], imm18[25:8], funct3[7:5]；funct 0 lu12i,1 auipc,2 movz,3 movk,4-7 预留 |
+| 21 | 0x2A | T-U（PC 相对/上高位立即数） | rd[31:26], imm18[25:8], funct3[7:5]；funct 0 lu12i, 1 auipc, 2-7 预留 |
 
 
 
@@ -88,12 +88,18 @@
 - 范围：LOAD imm9 → lb ±256B、lh ±512B、lw/ld ±1–2KB；ldp ±2KB；STORE imm10 → 最大 ±4KB；
 - 对齐：ldp 要求 rd 为偶数、地址 8 字节对齐；stp 同理。
 
-## 3.1.1 U/MZ 合并说明（已确认）
+## 3.1.1 立即数装载：RISC-V 风格（已确认）
 
-- lu12i、auipc、movz、movk 统一放在 **T-U 一个类**：rd[31:26], imm18[25:8], funct3[7:5]；
-- funct3：0 lu12i, 1 auipc, 2 movz, 3 movk（4–7 预留）；
-- lu12i/auipc：imm18 左移 12 位（±512MB）；movz/movk：imm18 = {sh[1:0], imm16}；
-- 省下 3 个类（原 U×2 + MZ×2 → 1 类），代价是 lu12i/auipc 范围从 ±1GB 降到 ±512MB（仍足够，超大常量由多条 movz/movk 拼）。
+- **删除 movz/movk**（ARM 风格，RISC-V 没有）；常量/地址用 **lu12i + addi（+ 移位/或）** 拼装；
+- T-U 类只保留 **lu12i（funct 0）** 与 **auipc（funct 1）**，2-7 预留：
+  - lu12i rd, imm：rd = sext(imm18) << 12（±512MB 的高位装载）；
+  - auipc rd, imm：rd = PC + (sext(imm18) << 12)（PC 相对地址）；
+- 汇编器提供 **li rd, imm** 伪指令，按 RISC-V 风格展开：
+  - 32 位：lu12i(hi20) + addi(lo12)（lo12 符号扩展，必要时 hi 加 1 修正）；
+  - 64 位：32 位拼装 + slli 32 + 或，更大常量再由多条 lu12i/addi 组合；
+- LLVM 常量物化（materialize）与 rmcc 的 loadImm64 按同样序列生成；
+- 代价：lu12i/auipc 范围 ±512MB（够用）；每条 lu12i 都是整寄存器写（没有 MZ 的移位写高位语义）；
+- 相比 RISC-V（LUI、AUIPC 各占一个 major），RM 用 **1 个类**装两者，仍更省。
 
 ## 3.2 控制流格式分组（RISC-V 式，已确认）
 
