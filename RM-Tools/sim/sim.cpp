@@ -1,51 +1,226 @@
-//===- sim.cpp - RM functional simulator --------------------*- C++ -*-===//
-// 高性能功能模拟器（替代 JS 版 iss.cjs）。
-// 目标：跑 RM 裸机程序/基准，并为后续 MMU/特权级/Linux 用户态留接口。
+//===- sim.cpp - RM 指令集 v1.3.1 功能模拟器 -----------------*- C++ -*-===//
+//
+// 编码规范：docs/RM-编码规范-v1.md（v1.3.1）
+//   bit0 = 长度：0 = 32 位标量，1 = 64 位扩展（预留）
+//   class = bits[3:1]（8 类），payload = bits[31:4]
+//   寄存器 6 位：统一寄存器文件 r0..r63（ADR-001，FP 与标量共用；
+//   r0-r15 是条件寄存器 c0-c15，r0 不是硬连零）
 //
 // 用法：
 //   rmsim --image prog.bin [--out-addr HEX] [--max-steps N] [--entry HEX]
-//         [--trace] [--stats]
+//         [--trace [--trace-from N --trace-to M]] [--stats] [--dump-regs]
+//         [--syscall]
+//   rmsim --check-encoding RM-Test-Vectors-v13.csv
 //
-// 约定（与现有 rmcc/汇编器一致）：
+// 约定：
 //   - 内存 1MB 扁平面（0x0 起），image 文件加载到 0；
-//   - 寄存器 r0..r63、f0..f63；
-//   - ecall 停机，退出码 = r21（r21 & 0xff）；
+//   - ecall 停机，退出码 = r21（& 0xff）；--syscall 时按 Linux ABI 处理；
 //   - --out-addr 指向的程序输出缓冲区在停机后打印到 stdout（NUL 结尾）。
 //
 //===----------------------------------------------------------------------===//
 
+#include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <cmath>
+#include <chrono>
 #include <string>
 #include <vector>
-#include <chrono>
 
 namespace {
 
 constexpr size_t kMemSize = 0x100000;  // 1MB（后续做成可配置 + MMU）
 constexpr int kMaxStepsDefault = 2000000000;
 
-struct Sim {
-  uint64_t r[64] = {};
+//===----------------------------------------------------------------------===//
+// 浮点格式（规范 11.1 / 附录 A.3 格式编号）
+//   0 s, 1 d, 2 h, 3 bf, 4 e4m3, 5 e5m2, 6 ue5m3
+// 统一寄存器文件里 FP 值就是 r[] 的低位位型（f64 用满 64 位，f32 低 32 位，
+// f16/bf16 低 16 位，fp8 低 8 位），写回时高位清零。
+//===----------------------------------------------------------------------===//
 
-  // 统一寄存器文件：FP 就是 r[] 的位模式视图（标量/FP 共用 64 个架构寄存器）
-  inline double getF64(int i) const { double d; std::memcpy(&d, &r[i], 8); return d; }
-  inline void setF64(int i, double d) { std::memcpy(&r[i], &d, 8); }
-  inline double getF32(int i) const {
-    uint32_t b = static_cast<uint32_t>(r[i]);
-    float f; std::memcpy(&f, &b, 4);
+enum FpFmt : int { FMT_S = 0, FMT_D = 1, FMT_H = 2, FMT_BF = 3, FMT_E4M3 = 4, FMT_E5M2 = 5, FMT_UE5M3 = 6 };
+
+struct FpLayout {
+  int ebits;
+  int mbits;
+  bool hasSign;
+  bool hasInf;  // false = e4m3（无 Inf，指数全 1 且尾数全 1 表示 NaN）
+  bool e4m3;
+};
+
+static const char *fpName(int fmt) {
+  static const char *const kNames[] = {"s", "d", "h", "bf", "e4m3", "e5m2", "ue5m3"};
+  return (fmt >= 0 && fmt < 7) ? kNames[fmt] : "?";
+}
+
+static int fpBits(int fmt) {
+  switch (fmt) {
+  case FMT_S: return 32;
+  case FMT_D: return 64;
+  case FMT_H: return 16;
+  case FMT_BF: return 16;
+  default: return 8;  // e4m3 / e5m2 / ue5m3
+  }
+}
+
+static uint64_t fpMask(int fmt) {
+  const int n = fpBits(fmt);
+  return (n >= 64) ? ~0ull : ((1ull << n) - 1);
+}
+
+static FpLayout fpLayout(int fmt) {
+  switch (fmt) {
+  case FMT_S: return {8, 23, true, true, false};
+  case FMT_D: return {11, 52, true, true, false};
+  case FMT_H: return {5, 10, true, true, false};
+  case FMT_BF: return {8, 7, true, true, false};
+  case FMT_E4M3: return {4, 3, true, false, true};
+  case FMT_E5M2: return {5, 2, true, true, false};
+  default: return {5, 3, false, true, false};  // ue5m3：无符号
+  }
+}
+
+// 窄格式位型 -> double（s/d 走硬件转换，保证位精确）。
+static double decodeFpBits(uint64_t bits, int fmt) {
+  if (fmt == FMT_S) {
+    uint32_t b = static_cast<uint32_t>(bits);
+    float f;
+    std::memcpy(&f, &b, 4);
     return static_cast<double>(f);
   }
-  inline void setF32(int i, double d) {
-    float f = static_cast<float>(d);
-    uint32_t b; std::memcpy(&b, &f, 4);
-    r[i] = b;  // 写零扩展：高 32 位清零
+  if (fmt == FMT_D) {
+    double v;
+    std::memcpy(&v, &bits, 8);
+    return v;
   }
+  const FpLayout L = fpLayout(fmt);
+  const int total = (L.hasSign ? 1 : 0) + L.ebits + L.mbits;
+  bits &= ((1ull << total) - 1);
+  const bool sign = L.hasSign && (((bits >> (L.ebits + L.mbits)) & 1) != 0);
+  const uint64_t mfield = bits & ((1ull << L.mbits) - 1);
+  const unsigned efield = static_cast<unsigned>((bits >> L.mbits) & ((1u << L.ebits) - 1));
+  const int bias = (1 << (L.ebits - 1)) - 1;
+  const int allOnes = (1 << L.ebits) - 1;
+  if (efield == static_cast<unsigned>(allOnes)) {
+    if (L.hasInf) {
+      if (mfield == 0) return sign ? -INFINITY : INFINITY;
+      return NAN;
+    }
+    if (mfield == ((1ull << L.mbits) - 1)) return NAN;  // e4m3 NaN
+  }
+  double val;
+  if (efield == 0)
+    val = std::ldexp(static_cast<double>(mfield), 1 - bias - L.mbits);
+  else
+    val = std::ldexp(static_cast<double>((1ull << L.mbits) + mfield),
+                     static_cast<int>(efield) - bias - L.mbits);
+  return sign ? -val : val;
+}
+
+// double -> 窄格式位型（就近到偶数舍入；e4m3 无 Inf，饱和到最大有限值；
+// ue5m3 无符号，负值饱和到最小正值 0）。
+static uint64_t encodeFpBits(double v, int fmt) {
+  if (fmt == FMT_S) {
+    float f = static_cast<float>(v);
+    uint32_t b;
+    std::memcpy(&b, &f, 4);
+    return b;
+  }
+  if (fmt == FMT_D) {
+    uint64_t b;
+    std::memcpy(&b, &v, 8);
+    return b;
+  }
+  const FpLayout L = fpLayout(fmt);
+  const int signpos = L.ebits + L.mbits;
+  const uint64_t sign = (L.hasSign && std::signbit(v)) ? 1ull : 0ull;
+  double av = std::fabs(v);
+  if (!L.hasSign && v < 0.0) av = 0.0;  // ue5m3：负值饱和到最小正值
+  const int bias = (1 << (L.ebits - 1)) - 1;
+  const int allOnes = (1 << L.ebits) - 1;
+  const int maxNormalField = L.hasInf ? (allOnes - 1) : allOnes;
+  const int maxNormalExp = maxNormalField - bias;
+  const int minNormalExp = 1 - bias;
+  const uint64_t maxMant = (1ull << L.mbits) - 1;
+  auto pack = [&](uint64_t s, int ef, uint64_t mf) -> uint64_t {
+    return (s << signpos) | (static_cast<uint64_t>(ef) << L.mbits) | mf;
+  };
+  if (std::isnan(v)) {
+    if (!L.hasInf) return pack(sign, allOnes, maxMant);       // e4m3 NaN
+    return pack(sign, allOnes, 1ull << (L.mbits - 1));        // quiet NaN
+  }
+  if (std::isinf(av)) {
+    if (L.hasInf) return pack(sign, allOnes, 0);
+    return pack(sign, maxNormalField, maxMant - 1);           // e4m3 饱和
+  }
+  if (av == 0.0) return pack(sign, 0, 0);
+  int e = 0;
+  std::frexp(av, &e);
+  const int exp = e - 1;  // av = 1.xxx * 2^exp
+  if (exp < minNormalExp) {  // 次正规 / 舍入到最小正规
+    const double scaled = std::ldexp(av, L.mbits - minNormalExp);
+    const double rr = std::nearbyint(scaled);
+    const uint64_t mant = static_cast<uint64_t>(rr);
+    if (mant >= (1ull << L.mbits)) return pack(sign, 1, 0);
+    return pack(sign, 0, mant);
+  }
+  if (exp > maxNormalExp) {
+    if (L.hasInf) return pack(sign, allOnes, 0);
+    return pack(sign, maxNormalField, maxMant - 1);
+  }
+  const double scaled = std::ldexp(av, L.mbits - exp);
+  const double rr = std::nearbyint(scaled);
+  uint64_t mant = static_cast<uint64_t>(rr);
+  int ef = exp + bias;
+  if (mant == (1ull << (L.mbits + 1))) {
+    mant >>= 1;
+    ++ef;
+  }
+  if (ef > maxNormalField) {
+    if (L.hasInf) return pack(sign, allOnes, 0);
+    return pack(sign, maxNormalField, maxMant - 1);
+  }
+  uint64_t mf = mant - (1ull << L.mbits);
+  if (!L.hasInf && ef == allOnes && mf == maxMant) mf = maxMant - 1;  // 避开 NaN 位型
+  return pack(sign, ef, mf);
+}
+
+static uint64_t getFpRaw(const uint64_t *r, int idx, int fmt) { return r[idx] & fpMask(fmt); }
+static double getFp(const uint64_t *r, int idx, int fmt) { return decodeFpBits(getFpRaw(r, idx, fmt), fmt); }
+static void setFp(uint64_t *r, int idx, int fmt, double v) { r[idx] = encodeFpBits(v, fmt) & fpMask(fmt); }
+
+// fclass 10 位掩码（RISC-V fclass 语义）。
+static uint64_t fpClassify(uint64_t raw, int fmt) {
+  const FpLayout L = fpLayout(fmt);
+  const int total = (L.hasSign ? 1 : 0) + L.ebits + L.mbits;
+  raw &= ((1ull << total) - 1);
+  const bool sign = L.hasSign && (((raw >> (L.ebits + L.mbits)) & 1) != 0);
+  const uint64_t mf = raw & ((1ull << L.mbits) - 1);
+  const unsigned ef = static_cast<unsigned>((raw >> L.mbits) & ((1u << L.ebits) - 1));
+  const int allOnes = (1 << L.ebits) - 1;
+  if (L.hasInf && ef == static_cast<unsigned>(allOnes)) {
+    if (mf == 0) return sign ? (1ull << 0) : (1ull << 7);
+    const bool quiet = ((mf >> (L.mbits - 1)) & 1) != 0;
+    return quiet ? (1ull << 9) : (1ull << 8);
+  }
+  if (!L.hasInf && ef == static_cast<unsigned>(allOnes) && mf == ((1ull << L.mbits) - 1))
+    return 1ull << 9;  // e4m3 NaN
+  if (ef == 0 && mf == 0) return sign ? (1ull << 3) : (1ull << 4);
+  if (ef == 0) return sign ? (1ull << 2) : (1ull << 5);
+  return sign ? (1ull << 1) : (1ull << 6);
+}
+
+//===----------------------------------------------------------------------===//
+// 架构状态
+//===----------------------------------------------------------------------===//
+
+struct Sim {
+  uint64_t r[64] = {};  // 统一寄存器文件（标量与 FP 共用）
   std::vector<uint8_t> mem;
-  uint64_t csr[4096] = {};   // 0x300 mstatus, 0x305 mtvec, 0x341 mepc, 0x342 mcause
+  uint64_t csr[4096] = {};  // 0x300 mstatus, 0x305 mtvec, 0x341 mepc, 0x342 mcause
   bool syscallMode = false;
   uint64_t brk = 0x80000;
   int trapCount = 0;
@@ -103,21 +278,19 @@ struct Sim {
   }
 };
 
-inline int64_t sext(uint64_t v, unsigned bits) {
+static inline int64_t sext(uint64_t v, unsigned bits) {
   const unsigned shift = 64 - bits;
   return static_cast<int64_t>(v << shift) >> shift;
 }
 
-void trap(Sim &s, uint64_t pc, uint64_t cause);   // 前置声明
-
-[[noreturn]] void fatal(const char *msg, uint64_t pc) {
+[[noreturn]] static void fatal(const char *msg, uint64_t pc) {
   std::fprintf(stderr, "rmsim: %s (pc=0x%llx)\n", msg,
                static_cast<unsigned long long>(pc));
   std::exit(2);
 }
 
 // 进入 trap：写 mepc/mcause；若设置了 mtvec 则跳过去，否则报错退出。
-void trap(Sim &s, uint64_t pc, uint64_t cause) {
+static void trap(Sim &s, uint64_t pc, uint64_t cause) {
   s.csr[0x341] = pc;
   s.csr[0x342] = cause;
   if (s.csr[0x305] != 0) {
@@ -126,419 +299,1155 @@ void trap(Sim &s, uint64_t pc, uint64_t cause) {
     return;
   }
   std::fprintf(stderr, "rmsim: trap cause=%llu at pc=0x%llx (no mtvec)\n",
-               (unsigned long long)cause, (unsigned long long)pc);
+               static_cast<unsigned long long>(cause),
+               static_cast<unsigned long long>(pc));
   std::exit(3);
 }
 
-// 执行一条指令；返回 false 表示停机。
-bool execute(Sim &s) {
+//===----------------------------------------------------------------------===//
+// 译码（v1.3.1）
+//===----------------------------------------------------------------------===//
+
+enum OpKind : uint8_t { OP_REG = 0, OP_IMM = 1, OP_COND = 2 };
+
+struct Operand {
+  uint8_t kind = OP_REG;
+  int64_t value = 0;
+};
+
+struct Insn {
+  uint32_t w = 0;
+  uint8_t cls = 0;   // class = bits[3:1]
+  uint8_t sub = 0;   // 类内 subop（g）：class 0/1 为 group，class 2/4/6 为 subop
+  uint8_t op = 0;    // sub 内的 functor（class 0/1 用 op5/op6；其它为 funct4/3/2）
+  uint8_t fmt = 0;   // class 1：flags2 = fmt（0 s,1 d,2 h,3 bf）
+  uint8_t rd = 0;    // bits[31:26]
+  uint8_t rs1 = 0;   // bits[25:20]
+  uint8_t rs2 = 0;   // bits[19:14]
+  uint8_t cond = 0;  // CSEL 条件寄存器号 c0-c15
+  int64_t imm = 0;   // 已按访问宽度/指令单位缩放的立即数/偏移
+  uint8_t nops = 0;  // 汇编形式操作数（--check-encoding / --trace 用）
+  Operand ops[4];
+  char mn[24] = {};  // 助记符（withAsm 时填写）
+};
+
+static const char *const kG0[] = {
+    "add", "sub", "mul",  "div",  "rem",  "min", "max",  "sll",
+    "srl", "sra", "and",  "or",   "xor",  "nor", "slt",  "sltu",
+    "addw", "subw", "sllw", "srlw", "sraw", "mulw", "divw", "divuw",
+    "remw", "remuw", "mulh", "mulhsu", "mulhu", "minu", "maxu"};
+static const char *const kG1[] = {"clz",  "ctz",  "cpop", "rev8",  "rev16",
+                                  "rol",  "ror",  "andn", "orn",   "xnor",
+                                  "sext.b", "sext.h", "zext.b", "zext.h", "orc.b"};
+static const char *const kG1X[] = {"pack",  "packh", "bclr", "bclri", "binv",
+                                   "binvi", "bset",  "bseti", "bext", "bexti"};
+static const char *const kG2[] = {"mv",  "neg", "not",  "sltz", "sgtz",
+                                  "seqz", "snez", "divu", "remu"};
+static const char *const kIdx[] = {"lbx", "lbux", "lhx", "lhux", "lwx", "lwux",
+                                   "ldx", "sbx", "shx", "swx",  "sdx"};
+static const char *const kAmo[] = {"amoadd", "amoswap", "amoand", "amoor", "amoxor",
+                                   "amomin", "amomax", "amominu", "amomaxu"};
+static const char *const kFpArith[] = {"fadd", "fsub", "fmul", "fdiv"};
+static const char *const kFpFma[] = {"fmadd", "fmsub", "fnmadd", "fnmsub"};
+static const char *const kFpCmp[] = {"feq", "flt", "fle"};
+static const char *const kIalu[] = {"addi", "addiw", nullptr, nullptr, nullptr, nullptr,
+                                    nullptr, "slli", "srli", "srai", "andi", "ori",
+                                    "xori", nullptr, "slti", "sltiu"};
+static const char *const kLoadNames[] = {"lb", "lbu", "lh", "lhu", "lw", "lwu", "ld", "ldp"};
+static const char *const kStoreNames[] = {"sb", "sh", "sw", "sd", "stp"};
+static const char *const kCsrNames[] = {"csrrw", "csrrwi", "csrrs", "csrrsi", "csrrc", "csrrci"};
+static const char *const kSysNames[] = {"ecall", "ebreak", "wfi", "fence",
+                                       "fence.i", "pause", "rdcycle", "rdtime"};
+static const char *const kBrCond[] = {"beq", "bne", "blt", "bge", "bltu", "bgeu"};
+static const char *const kBrZero[] = {"beqz", "bnez", "bltz", "bgez", "blez", "bgtz"};
+static const char *const kIntKind[] = {"w", "wu", "l", "lu"};
+
+static inline void setMn(Insn &d, const char *s) {
+  std::snprintf(d.mn, sizeof(d.mn), "%s", s);
+}
+
+// 按 class 解出 sub/op/操作数字段，并填汇编形式操作数（用于 trace/check）。
+static bool decodeInsn(uint32_t w, Insn &d, bool withAsm) {
+  d.w = w;
+  d.cls = static_cast<uint8_t>((w >> 1) & 7);
+  d.sub = d.op = d.fmt = d.cond = d.nops = 0;
+  d.rd = static_cast<uint8_t>((w >> 26) & 0x3f);
+  d.rs1 = static_cast<uint8_t>((w >> 20) & 0x3f);
+  d.rs2 = static_cast<uint8_t>((w >> 14) & 0x3f);
+  d.imm = 0;
+  d.mn[0] = '\0';
+  if (w & 1) return false;  // bit0=1：64 位扩展，预留
+
+  auto reg = [](int64_t v) { return Operand{OP_REG, v}; };
+  auto imm = [](int64_t v) { return Operand{OP_IMM, v}; };
+  auto cond = [](int64_t v) { return Operand{OP_COND, v}; };
+
+  switch (d.cls) {
+  case 0: {  // R3 整数：funct8 = group3<<5 | op5
+    const uint32_t funct = (w >> 6) & 0xff;
+    d.sub = static_cast<uint8_t>(funct >> 5);
+    d.op = static_cast<uint8_t>(funct & 0x1f);
+    switch (d.sub) {
+    case 0:  // 整数 ALU（op 0x00-0x1E 连续：统一编号 + W 扩展 + mulh 家族）
+      if (d.op > 0x1e) return false;
+      if (withAsm) setMn(d, kG0[d.op]);
+      d.nops = 3;
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = reg(d.rs2);
+      return true;
+    case 1:  // 位操作
+      if (d.op < 0x0f) {
+        const bool three = (d.op >= 5 && d.op <= 9);  // rol/ror/andn/orn/xnor
+        if (withAsm) setMn(d, kG1[d.op]);
+        d.nops = static_cast<uint8_t>(three ? 3 : 2);
+        d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1);
+        if (three) d.ops[2] = reg(d.rs2);
+      } else if (d.op <= 0x18) {
+        const int x = d.op - 0x0f;
+        if (withAsm) setMn(d, kG1X[x]);
+        const bool immForm = (x == 3 || x == 5 || x == 7 || x == 9);  // bclri/binvi/bseti/bexti
+        d.nops = 3;
+        d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1);
+        d.ops[2] = immForm ? imm(static_cast<int64_t>(d.rs2)) : reg(d.rs2);
+      } else {
+        return false;
+      }
+      return true;
+    case 2:  // 一元/伪
+      if (d.op > 8) return false;
+      if (withAsm) setMn(d, kG2[d.op]);
+      if (d.op == 7 || d.op == 8) {  // divu / remu 是 3 寄存器
+        d.nops = 3;
+        d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = reg(d.rs2);
+      } else {
+        d.nops = 2;
+        d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1);
+      }
+      return true;
+    case 3:  // 索引访存
+      if (d.op > 0x0a) return false;
+      if (withAsm) setMn(d, kIdx[d.op]);
+      d.nops = 3;
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = reg(d.rs2);
+      return true;
+    case 4:  // AMO（低 16）+ CAS
+      if (d.op < 18) {
+        if (withAsm)
+          std::snprintf(d.mn, sizeof(d.mn), "%s.%s", kAmo[d.op >> 1],
+                        (d.op & 1) ? "w" : "d");
+      } else if (d.op == 0x12 || d.op == 0x13) {
+        if (withAsm)
+          std::snprintf(d.mn, sizeof(d.mn), "cas.%s", (d.op & 1) ? "w" : "d");
+      } else {
+        return false;
+      }
+      // 汇编顺序：rd, rs2(数据), (rs1 地址)
+      d.nops = 3;
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs2); d.ops[2] = reg(d.rs1);
+      return true;
+    default:
+      return false;  // group 5-7 预留
+    }
+  }
+  case 1: {  // R3 FP：funct8 = group2<<6 | op6，flags2 = fmt
+    const uint32_t funct = (w >> 6) & 0xff;
+    d.sub = static_cast<uint8_t>(funct >> 6);
+    d.op = static_cast<uint8_t>(funct & 0x3f);
+    d.fmt = static_cast<uint8_t>((w >> 4) & 0x3);
+    const char *fn = fpName(d.fmt);
+    switch (d.sub) {
+    case 0:  // 算术
+      if (d.op < 4) {
+        if (withAsm) std::snprintf(d.mn, sizeof(d.mn), "%s.%s", kFpArith[d.op], fn);
+        d.nops = 3;
+      } else if (d.op == 5 || d.op == 6) {
+        if (withAsm) std::snprintf(d.mn, sizeof(d.mn), "%s.%s", d.op == 5 ? "fmin" : "fmax", fn);
+        d.nops = 3;
+      } else if (d.op >= 0x10 && d.op <= 0x12) {
+        if (withAsm)
+          std::snprintf(d.mn, sizeof(d.mn), "%s.%s",
+                        d.op == 0x10 ? "fsgnj" : d.op == 0x11 ? "fsgnjn" : "fsgnjx", fn);
+        d.nops = 3;
+      } else if (d.op == 0x13) {
+        if (withAsm) std::snprintf(d.mn, sizeof(d.mn), "fsqrt.%s", fn);
+        d.nops = 2;
+      } else {
+        return false;
+      }
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1);
+      if (d.nops == 3) d.ops[2] = reg(d.rs2);
+      return true;
+    case 1:  // FMA
+      if (d.op > 3) return false;
+      if (withAsm) std::snprintf(d.mn, sizeof(d.mn), "%s.%s", kFpFma[d.op], fn);
+      d.nops = 3;
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = reg(d.rs2);
+      return true;
+    case 2:  // 比较（0-2）+ 浮点→整数（op 8-23）
+      if (d.op < 3) {
+        if (withAsm) std::snprintf(d.mn, sizeof(d.mn), "%s.%s", kFpCmp[d.op], fn);
+        d.nops = 3;
+        d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = reg(d.rs2);
+        return true;
+      }
+      if (d.op >= 8 && d.op < 24) {
+        const int q = d.op - 8, f = q / 4, kind = q % 4;
+        if (withAsm)
+          std::snprintf(d.mn, sizeof(d.mn), "fcvt.%s.%s", kIntKind[kind], fpName(f));
+        d.nops = 2;
+        d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1);
+        return true;
+      }
+      return false;
+    case 3: {  // 转换/分类
+      if (d.op < 42) {  // fp <-> fp：op = 6*src + dst'（dst'=dst 或 dst-1）
+        const int src = d.op / 6, dd = d.op % 6;
+        const int dst = (dd < src) ? dd : dd + 1;
+        if (withAsm)
+          std::snprintf(d.mn, sizeof(d.mn), "fcvt.%s.%s", fpName(dst), fpName(src));
+        d.nops = 2;
+        d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1);
+        return true;
+      }
+      if (d.op < 46) {  // fclass：op = 42 + fmt
+        if (withAsm) std::snprintf(d.mn, sizeof(d.mn), "fclass.%s", fpName(d.op - 42));
+        d.nops = 2;
+        d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1);
+        return true;
+      }
+      if (d.op >= 48) {  // 整数 -> 浮点：op = 48 + fmt*4 + kind
+        const int q = d.op - 48, f = q / 4, kind = q % 4;
+        if (withAsm)
+          std::snprintf(d.mn, sizeof(d.mn), "fcvt.%s.%s", fpName(f), kIntKind[kind]);
+        d.nops = 2;
+        d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1);
+        return true;
+      }
+      return false;
+    }
+    default:
+      return false;
+    }
+  }
+  case 2: {  // ALU/CSEL：payload = rd6, rs1 6, subop1, 15 位
+    const uint32_t sub = (w >> 19) & 1;
+    d.sub = static_cast<uint8_t>(sub);
+    if (sub == 0) {  // I-ALU：funct4[18:15] + imm11[14:4]
+      d.op = static_cast<uint8_t>((w >> 15) & 0xf);
+      d.imm = sext((w >> 4) & 0x7ff, 11);
+      if (!kIalu[d.op]) return false;
+      if (withAsm) setMn(d, kIalu[d.op]);
+      d.nops = 3;
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = imm(d.imm);
+      return true;
+    }
+    d.op = static_cast<uint8_t>((w >> 17) & 0x3);  // CSEL：funct2[18:17]
+    if (d.op == 0) {  // csel：rs2 6[16:11] + cr4[10:7]
+      d.rs2 = static_cast<uint8_t>((w >> 11) & 0x3f);
+      d.cond = static_cast<uint8_t>((w >> 7) & 0xf);
+      if (withAsm) setMn(d, "csel");
+      d.nops = 4;
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = reg(d.rs2);
+      d.ops[3] = cond(d.cond);
+      return true;
+    }
+    if (d.op == 1) {  // cmov：cr4[10:7]
+      d.cond = static_cast<uint8_t>((w >> 7) & 0xf);
+      if (withAsm) setMn(d, "cmov");
+      d.nops = 3;
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = cond(d.cond);
+      return true;
+    }
+    if (d.op == 2) {  // cseli：imm7[16:10] + cr4[9:6]
+      d.imm = sext((w >> 10) & 0x7f, 7);
+      d.cond = static_cast<uint8_t>((w >> 6) & 0xf);
+      if (withAsm) setMn(d, "cseli");
+      d.nops = 4;
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = imm(d.imm);
+      d.ops[3] = cond(d.cond);
+      return true;
+    }
+    return false;
+  }
+  case 3: {  // LOAD/STORE：rd6, rs1 6, funct4[19:16], imm12[15:4]（按宽度缩放）
+    d.op = static_cast<uint8_t>((w >> 16) & 0xf);
+    const int64_t raw = sext((w >> 4) & 0xfff, 12);
+    int64_t scale;
+    if (d.op < 8) scale = (d.op == 0 || d.op == 1) ? 1 : (d.op == 2 || d.op == 3) ? 2
+                     : (d.op == 4 || d.op == 5) ? 4 : 8;
+    else if (d.op < 13) scale = (d.op == 8) ? 1 : (d.op == 9) ? 2 : (d.op == 10) ? 4 : 8;
+    else return false;
+    d.imm = raw * scale;
+    if (withAsm)
+      setMn(d, d.op < 8 ? kLoadNames[d.op] : kStoreNames[d.op - 8]);
+    // 汇编顺序：数据寄存器 rd, 偏移, 基址 rs1
+    d.nops = 3;
+    d.ops[0] = reg(d.rd); d.ops[1] = imm(d.imm); d.ops[2] = reg(d.rs1);
+    return true;
+  }
+  case 4: {  // SYSTEM：rd6, subop1, 21 位
+    const uint32_t sub = (w >> 25) & 1;
+    d.sub = static_cast<uint8_t>(sub);
+    if (sub == 0) {  // CSR：rs1 6[24:19] + funct3[18:16] + csr12[15:4]
+      const uint32_t rv = (w >> 19) & 0x3f;
+      d.op = static_cast<uint8_t>((w >> 16) & 0x7);
+      d.imm = static_cast<int64_t>((w >> 4) & 0xfff);
+      if (d.op > 5) return false;
+      d.rs1 = static_cast<uint8_t>(rv);
+      if (withAsm) setMn(d, kCsrNames[d.op]);
+      d.nops = 3;
+      d.ops[0] = reg(d.rd); d.ops[1] = imm(d.imm);
+      d.ops[2] = (d.op & 1) ? imm(static_cast<int64_t>(rv & 0x1f)) : reg(rv);
+      return true;
+    }
+    d.op = static_cast<uint8_t>((w >> 22) & 0x7);  // SYS/T-U：funct3[24:22] + imm18[21:4]
+    d.imm = static_cast<int64_t>((w >> 4) & 0x3ffff);
+    if (d.op == 0 || d.op == 1) {  // lu12i / auipc
+      d.imm = sext(static_cast<uint64_t>(d.imm), 18);
+      if (withAsm) setMn(d, d.op == 0 ? "lu12i" : "auipc");
+      d.nops = 2;
+      d.ops[0] = reg(d.rd); d.ops[1] = imm(d.imm);
+      return true;
+    }
+    if (d.op == 2) {  // SYS：d.imm = 系统操作号（imm18）
+      const uint32_t sys = static_cast<uint32_t>(d.imm);
+      if (sys > 7) return false;
+      if (withAsm) setMn(d, kSysNames[sys]);
+      d.nops = (sys >= 6) ? 1 : 0;
+      if (sys >= 6) d.ops[0] = reg(d.rd);
+      return true;
+    }
+    return false;
+  }
+  case 5: {  // BRANCH：funct4[19:16] + off12[15:4]；bit0 操作数在 bits[31:26]
+    d.op = static_cast<uint8_t>((w >> 16) & 0xf);
+    d.imm = sext((w >> 4) & 0xfff, 12) * 4;
+    d.rs2 = d.rs1;  // bits[25:20]：第二寄存器 / 位号
+    if (d.op < 6) {
+      if (withAsm) setMn(d, kBrCond[d.op]);
+      d.nops = 3;
+      d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs2); d.ops[2] = imm(d.imm);
+      return true;
+    }
+    if (d.op < 12) {
+      if (withAsm) setMn(d, kBrZero[d.op - 6]);
+      d.nops = 2;
+      d.ops[0] = reg(d.rd); d.ops[1] = imm(d.imm);
+      return true;
+    }
+    if (d.op < 14) {
+      if (withAsm) setMn(d, d.op == 12 ? "tbz" : "tbnz");
+      d.nops = 3;
+      d.ops[0] = reg(d.rd); d.ops[1] = imm(static_cast<int64_t>(d.rs2 & 0x3f));
+      d.ops[2] = imm(d.imm);
+      return true;
+    }
+    return false;
+  }
+  case 6: {  // JAL/JALR：rd6, subop1, 21 位
+    const uint32_t sub = (w >> 25) & 1;
+    d.sub = static_cast<uint8_t>(sub);
+    if (sub == 0) {  // JAL：off21[24:4]×4
+      d.imm = sext((w >> 4) & 0x1fffff, 21) * 4;
+      if (withAsm) setMn(d, "jal");
+      d.nops = 2;
+      d.ops[0] = reg(d.rd); d.ops[1] = imm(d.imm);
+      return true;
+    }
+    d.rs1 = static_cast<uint8_t>((w >> 19) & 0x3f);  // JALR：rs1 6[24:19] + imm15[18:4]
+    d.imm = sext((w >> 4) & 0x7fff, 15);
+    if (withAsm) setMn(d, "jalr");
+    d.nops = 3;
+    d.ops[0] = reg(d.rd); d.ops[1] = reg(d.rs1); d.ops[2] = imm(d.imm);
+    return true;
+  }
+  default:
+    return false;  // class 7 预留
+  }
+}
+
+//===----------------------------------------------------------------------===//
+// 执行
+//===----------------------------------------------------------------------===//
+
+static bool execute(Sim &s) {
   const uint64_t pc = s.pc;
   if (pc + 4 > kMemSize) fatal("pc out of range", pc);
   const uint32_t w = s.load32(pc);
-  const uint32_t major = w & 0x7f;
-  const uint32_t funct = (w >> 7) & 0x7f;
-  const uint32_t rs2 = (w >> 14) & 0x3f;
-  const uint32_t rs1 = (w >> 20) & 0x3f;
-  const uint32_t rd = (w >> 26) & 0x3f;
-  const int64_t imm12 = sext((w >> 8) & 0xfff, 12);
-  const uint64_t a = s.r[rs1];
-  const uint64_t b = s.r[rs2];
+  Insn d;
+  if (!decodeInsn(w, d, false)) {
+    std::fprintf(stderr, "rmsim: unknown encoding 0x%08x at pc=0x%llx\n", w,
+                 static_cast<unsigned long long>(pc));
+    std::exit(3);
+  }
   s.pc = pc + 4;
   ++s.steps;
-  switch (major) {
-  case 0x00: {  // 整数 ALU
+
+  switch (d.cls) {
+  case 0: {  // R3 整数
+    const uint64_t a = s.r[d.rs1], b = s.r[d.rs2];
     const int64_t sa = static_cast<int64_t>(a), sb = static_cast<int64_t>(b);
     uint64_t v = 0;
-    switch (funct) {
-    case 0x00: v = a + b; break;
-    case 0x01: v = a - b; break;
-    case 0x02: v = a & b; break;
-    case 0x03: v = a | b; break;
-    case 0x04: v = a ^ b; break;
-    case 0x05: v = ~(a | b); break;
-    case 0x06: v = a << (b & 63); break;
-    case 0x07: v = a >> (b & 63); break;
-    case 0x08: v = static_cast<uint64_t>(sa >> (b & 63)); break;
-    case 0x09: v = (sa < sb) ? 1 : 0; break;
-    case 0x0a: v = (a < b) ? 1 : 0; break;
-    case 0x0b: v = a * b; break;
-    case 0x0c: v = static_cast<uint64_t>((__int128)sa * sb >> 64); break;
-    case 0x0d: v = static_cast<uint64_t>(((unsigned __int128)a * b) >> 64); break;
-    case 0x0e: v = static_cast<uint64_t>((__int128)sa * static_cast<__int128>(b) >> 64); break;
-    case 0x0f: v = sb == 0 ? ~0ull : static_cast<uint64_t>(sa / sb); break;
-    case 0x10: v = b == 0 ? ~0ull : a / b; break;
-    case 0x11: v = sb == 0 ? a : static_cast<uint64_t>(sa % sb); break;
-    case 0x12: v = b == 0 ? a : a % b; break;
-    case 0x13: v = static_cast<uint64_t>(sext(a + b, 32)); break;
-    case 0x14: v = static_cast<uint64_t>(sext(a - b, 32)); break;
-    case 0x15: v = static_cast<uint64_t>(sext((uint32_t)a << (b & 31), 32)); break;
-    case 0x16: v = static_cast<uint64_t>(sext((uint32_t)a >> (b & 31), 32)); break;
-    case 0x17: v = static_cast<uint64_t>(sext((uint32_t)((int32_t)a >> (b & 31)), 32)); break;
-    case 0x18: v = static_cast<uint64_t>(sext((uint32_t)(a * b), 32)); break;
-    case 0x19: v = (uint32_t)b == 0 ? ~0ull : static_cast<uint64_t>(sext((uint64_t)((int32_t)a / (int32_t)b), 32)); break;
-    case 0x1a: v = (uint32_t)b == 0 ? ~0ull : (uint32_t)a / (uint32_t)b; break;
-    case 0x1b: v = (uint32_t)b == 0 ? static_cast<uint64_t>(sext(a, 32)) : static_cast<uint64_t>(sext((uint32_t)((int32_t)a % (int32_t)b), 32)); break;
-    case 0x1c: v = (uint32_t)b == 0 ? (uint32_t)a : (uint32_t)a % (uint32_t)b; break;
-    case 0x1d: v = static_cast<uint64_t>(sext((uint32_t)a << ((w >> 14) & 0x3f), 32)); break;
-    case 0x1e: v = (uint32_t)a >> ((w >> 14) & 0x3f); break;
-    case 0x1f: v = static_cast<uint64_t>(sext((int32_t)((uint32_t)a >> ((w >> 14) & 0x3f)), 32)); break;
-    default: fatal("ALU funct", pc);
-    }
-    s.r[rd] = v;
-    break;
-  }
-  case 0x01: {  // 位操作/单目扩展
-    uint64_t v = 0;
-    switch (funct) {
-    case 0x00: v = a == 0 ? 64 : __builtin_clzll(a); break;
-    case 0x01: v = a == 0 ? 64 : __builtin_ctzll(a); break;
-    case 0x02: v = __builtin_popcountll(a); break;
-    case 0x03: v = __builtin_bswap64(a); break;
-    case 0x04: v = ((a & 0xffff) << 48) | (((a >> 16) & 0xffff) << 32) | (((a >> 32) & 0xffff) << 16) | ((a >> 48) & 0xffff); break;
-    case 0x05: { uint64_t sh = b & 63; v = sh == 0 ? a : (a << sh) | (a >> (64 - sh)); break; }
-    case 0x06: { uint64_t sh = b & 63; v = sh == 0 ? a : (a >> sh) | (a << (64 - sh)); break; }
-    case 0x07: v = a & ~b; break;
-    case 0x08: v = a | ~b; break;
-    case 0x09: v = ~(a ^ b); break;
-    case 0x0a: v = (int64_t)a < (int64_t)b ? a : b; break;
-    case 0x0b: v = (int64_t)a > (int64_t)b ? a : b; break;
-    case 0x0c: v = a < b ? a : b; break;
-    case 0x0d: v = a > b ? a : b; break;
-    case 0x0e: v = static_cast<uint64_t>(sext(a & 0xff, 8)); break;
-    case 0x0f: v = static_cast<uint64_t>(sext(a & 0xffff, 16)); break;
-    case 0x10: v = a & 0xff; break;
-    case 0x11: v = a & 0xffff; break;
-    case 0x12: { uint64_t x = a, r = 0; for (int i = 0; i < 8; i++) { r |= ((x & 0xff) ? 0xffull : 0) << (8 * i); x >>= 8; } v = r; break; }
-    case 0x13: v = ((a & 0xffff) << 16) | (b & 0xffff); break;
-    case 0x14: v = ((a & 0xff) << 8) | (b & 0xff); break;
-    case 0x15: v = a | (1ull << (b & 63)); break;
-    case 0x16: v = a & ~(1ull << (b & 63)); break;
-    case 0x17: v = a ^ (1ull << (b & 63)); break;
-    case 0x18: v = (a >> (b & 63)) & 1; break;
-    case 0x19: v = a | (1ull << ((w >> 14) & 0x3f)); break;
-    case 0x1a: v = a & ~(1ull << ((w >> 14) & 0x3f)); break;
-    case 0x1b: v = a ^ (1ull << ((w >> 14) & 0x3f)); break;
-    case 0x1c: v = (a >> ((w >> 14) & 0x3f)) & 1; break;
-    default: fatal("BITM funct", pc);
-    }
-    s.r[rd] = v;
-    break;
-  }
-  case 0x02: {  // unary
-    switch (funct) {
-    case 0: s.r[rd] = a; break;
-    case 1: s.r[rd] = static_cast<uint64_t>(-static_cast<int64_t>(a)); break;
-    case 2: s.r[rd] = ~a; break;
-    case 5: s.r[rd] = a == 0 ? 1 : 0; break;
-    case 6: s.r[rd] = a != 0 ? 1 : 0; break;
-    default: fatal("UNARY funct", pc);
-    }
-    break;
-  }
-  case 0x03: {  // csel/cmov
-    const uint32_t cr = (funct >> 3) & 0xf;
-    const bool inv = (funct >> 2) & 1;
-    const uint32_t op = funct & 3;
-    const bool cond = ((s.r[cr] & 1) != 0) != inv;
-    if (op == 0) s.r[rd] = cond ? a : b;
-    else if (op == 1) { if (cond) s.r[rd] = a; }
-    else fatal("CSEL reserved", pc);
-    break;
-  }
-  case 0x2e: case 0x2f: case 0x30: case 0x31: case 0x32: case 0x33: {
-    uint64_t v = 0;
-    switch (major) {
-    case 0x2e: v = a + static_cast<uint64_t>(imm12); break;
-    case 0x2f: v = a & static_cast<uint64_t>(imm12); break;
-    case 0x30: v = a | static_cast<uint64_t>(imm12); break;
-    case 0x31: v = a ^ static_cast<uint64_t>(imm12); break;
-    case 0x32: v = (static_cast<int64_t>(a) < imm12) ? 1 : 0; break;
-    case 0x33: v = (a < static_cast<uint64_t>(imm12)) ? 1 : 0; break;
-    }
-    s.r[rd] = v;
-    break;
-  }
-  case 0x34: s.r[rd] = static_cast<uint64_t>(sext(a + static_cast<uint64_t>(imm12), 32)); break;
-  case 0x52: {  // cseli
-    const uint32_t imm12u = (w >> 8) & 0xfff;
-    const uint32_t cr = (imm12u >> 8) & 0xf;
-    const int64_t val = sext(imm12u & 0xff, 8);
-    s.r[rd] = (s.r[cr] & 1) ? a : static_cast<uint64_t>(val);
-    break;
-  }
-  case 0x35: case 0x36: case 0x37: case 0x38: case 0x39: case 0x3a: case 0x3b: {
-    const uint64_t addr = a + static_cast<uint64_t>(imm12);
-    uint64_t v = 0;
-    switch (major) {
-    case 0x35: v = static_cast<uint64_t>(sext(s.load8(addr), 8)); break;
-    case 0x36: v = s.load8(addr); break;
-    case 0x37: v = static_cast<uint64_t>(sext(s.load16(addr), 16)); break;
-    case 0x38: v = s.load16(addr); break;
-    case 0x39: v = static_cast<uint64_t>(sext(s.load32(addr), 32)); break;
-    case 0x3a: v = s.load32(addr); break;
-    case 0x3b: v = s.load64(addr); break;
-    }
-    s.r[rd] = v;
-    break;
-  }
-  case 0x3c: case 0x3d: case 0x3e: case 0x3f: {
-    const uint64_t addr = a + static_cast<uint64_t>(imm12);
-    const uint64_t v = s.r[rd];
-    if (major == 0x3c) s.store8(addr, static_cast<uint8_t>(v));
-    else if (major == 0x3d) s.store16(addr, static_cast<uint16_t>(v));
-    else if (major == 0x3e) s.store32(addr, static_cast<uint32_t>(v));
-    else s.store64(addr, v);
-    break;
-  }
-  case 0x58: case 0x59: case 0x5a: case 0x5b: case 0x5c: case 0x5d: case 0x5e: case 0x5f: case 0x60: case 0x61: {
-    const int64_t off = sext((w >> 7) & 0x1fff, 13) * 4;
-    const uint64_t a = s.r[(w >> 26) & 0x3f];
-    const uint64_t b = s.r[(w >> 20) & 0x3f];
-    bool take = false;
-    switch (major) {
-    case 0x58: take = a == b; break;
-    case 0x59: take = a != b; break;
-    case 0x5a: take = (int64_t)a < (int64_t)b; break;
-    case 0x5b: take = (int64_t)a >= (int64_t)b; break;
-    case 0x5c: take = a < b; break;
-    case 0x5d: take = a >= b; break;
-    case 0x5e: take = (int64_t)a > (int64_t)b; break;
-    case 0x5f: take = (int64_t)a <= (int64_t)b; break;
-    case 0x60: take = a > b; break;
-    case 0x61: take = a <= b; break;
-    }
-    if (take) s.pc = static_cast<uint64_t>(static_cast<int64_t>(pc) + off);
-    break;
-  }
-  case 0x62: case 0x63: case 0x64: case 0x65: case 0x66: case 0x67: {
-    const int64_t off = sext((w >> 7) & 0x7ffff, 19) * 4;
-    const uint64_t a = s.r[(w >> 26) & 0x3f];
-    const int64_t sa = static_cast<int64_t>(a);
-    bool take = false;
-    switch (major) {
-    case 0x62: take = a == 0; break;
-    case 0x63: take = a != 0; break;
-    case 0x64: take = sa < 0; break;
-    case 0x65: take = sa >= 0; break;
-    case 0x66: take = sa <= 0; break;
-    case 0x67: take = sa > 0; break;
-    }
-    if (take) s.pc = static_cast<uint64_t>(static_cast<int64_t>(pc) + off);
-    break;
-  }
-  case 0x68: s.pc = static_cast<uint64_t>(static_cast<int64_t>(pc) + sext((w >> 7) & 0x1ffffff, 25) * 4); break;
-  case 0x69: s.r[16] = pc + 4; s.pc = static_cast<uint64_t>(static_cast<int64_t>(pc) + sext((w >> 7) & 0x1ffffff, 25) * 4); break;
-  case 0x6a: {  // jirl rd, rs1, off
-    const uint32_t rdj = rd;
-    const uint64_t target = a + static_cast<uint64_t>(sext((w >> 7) & 0x1fff, 13) * 4);
-    s.r[rdj] = pc + 4;
-    s.pc = target;
-    break;
-  }
-  case 0x6b: s.pc = s.r[(w >> 26) & 0x3f] + static_cast<uint64_t>(sext((w >> 7) & 0x7ffff, 19) * 4); break;
-  case 0x6c: case 0x6d: {  // tbz/tbnz
-    const int64_t off = sext((w >> 7) & 0x1fff, 13) * 4;
-    const uint32_t bit = (w >> 20) & 0x3f;
-    const uint64_t a = s.r[(w >> 26) & 0x3f];
-    const bool set = (a >> bit) & 1;
-    if ((major == 0x6c && !set) || (major == 0x6d && set))
-      s.pc = static_cast<uint64_t>(static_cast<int64_t>(pc) + off);
-    break;
-  }
-  case 0x6e: s.r[rd] = static_cast<uint64_t>(sext((w >> 7) & 0x7ffff, 19) << 12); break;
-  case 0x6f: s.r[rd] = pc + 4 + static_cast<uint64_t>(sext((w >> 7) & 0x7ffff, 19) << 12); break;
-  case 0x70: case 0x71: {
-    const uint32_t sh = (w >> 8) & 3;
-    const uint64_t imm = (w >> 10) & 0xffff;
-    const uint64_t v = imm << (sh * 16);
-    if (major == 0x70) s.r[rd] = v;
-    else s.r[rd] = (s.r[rd] & ~(0xffffull << (sh * 16))) | v;
-    break;
-  }
-  case 0x72: s.pc = s.r[16]; break;  // ret
-  case 0x09: case 0x0a: {  // ldp/stp rd, imm13(base)
-    const uint32_t base = (w >> 20) & 0x3f;
-    const int64_t off = sext((w >> 7) & 0x1fff, 13) * 8;
-    const uint64_t addr = s.r[base] + static_cast<uint64_t>(off);
-    if (major == 0x09) { s.r[rd] = s.load64(addr); s.r[(rd + 1) & 63] = s.load64(addr + 8); }
-    else { s.store64(addr, s.r[rd]); s.store64(addr + 8, s.r[(rd + 1) & 63]); }
-    break;
-  }
-  case 0x0b: case 0x0c: {  // FP 算术：f32 / f64
-    const uint32_t op = funct & 0xf;
-    const bool is32 = major == 0x0b;
-    const double a32 = is32 ? s.getF32(rs1) : s.getF64(rs1);
-    const double b32 = is32 ? s.getF32(rs2) : s.getF64(rs2);
-    double r = 0;
-    switch (op) {
-    case 0: r = a32 + b32; break;
-    case 1: r = a32 - b32; break;
-    case 2: r = a32 * b32; break;
-    case 3: r = a32 / b32; break;
-    case 4: r = (std::isnan(a32) || std::isnan(b32)) ? NAN : std::fmin(a32, b32); break;
-    case 5: r = (std::isnan(a32) || std::isnan(b32)) ? NAN : std::fmax(a32, b32); break;
-    case 6: r = std::signbit(a32) ? -std::fabs(b32) : std::fabs(b32); break;
-    case 7: r = std::signbit(a32) ? std::fabs(b32) : -std::fabs(b32); break;
-    case 8: r = (std::signbit(a32) != std::signbit(b32)) ? -std::fabs(b32) : std::fabs(b32); break;
-    case 9: r = std::sqrt(a32); break;
-    default: fatal("FP op", pc);
-    }
-    if (is32) s.setF32(rd, r); else s.setF64(rd, r);
-    break;
-  }
-  case 0x16: {  // FP 比较
-    const uint32_t fmt = (funct >> 4) & 7, op = funct & 0xf;
-    if (fmt != 5 && fmt != 6) fatal("FP compare fmt", pc);
-    const double a32 = fmt == 5 ? s.getF32(rs1) : s.getF64(rs1);
-    const double b32 = fmt == 5 ? s.getF32(rs2) : s.getF64(rs2);
-    uint64_t r = 0;
-    switch (op) {
-    case 0: r = a32 == b32; break;
-    case 1: r = a32 < b32; break;
-    case 2: r = a32 <= b32; break;
-    case 3: r = !(a32 == b32); break;
-    case 4: r = a32 > b32; break;
-    case 5: r = a32 >= b32; break;
-    default: fatal("FP cmp op", pc);
-    }
-    s.r[rd] = r;
-    break;
-  }
-  case 0x18: {  // FCVT
-    const uint32_t fmt = (funct >> 4) & 7, itype = (funct >> 2) & 3, dir = (funct >> 1) & 1;
-    if (fmt != 5 && fmt != 6) fatal("FCVT fmt", pc);
-    const bool is32 = fmt == 5;
-    if (dir == 0) {  // int -> fp
-      uint64_t v = s.r[rs1];
-      if (itype == 0) v = static_cast<uint64_t>(sext(v, 32));
-      else if (itype == 1) v = v & 0xffffffff;
-      const double d = static_cast<double>(static_cast<int64_t>(v));
-      if (is32) s.setF32(rd, d); else s.setF64(rd, d);
-    } else {  // fp -> int
-      const double a32 = is32 ? s.getF32(rs1) : s.getF64(rs1);
-      int64_t v = static_cast<int64_t>(std::trunc(a32));
-      if (itype == 0) v = static_cast<int64_t>(sext(static_cast<uint64_t>(v) & 0xffffffff, 32));
-      else if (itype == 1) v = static_cast<int64_t>(static_cast<uint64_t>(v) & 0xffffffff);
-      s.r[rd] = static_cast<uint64_t>(v);
-    }
-    break;
-  }
-  case 0x19: {  // FMV
-    const uint32_t op = funct & 0x7f;
-    if (op == 0) {  // fmv.x.w：统一后就是取低 32 位（按 0 扩展语义）
-      s.r[rd] = static_cast<uint32_t>(s.r[rs1]);
-    } else if (op == 1) {  // fmv.w.x：写低 32 位，高位清零
-      s.r[rd] = static_cast<uint32_t>(s.r[rs1]);
-    } else if (op == 2 || op == 3) {  // fmv.x.d / fmv.d.x：统一后即 move
-      s.r[rd] = s.r[rs1];
-    } else {
-      fatal("FMV op", pc);
-    }
-    break;
-  }
-  case 0x07: {  // AMO
-    const uint32_t op = (funct >> 1) & 0xf;
-    const bool wd = funct & 1;
-    const uint64_t addr = s.r[rs1];
-    const uint64_t old = wd ? s.load32(addr) : s.load64(addr);
-    const uint64_t data = b;
-    uint64_t nv = 0;
-    switch (op) {
-    case 0: nv = old + data; break;
-    case 1: nv = data; break;
-    case 2: nv = old & data; break;
-    case 3: nv = old | data; break;
-    case 4: nv = old ^ data; break;
-    case 5: nv = (static_cast<int64_t>(sext(old, wd ? 32 : 64)) < static_cast<int64_t>(sext(data, wd ? 32 : 64))) ? old : data; break;
-    case 6: nv = (static_cast<int64_t>(sext(old, wd ? 32 : 64)) > static_cast<int64_t>(sext(data, wd ? 32 : 64))) ? old : data; break;
-    case 7: nv = old < data ? old : data; break;
-    case 8: nv = old > data ? old : data; break;
-    default: fatal("AMO op", pc);
-    }
-    if (wd) s.store32(addr, static_cast<uint32_t>(nv)); else s.store64(addr, nv);
-    s.r[rd] = wd ? static_cast<uint64_t>(sext(old, 32)) : old;
-    break;
-  }
-  case 0x08: {  // CAS
-    const bool wd = (funct >> 4) & 1;
-    const uint64_t addr = s.r[rs1];
-    const uint64_t old = wd ? s.load32(addr) : s.load64(addr);
-    const uint64_t expected = s.r[rd];
-    if (old == expected) { if (wd) s.store32(addr, static_cast<uint32_t>(b)); else s.store64(addr, b); }
-    s.r[rd] = wd ? static_cast<uint64_t>(sext(old, 32)) : old;
-    break;
-  }
-  case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: {  // CSR
-    const uint32_t addr = (w >> 8) & 0xfff;
-    const bool immForm = major >= 0x43;
-    const uint64_t src = immForm ? rs1 : s.r[rs1];
-    const uint64_t old = s.csr[addr];
-    uint64_t nv = 0;
-    if (major == 0x40 || major == 0x43) nv = src;
-    else if (major == 0x41 || major == 0x44) nv = old | src;
-    else nv = old & ~src;
-    s.csr[addr] = nv;
-    s.r[rd] = old;
-    break;
-  }
-  case 0x04: {
-    if (funct == 0 && s.syscallMode) {
-      const uint64_t nr = s.r[28];
-      if (nr == 64) {  // write(fd, buf, len)
-        const uint64_t fd = s.r[21], buf = s.r[22], len = s.r[23];
-        if (buf + len > kMemSize) { s.r[21] = static_cast<uint64_t>(-14); break; }
-        if (fd == 1) std::fwrite(s.mem.data() + buf, 1, len, stdout);
-        else if (fd == 2) std::fwrite(s.mem.data() + buf, 1, len, stderr);
-        s.r[21] = len;
-      } else if (nr == 93) {  // exit(code)
-        s.halt = true;
-        s.exitCode = static_cast<int>(s.r[21] & 0xff);
-      } else if (nr == 214) {  // brk(addr)
-        if (s.r[21] != 0) s.brk = s.r[21];
-        s.r[21] = s.brk;
-      } else {
-        s.r[21] = static_cast<uint64_t>(-38);  // -ENOSYS
+    switch (d.sub) {
+    case 0:
+      switch (d.op) {
+      case 0x00: v = a + b; break;
+      case 0x01: v = a - b; break;
+      case 0x02: v = a * b; break;
+      case 0x03:
+        if (b == 0) v = ~0ull;
+        else if (sa == INT64_MIN && sb == -1) v = static_cast<uint64_t>(INT64_MIN);
+        else v = static_cast<uint64_t>(sa / sb);
+        break;
+      case 0x04:
+        if (b == 0) v = a;
+        else if (sa == INT64_MIN && sb == -1) v = 0;
+        else v = static_cast<uint64_t>(sa % sb);
+        break;
+      case 0x05: v = (sa < sb) ? a : b; break;
+      case 0x06: v = (sa > sb) ? a : b; break;
+      case 0x07: v = a << (b & 63); break;
+      case 0x08: v = a >> (b & 63); break;
+      case 0x09: v = static_cast<uint64_t>(sa >> (b & 63)); break;
+      case 0x0a: v = a & b; break;
+      case 0x0b: v = a | b; break;
+      case 0x0c: v = a ^ b; break;
+      case 0x0d: v = ~(a | b); break;
+      case 0x0e: v = (sa < sb) ? 1 : 0; break;
+      case 0x0f: v = (a < b) ? 1 : 0; break;
+      // RV64-W 扩展（group0 op 0x10-0x19）
+      case 0x10: v = static_cast<uint64_t>(sext(a + b, 32)); break;
+      case 0x11: v = static_cast<uint64_t>(sext(a - b, 32)); break;
+      case 0x12: v = static_cast<uint64_t>(sext(static_cast<uint32_t>(a) << (b & 31), 32)); break;
+      case 0x13: v = static_cast<uint32_t>(a) >> (b & 31); break;
+      case 0x14: v = static_cast<uint64_t>(sext(static_cast<uint32_t>(static_cast<int32_t>(a) >> (b & 31)), 32)); break;
+      case 0x15: v = static_cast<uint64_t>(sext(a * b, 32)); break;
+      case 0x16: {
+        const int32_t x = static_cast<int32_t>(a), y = static_cast<int32_t>(b);
+        if (y == 0) v = ~0ull;
+        else if (x == INT32_MIN && y == -1) v = static_cast<uint64_t>(static_cast<int64_t>(INT32_MIN));
+        else v = static_cast<uint64_t>(static_cast<int64_t>(x / y));
+        break;
+      }
+      case 0x17: {
+        const uint32_t x = static_cast<uint32_t>(a), y = static_cast<uint32_t>(b);
+        v = (y == 0) ? 0xffffffffull : static_cast<uint64_t>(x / y);
+        break;
+      }
+      case 0x18: {
+        const int32_t x = static_cast<int32_t>(a), y = static_cast<int32_t>(b);
+        int32_t r = 0;
+        if (y == 0) r = x;
+        else if (x == INT32_MIN && y == -1) r = 0;
+        else r = x % y;
+        v = static_cast<uint64_t>(static_cast<int64_t>(r));
+        break;
+      }
+      case 0x19: {
+        const uint32_t x = static_cast<uint32_t>(a), y = static_cast<uint32_t>(b);
+        v = (y == 0) ? static_cast<uint64_t>(x) : static_cast<uint64_t>(x % y);
+        break;
+      }
+      // mulh 家族 + minu/maxu
+      case 0x1a: v = static_cast<uint64_t>((static_cast<__int128>(sa) * sb) >> 64); break;
+      case 0x1b: v = static_cast<uint64_t>((static_cast<__int128>(sa) * static_cast<__int128>(b)) >> 64); break;
+      case 0x1c: v = static_cast<uint64_t>((static_cast<unsigned __int128>(a) * b) >> 64); break;
+      case 0x1d: v = (a < b) ? a : b; break;
+      case 0x1e: v = (a > b) ? a : b; break;
+      default: fatal("R3 int ALU op", pc);
+      }
+      s.r[d.rd] = v;
+      break;
+    case 1:
+      switch (d.op) {
+      case 0x00: v = (a == 0) ? 64 : static_cast<uint64_t>(__builtin_clzll(a)); break;
+      case 0x01: v = (a == 0) ? 64 : static_cast<uint64_t>(__builtin_ctzll(a)); break;
+      case 0x02: v = static_cast<uint64_t>(__builtin_popcountll(a)); break;
+      case 0x03: v = __builtin_bswap64(a); break;
+      case 0x04: v = ((a & 0xffff) << 48) | (((a >> 16) & 0xffff) << 32) |
+                     (((a >> 32) & 0xffff) << 16) | ((a >> 48) & 0xffff); break;
+      case 0x05: { const uint64_t sh = b & 63; v = (sh == 0) ? a : (a << sh) | (a >> (64 - sh)); break; }
+      case 0x06: { const uint64_t sh = b & 63; v = (sh == 0) ? a : (a >> sh) | (a << (64 - sh)); break; }
+      case 0x07: v = a & ~b; break;
+      case 0x08: v = a | ~b; break;
+      case 0x09: v = ~(a ^ b); break;
+      case 0x0a: v = static_cast<uint64_t>(sext(a & 0xff, 8)); break;
+      case 0x0b: v = static_cast<uint64_t>(sext(a & 0xffff, 16)); break;
+      case 0x0c: v = a & 0xff; break;
+      case 0x0d: v = a & 0xffff; break;
+      case 0x0e: {
+        uint64_t x = a, r = 0;
+        for (int i = 0; i < 8; i++) { r |= ((x & 0xff) ? 0xffull : 0) << (8 * i); x >>= 8; }
+        v = r;
+        break;
+      }
+      case 0x0f: v = ((a & 0xffff) << 16) | (b & 0xffff); break;         // pack
+      case 0x10: v = ((a & 0xff) << 8) | (b & 0xff); break;              // packh
+      case 0x11: v = a & ~(1ull << (b & 63)); break;                     // bclr
+      case 0x12: v = a & ~(1ull << (d.rs2 & 63)); break;                 // bclri
+      case 0x13: v = a ^ (1ull << (b & 63)); break;                      // binv
+      case 0x14: v = a ^ (1ull << (d.rs2 & 63)); break;                  // binvi
+      case 0x15: v = a | (1ull << (b & 63)); break;                      // bset
+      case 0x16: v = a | (1ull << (d.rs2 & 63)); break;                  // bseti
+      case 0x17: v = (a >> (b & 63)) & 1; break;                         // bext
+      case 0x18: v = (a >> (d.rs2 & 63)) & 1; break;                     // bexti
+      default: fatal("R3 bit op", pc);
+      }
+      s.r[d.rd] = v;
+      break;
+    case 2:
+      switch (d.op) {
+      case 0: s.r[d.rd] = a; break;
+      case 1: s.r[d.rd] = static_cast<uint64_t>(-sa); break;
+      case 2: s.r[d.rd] = ~a; break;
+      case 3: s.r[d.rd] = (sa < 0) ? 1 : 0; break;
+      case 4: s.r[d.rd] = (sa > 0) ? 1 : 0; break;
+      case 5: s.r[d.rd] = (a == 0) ? 1 : 0; break;
+      case 6: s.r[d.rd] = (a != 0) ? 1 : 0; break;
+      case 7: s.r[d.rd] = (b == 0) ? ~0ull : a / b; break;   // divu
+      case 8: s.r[d.rd] = (b == 0) ? a : a % b; break;       // remu
+      default: fatal("R3 unary op", pc);
+      }
+      break;
+    case 3: {  // 索引访存
+      const uint64_t addr = a + b;
+      switch (d.op) {
+      case 0: s.r[d.rd] = static_cast<uint64_t>(sext(s.load8(addr), 8)); break;
+      case 1: s.r[d.rd] = s.load8(addr); break;
+      case 2: s.r[d.rd] = static_cast<uint64_t>(sext(s.load16(addr), 16)); break;
+      case 3: s.r[d.rd] = s.load16(addr); break;
+      case 4: s.r[d.rd] = static_cast<uint64_t>(sext(s.load32(addr), 32)); break;
+      case 5: s.r[d.rd] = s.load32(addr); break;
+      case 6: s.r[d.rd] = s.load64(addr); break;
+      case 7: s.store8(addr, static_cast<uint8_t>(s.r[d.rd])); break;
+      case 8: s.store16(addr, static_cast<uint16_t>(s.r[d.rd])); break;
+      case 9: s.store32(addr, static_cast<uint32_t>(s.r[d.rd])); break;
+      case 10: s.store64(addr, s.r[d.rd]); break;
+      default: fatal("R3 index mem op", pc);
       }
       break;
     }
-    if (funct == 0) { s.halt = true; s.exitCode = static_cast<int>(s.r[21] & 0xff); }
-    else if (funct == 9) { s.pc = s.csr[0x341]; }  // mret
-    else if (funct == 0x0a) { s.halt = true; }     // exit
-    else if (funct == 3 || funct == 4 || funct == 5) { /* fence */ }
-    else fatal("SYS funct", pc);
+    case 4: {  // AMO / CAS
+      if (d.op < 18) {
+        const bool isW = (d.op & 1) != 0;
+        const int base = d.op >> 1;
+        const uint64_t addr = a;  // rs1 = 地址
+        uint64_t old, data, nv;
+        if (isW) {
+          const uint32_t old32 = s.load32(addr);
+          const uint32_t data32 = static_cast<uint32_t>(b);
+          const int32_t sold = static_cast<int32_t>(old32), sdata = static_cast<int32_t>(data32);
+          uint32_t n32 = 0;
+          switch (base) {
+          case 0: n32 = old32 + data32; break;
+          case 1: n32 = data32; break;
+          case 2: n32 = old32 & data32; break;
+          case 3: n32 = old32 | data32; break;
+          case 4: n32 = old32 ^ data32; break;
+          case 5: n32 = (sold < sdata) ? old32 : data32; break;
+          case 6: n32 = (sold > sdata) ? old32 : data32; break;
+          case 7: n32 = (old32 < data32) ? old32 : data32; break;
+          case 8: n32 = (old32 > data32) ? old32 : data32; break;
+          default: fatal("AMO op", pc);
+          }
+          s.store32(addr, n32);
+          s.r[d.rd] = static_cast<uint64_t>(static_cast<int64_t>(sold));
+        } else {
+          old = s.load64(addr);
+          data = b;
+          const int64_t sold = static_cast<int64_t>(old), sdata = static_cast<int64_t>(data);
+          switch (base) {
+          case 0: nv = old + data; break;
+          case 1: nv = data; break;
+          case 2: nv = old & data; break;
+          case 3: nv = old | data; break;
+          case 4: nv = old ^ data; break;
+          case 5: nv = (sold < sdata) ? old : data; break;
+          case 6: nv = (sold > sdata) ? old : data; break;
+          case 7: nv = (old < data) ? old : data; break;
+          case 8: nv = (old > data) ? old : data; break;
+          default: fatal("AMO op", pc);
+          }
+          s.store64(addr, nv);
+          s.r[d.rd] = old;
+        }
+      } else {  // cas.d / cas.w：rd = 期望值兼结果，rs2 = 新值，rs1 = 地址
+        const bool isW = (d.op == 0x13);
+        const uint64_t addr = a;
+        if (isW) {
+          const uint32_t old32 = s.load32(addr);
+          const uint32_t exp32 = static_cast<uint32_t>(s.r[d.rd]);
+          if (old32 == exp32) s.store32(addr, static_cast<uint32_t>(b));
+          s.r[d.rd] = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(old32)));
+        } else {
+          const uint64_t old = s.load64(addr);
+          const uint64_t exp = s.r[d.rd];
+          if (old == exp) s.store64(addr, b);
+          s.r[d.rd] = old;
+        }
+      }
+      break;
+    }
+    default:
+      fatal("R3 group", pc);
+    }
+    break;
+  }
+  case 1: {  // R3 FP
+    const int fmt = d.fmt;
+    switch (d.sub) {
+    case 0: {
+      if (d.op >= 0x10 && d.op <= 0x12) {  // fsgnj / fsgnjn / fsgnjx
+        const int nb = fpBits(fmt);
+        const uint64_t mask = fpMask(fmt);
+        const int sp = nb - 1;
+        const uint64_t ra = s.r[d.rs1] & mask, rb = s.r[d.rs2] & mask;
+        const uint64_t sgnA = (ra >> sp) & 1, sgnB = (rb >> sp) & 1;
+        const uint64_t sgn = (d.op == 0x10) ? sgnA
+                           : (d.op == 0x11) ? (sgnA ^ 1) : (sgnA ^ sgnB);
+        s.r[d.rd] = (rb & (mask ^ (1ull << sp))) | (sgn << sp);
+        break;
+      }
+      const double a = getFp(s.r, d.rs1, fmt);
+      const double b = getFp(s.r, d.rs2, fmt);
+      double v = 0;
+      switch (d.op) {
+      case 0: v = a + b; break;
+      case 1: v = a - b; break;
+      case 2: v = a * b; break;
+      case 3: v = a / b; break;
+      case 5: v = (std::isnan(a) || std::isnan(b)) ? NAN : std::fmin(a, b); break;
+      case 6: v = (std::isnan(a) || std::isnan(b)) ? NAN : std::fmax(a, b); break;
+      case 0x13: v = std::sqrt(a); break;
+      default: fatal("FP arith op", pc);
+      }
+      setFp(s.r, d.rd, fmt, v);
+      break;
+    }
+    case 1: {  // FMA：rd = rd (+|-) rs1*rs2（两地址累加形式）
+      const double acc0 = getFp(s.r, d.rd, fmt);
+      const double x = getFp(s.r, d.rs1, fmt);
+      const double y = getFp(s.r, d.rs2, fmt);
+      double acc;
+      switch (d.op) {
+      case 0: acc = acc0 + x * y; break;   // fma
+      case 1: acc = acc0 - x * y; break;   // fms
+      case 2: acc = -(acc0 + x * y); break;  // fnma
+      case 3: acc = -(acc0 - x * y); break;  // fnms
+      default: fatal("FMA op", pc);
+      }
+      setFp(s.r, d.rd, fmt, acc);
+      break;
+    }
+    case 2:
+      if (d.op < 3) {  // 比较，结果写通用寄存器 0/1
+        const double a = getFp(s.r, d.rs1, fmt);
+        const double b = getFp(s.r, d.rs2, fmt);
+        uint64_t res = 0;
+        switch (d.op) {
+        case 0: res = (a == b) ? 1 : 0; break;
+        case 1: res = (a < b) ? 1 : 0; break;
+        case 2: res = (a <= b) ? 1 : 0; break;
+        }
+        s.r[d.rd] = res;
+        break;
+      }
+      if (d.op >= 8 && d.op < 24) {  // 浮点 -> 整数
+        const int q = d.op - 8, f = q / 4, kind = q % 4;
+        const double x = getFp(s.r, d.rs1, f);
+        const double k2p31 = 2147483648.0, k2p32 = 4294967296.0;
+        const double k2p63 = 9223372036854775808.0, k2p64 = 18446744073709551616.0;
+        uint64_t res = 0;
+        switch (kind) {
+        case 0:  // w：符号扩展 32 位
+          if (std::isnan(x)) res = 0x7fffffffull;
+          else if (x <= -k2p31) res = static_cast<uint64_t>(static_cast<int64_t>(INT32_MIN));
+          else if (x >= k2p31) res = 0x7fffffffull;
+          else res = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(std::trunc(x))));
+          break;
+        case 1:  // wu：零扩展 32 位
+          if (std::isnan(x)) res = 0xffffffffull;
+          else if (x <= 0.0) res = 0;
+          else if (x >= k2p32) res = 0xffffffffull;
+          else res = static_cast<uint64_t>(static_cast<uint32_t>(std::trunc(x)));
+          break;
+        case 2:  // l
+          if (std::isnan(x)) res = static_cast<uint64_t>(INT64_MAX);
+          else if (x <= -k2p63) res = static_cast<uint64_t>(INT64_MIN);
+          else if (x >= k2p63) res = static_cast<uint64_t>(INT64_MAX);
+          else res = static_cast<uint64_t>(static_cast<int64_t>(std::trunc(x)));
+          break;
+        default:  // lu
+          if (std::isnan(x)) res = ~0ull;
+          else if (x <= 0.0) res = 0;
+          else if (x >= k2p64) res = ~0ull;
+          else res = static_cast<uint64_t>(std::trunc(x));
+          break;
+        }
+        s.r[d.rd] = res;
+        break;
+      }
+      fatal("FP compare/convert op", pc);
+      break;
+    case 3: {
+      if (d.op < 42) {  // fp <-> fp 转换：op = 6*src + dst'
+        const int src = d.op / 6, dd = d.op % 6;
+        const int dst = (dd < src) ? dd : dd + 1;
+        const double v = getFp(s.r, d.rs1, src);
+        setFp(s.r, d.rd, dst, v);
+        break;
+      }
+      if (d.op < 46) {  // fclass
+        const int f = d.op - 42;
+        s.r[d.rd] = fpClassify(getFpRaw(s.r, d.rs1, f), f);
+        break;
+      }
+      // 整数 -> 浮点：op = 48 + fmt*4 + kind
+      const int q = d.op - 48, f = q / 4, kind = q % 4;
+      const uint64_t raw = s.r[d.rs1];
+      double x;
+      switch (kind) {
+      case 0: x = static_cast<double>(static_cast<int64_t>(static_cast<int32_t>(raw))); break;
+      case 1: x = static_cast<double>(static_cast<uint64_t>(static_cast<uint32_t>(raw))); break;
+      case 2: x = static_cast<double>(static_cast<int64_t>(raw)); break;
+      default: x = static_cast<double>(raw); break;
+      }
+      setFp(s.r, d.rd, f, x);
+      break;
+    }
+    default:
+      fatal("FP group", pc);
+    }
+    break;
+  }
+  case 2: {  // ALU/CSEL
+    const uint64_t a = s.r[d.rs1];
+    if (d.sub == 0) {
+      const int64_t imm = d.imm;
+      uint64_t v = 0;
+      switch (d.op) {
+      case 0: v = a + static_cast<uint64_t>(imm); break;             // addi
+      case 1: v = static_cast<uint64_t>(sext(a + static_cast<uint64_t>(imm), 32)); break;  // addiw
+      case 7: v = a << (static_cast<uint64_t>(imm) & 63); break;     // slli
+      case 8: v = a >> (static_cast<uint64_t>(imm) & 63); break;     // srli
+      case 9: v = static_cast<uint64_t>(static_cast<int64_t>(a) >> (static_cast<uint64_t>(imm) & 63)); break;  // srai
+      case 0xa: v = a & static_cast<uint64_t>(imm); break;           // andi
+      case 0xb: v = a | static_cast<uint64_t>(imm); break;           // ori
+      case 0xc: v = a ^ static_cast<uint64_t>(imm); break;           // xori
+      case 0xe: v = (static_cast<int64_t>(a) < imm) ? 1 : 0; break;  // slti
+      case 0xf: v = (a < static_cast<uint64_t>(imm)) ? 1 : 0; break; // sltiu
+      default: fatal("I-ALU funct", pc);
+      }
+      s.r[d.rd] = v;
+      break;
+    }
+    if (d.op == 0) {  // csel：cond ? rs1 : rs2
+      const uint64_t r2 = s.r[d.rs2];
+      s.r[d.rd] = ((s.r[d.cond] & 1) != 0) ? a : r2;
+    } else if (d.op == 1) {  // cmov：cond ? rs1 : rd
+      if ((s.r[d.cond] & 1) != 0) s.r[d.rd] = a;
+    } else if (d.op == 2) {  // cseli：cond ? rs1 : imm7
+      s.r[d.rd] = ((s.r[d.cond] & 1) != 0) ? a : static_cast<uint64_t>(d.imm);
+    } else {
+      fatal("CSEL funct", pc);
+    }
+    break;
+  }
+  case 3: {  // LOAD/STORE（立即数已按访问宽度缩放）
+    const uint64_t addr = s.r[d.rs1] + static_cast<uint64_t>(d.imm);
+    switch (d.op) {
+    case 0: s.r[d.rd] = static_cast<uint64_t>(sext(s.load8(addr), 8)); break;
+    case 1: s.r[d.rd] = s.load8(addr); break;
+    case 2: s.r[d.rd] = static_cast<uint64_t>(sext(s.load16(addr), 16)); break;
+    case 3: s.r[d.rd] = s.load16(addr); break;
+    case 4: s.r[d.rd] = static_cast<uint64_t>(sext(s.load32(addr), 32)); break;
+    case 5: s.r[d.rd] = s.load32(addr); break;
+    case 6: s.r[d.rd] = s.load64(addr); break;
+    case 7:  // ldp：rd 与 rd+1 成对
+      s.r[d.rd] = s.load64(addr);
+      s.r[(d.rd + 1) & 63] = s.load64(addr + 8);
+      break;
+    case 8: s.store8(addr, static_cast<uint8_t>(s.r[d.rd])); break;
+    case 9: s.store16(addr, static_cast<uint16_t>(s.r[d.rd])); break;
+    case 10: s.store32(addr, static_cast<uint32_t>(s.r[d.rd])); break;
+    case 11: s.store64(addr, s.r[d.rd]); break;
+    case 12:  // stp
+      s.store64(addr, s.r[d.rd]);
+      s.store64(addr + 8, s.r[(d.rd + 1) & 63]);
+      break;
+    default: fatal("LOAD/STORE funct", pc);
+    }
+    break;
+  }
+  case 4: {  // SYSTEM
+    if (d.sub == 0) {  // CSR
+      const uint32_t csrno = static_cast<uint32_t>(d.imm) & 0xfff;
+      const uint64_t src = (d.op & 1) ? static_cast<uint64_t>(d.rs1 & 0x1f) : s.r[d.rs1];
+      const uint64_t old = s.csr[csrno];
+      uint64_t nv = old;
+      switch (d.op >> 1) {
+      case 0: nv = src; break;        // csrrw(i)
+      case 1: nv = old | src; break;  // csrrs(i)
+      default: nv = old & ~src; break;  // csrrc(i)
+      }
+      s.csr[csrno] = nv;
+      s.r[d.rd] = old;
+      break;
+    }
+    if (d.op == 0) {  // lu12i：rd = sext(imm18) << 12
+      s.r[d.rd] = static_cast<uint64_t>(d.imm) << 12;
+      break;
+    }
+    if (d.op == 1) {  // auipc：rd = pc + sext(imm18) << 12
+      s.r[d.rd] = pc + (static_cast<uint64_t>(d.imm) << 12);
+      break;
+    }
+    switch (static_cast<uint32_t>(d.imm)) {  // SYS（imm18 = 系统操作号）
+    case 0:  // ecall
+      if (s.syscallMode) {
+        const uint64_t nr = s.r[28];
+        if (nr == 64) {  // write(fd, buf, len)
+          const uint64_t fd = s.r[21], buf = s.r[22], len = s.r[23];
+          if (buf + len > kMemSize) { s.r[21] = static_cast<uint64_t>(-14); break; }
+          if (fd == 1) std::fwrite(s.mem.data() + buf, 1, len, stdout);
+          else if (fd == 2) std::fwrite(s.mem.data() + buf, 1, len, stderr);
+          s.r[21] = len;
+        } else if (nr == 93) {  // exit(code)
+          s.halt = true;
+          s.exitCode = static_cast<int>(s.r[21] & 0xff);
+        } else if (nr == 214) {  // brk(addr)
+          if (s.r[21] != 0) s.brk = s.r[21];
+          s.r[21] = s.brk;
+        } else {
+          s.r[21] = static_cast<uint64_t>(-38);  // -ENOSYS
+        }
+      } else {
+        s.halt = true;
+        s.exitCode = static_cast<int>(s.r[21] & 0xff);
+      }
+      break;
+    case 1:  // ebreak
+      if (s.csr[0x305] != 0) trap(s, pc, 3);
+      else { s.halt = true; s.exitCode = static_cast<int>(s.r[21] & 0xff); }
+      break;
+    case 2: break;  // wfi（功能模拟：NOP）
+    case 3: break;  // fence
+    case 4: break;  // fence.i
+    case 5: break;  // pause
+    case 6: s.r[d.rd] = s.steps; break;  // rdcycle
+    case 7: s.r[d.rd] = s.steps; break;  // rdtime
+    default: fatal("SYS op", pc);
+    }
+    break;
+  }
+  case 5: {  // BRANCH
+    const uint64_t a = s.r[d.rd];   // bits[31:26]
+    const uint64_t b = s.r[d.rs2];  // bits[25:20]
+    bool take = false;
+    switch (d.op) {
+    case 0: take = (a == b); break;
+    case 1: take = (a != b); break;
+    case 2: take = (static_cast<int64_t>(a) < static_cast<int64_t>(b)); break;
+    case 3: take = (static_cast<int64_t>(a) >= static_cast<int64_t>(b)); break;
+    case 4: take = (a < b); break;
+    case 5: take = (a >= b); break;
+    case 6: take = (a == 0); break;
+    case 7: take = (a != 0); break;
+    case 8: take = (static_cast<int64_t>(a) < 0); break;
+    case 9: take = (static_cast<int64_t>(a) >= 0); break;
+    case 10: take = (static_cast<int64_t>(a) <= 0); break;
+    case 11: take = (static_cast<int64_t>(a) > 0); break;
+    case 12: take = (((a >> (d.rs2 & 63)) & 1) == 0); break;  // tbz
+    case 13: take = (((a >> (d.rs2 & 63)) & 1) != 0); break;  // tbnz
+    default: fatal("branch funct", pc);
+    }
+    if (take) s.pc = pc + static_cast<uint64_t>(d.imm);
+    break;
+  }
+  case 6: {  // JAL / JALR
+    if (d.sub == 0) {
+      const uint64_t target = pc + static_cast<uint64_t>(d.imm);
+      if (d.rd != 0) s.r[d.rd] = pc + 4;
+      s.pc = target;
+    } else {
+      const uint64_t target = s.r[d.rs1] + static_cast<uint64_t>(d.imm);
+      if (d.rd != 0) s.r[d.rd] = pc + 4;
+      s.pc = target;
+    }
     break;
   }
   default:
-    std::fprintf(stderr, "rmsim: unimplemented major 0x%x (funct 0x%x) at pc=0x%llx\n", major, funct, (unsigned long long)pc);
-    std::exit(3);
+    fatal("class 7 reserved", pc);
   }
   return !s.halt;
 }
 
-bool loadImage(Sim &s, const char *path) {
+//===----------------------------------------------------------------------===//
+// --check-encoding：用 CSV（mnemonic,class,encoding,assembly）逐行校验译码
+//===----------------------------------------------------------------------===//
+
+struct CheckTok {
+  int kind;
+  int64_t value;
+};
+
+static std::string trimStr(const std::string &s) {
+  size_t b = 0, e = s.size();
+  while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+  while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+  return s.substr(b, e - b);
+}
+
+static bool parseNumber(const std::string &s, int64_t &out) {
+  if (s.empty()) return false;
+  char *end = nullptr;
+  const long long v = std::strtoll(s.c_str(), &end, 0);
+  if (end == s.c_str() || *end != '\0') return false;
+  out = static_cast<int64_t>(v);
+  return true;
+}
+
+static bool parseRegName(const std::string &s, int &out) {
+  if (s == "ra") { out = 16; return true; }
+  if (s == "sp") { out = 18; return true; }
+  if (s == "gp") { out = 19; return true; }
+  if (s == "tp") { out = 20; return true; }
+  if (s.size() >= 2 && (s[0] == 'r' || s[0] == 'f')) {
+    for (size_t i = 1; i < s.size(); ++i)
+      if (!std::isdigit(static_cast<unsigned char>(s[i]))) return false;
+    const long v = std::strtol(s.c_str() + 1, nullptr, 10);
+    if (v < 0 || v > 63) return false;
+    out = static_cast<int>(v);
+    return true;
+  }
+  return false;
+}
+
+static bool isCsrImmMnem(const std::string &m) {
+  return m == "csrrwi" || m == "csrrsi" || m == "csrrci";
+}
+
+static bool isAmoMnem(const std::string &m) {
+  return m.compare(0, 3, "amo") == 0 || m.compare(0, 4, "cas.") == 0;
+}
+
+static bool isMemMnem(const std::string &m) {
+  static const char *const kNames[] = {"lb", "lbu", "lh", "lhu", "lw", "lwu", "ld", "ldp",
+                                       "sb", "sh", "sw", "sd", "stp"};
+  for (const char *n : kNames)
+    if (m == n) return true;
+  return false;
+}
+
+// 把 CSV 汇编串解析成（寄存器/立即数/条件）数值序列，用于与译码器结果比较。
+// 归一化：rN；fN 视为 rN；内存操作数 imm(base) 拆成 立即数+基址；
+// csrr*i 的第三操作数虽是 rN，但按 5 位立即数编码。
+static bool parseAsmTokens(const std::string &mnem, const std::string &asmStr,
+                           CheckTok *toks, int &ntok) {
+  ntok = 0;
+  const std::string s = trimStr(asmStr);
+  size_t sp = 0;
+  while (sp < s.size() && !std::isspace(static_cast<unsigned char>(s[sp]))) ++sp;
+  if (s.substr(0, sp) != mnem) return false;
+  const std::string rest = trimStr(s.substr(sp));
+  if (!rest.empty()) {
+    size_t start = 0;
+    while (true) {
+      const size_t comma = rest.find(',', start);
+      const std::string part = trimStr(rest.substr(
+          start, comma == std::string::npos ? std::string::npos : comma - start));
+      if (ntok >= 4) return false;
+      int rn = 0;
+      if (parseRegName(part, rn)) {
+        if (ntok == 2 && isCsrImmMnem(mnem)) toks[ntok++] = {OP_IMM, rn};
+        else toks[ntok++] = {OP_REG, rn};
+      } else if (part.size() >= 2 && part[0] == 'c') {
+        bool digits = true;
+        for (size_t i = 1; i < part.size(); ++i)
+          if (!std::isdigit(static_cast<unsigned char>(part[i]))) { digits = false; break; }
+        if (!digits) return false;
+        toks[ntok++] = {OP_COND, std::strtoll(part.c_str() + 1, nullptr, 10)};
+      } else if (isAmoMnem(mnem) && part.size() >= 3 && part.front() == '(' &&
+                 part.back() == ')') {
+        int br = 0;
+        if (!parseRegName(trimStr(part.substr(1, part.size() - 2)), br)) return false;
+        toks[ntok++] = {OP_REG, br};
+      } else if (isMemMnem(mnem) && part.find('(') != std::string::npos) {
+        const size_t lp = part.find('(');
+        const size_t rp = part.rfind(')');
+        if (rp == std::string::npos || rp < lp) return false;
+        const std::string offs = trimStr(part.substr(0, lp));
+        const std::string base = trimStr(part.substr(lp + 1, rp - lp - 1));
+        int br = 0;
+        if (!parseRegName(base, br)) return false;
+        int64_t off = 0;
+        if (!offs.empty() && !parseNumber(offs, off)) return false;
+        toks[ntok++] = {OP_IMM, off};
+        toks[ntok++] = {OP_REG, br};
+      } else {
+        int64_t v = 0;
+        if (!parseNumber(part, v)) return false;
+        toks[ntok++] = {OP_IMM, v};
+      }
+      if (comma == std::string::npos) break;
+      start = comma + 1;
+    }
+  }
+  // rdcycle/rdtime 的汇编可省略 rd（隐含 r0）
+  if (ntok == 0 && (mnem == "rdcycle" || mnem == "rdtime")) toks[ntok++] = {OP_REG, 0};
+  return true;
+}
+
+static std::string tokStr(int kind, int64_t v) {
+  char buf[32];
+  if (kind == OP_REG) std::snprintf(buf, sizeof(buf), "r%lld", (long long)v);
+  else if (kind == OP_COND) std::snprintf(buf, sizeof(buf), "c%lld", (long long)v);
+  else std::snprintf(buf, sizeof(buf), "%lld", (long long)v);
+  return buf;
+}
+
+static std::string fmtCheckToks(const CheckTok *t, int n) {
+  std::string s;
+  for (int i = 0; i < n; ++i) { if (i) s += ", "; s += tokStr(t[i].kind, t[i].value); }
+  s += "]";
+  return s;
+}
+
+static std::string fmtInsnToks(const Insn &d, int n) {
+  std::string s;
+  for (int i = 0; i < n; ++i) {
+    if (i) s += ", ";
+    s += tokStr(d.ops[i].kind, d.ops[i].value);
+  }
+  s += "]";
+  return s;
+}
+
+static int runCheckEncoding(const char *path) {
+  FILE *fp = std::fopen(path, "r");
+  if (!fp) {
+    std::fprintf(stderr, "rmsim: cannot open %s\n", path);
+    return 1;
+  }
+  char line[1024];
+  int total = 0, pass = 0, clsHist[8] = {0};
+  while (std::fgets(line, sizeof(line), fp)) {
+    std::string ln(line);
+    while (!ln.empty() && (ln.back() == '\n' || ln.back() == '\r')) ln.pop_back();
+    if (ln.empty()) continue;
+    const size_t c1 = ln.find(',');
+    if (c1 == std::string::npos) continue;
+    const std::string mn = ln.substr(0, c1);
+    if (mn == "mnemonic") continue;  // 表头
+    const size_t c2 = ln.find(',', c1 + 1);
+    if (c2 == std::string::npos) continue;
+    const size_t c3 = ln.find(',', c2 + 1);
+    if (c3 == std::string::npos) continue;
+    const int clsClaim = std::atoi(ln.c_str() + c1 + 1);
+    const std::string enc = trimStr(ln.substr(c2 + 1, c3 - c2 - 1));
+    std::string asmStr = trimStr(ln.substr(c3 + 1));
+    if (asmStr.size() >= 2 && asmStr.front() == '"' && asmStr.back() == '"')
+      asmStr = asmStr.substr(1, asmStr.size() - 2);
+    ++total;
+    const uint32_t w = static_cast<uint32_t>(std::strtoul(enc.c_str(), nullptr, 16));
+
+    Insn d;
+    const bool decOk = decodeInsn(w, d, true);
+    CheckTok toks[4];
+    int ntok = 0;
+    const bool asmOk = parseAsmTokens(mn, asmStr, toks, ntok);
+
+    std::string issues;
+    const int cls = static_cast<int>((w >> 1) & 7);
+    clsHist[cls & 7]++;
+    if ((w & 1) != 0) issues += "bit0!=0; ";
+    if (cls != clsClaim) {
+      char b[64];
+      std::snprintf(b, sizeof(b), "class %d != %d; ", cls, clsClaim);
+      issues += b;
+    }
+    if (!decOk) {
+      issues += "decode failed; ";
+    } else {
+      if (std::string(d.mn) != mn) issues += "mnemonic " + std::string(d.mn) + " != " + mn + "; ";
+      if (asmOk) {
+        bool same = (d.nops == ntok);
+        if (same)
+          for (int i = 0; i < ntok; ++i)
+            if (d.ops[i].kind != toks[i].kind || d.ops[i].value != toks[i].value) {
+              same = false;
+              break;
+            }
+        if (!same)
+          issues += "operands decoded=[" + fmtInsnToks(d, d.nops) +
+                    " expected=[" + fmtCheckToks(toks, ntok) + "; ";
+      }
+    }
+    if (issues.empty()) {
+      ++pass;
+      std::printf("PASS  %-12s %s  %s\n", mn.c_str(), enc.c_str(), asmStr.c_str());
+    } else {
+      std::printf("FAIL  %-12s %s  %s  :: %s\n", mn.c_str(), enc.c_str(),
+                  asmStr.c_str(), issues.c_str());
+    }
+  }
+  std::fclose(fp);
+  std::printf("check-encoding: %d/%d pass\n", pass, total);
+  if (total > 0 && pass == total) {
+    std::printf("class histogram:");
+    for (int c = 0; c < 8; ++c) std::printf(" %d:%d", c, clsHist[c]);
+    std::printf("\n");
+    return 0;
+  }
+  return 1;
+}
+
+//===----------------------------------------------------------------------===//
+// 镜像装载 / main
+//===----------------------------------------------------------------------===//
+
+static bool loadImage(Sim &s, const char *path) {
   FILE *fp = std::fopen(path, "rb");
   if (!fp) return false;
   std::fseek(fp, 0, SEEK_END);
-  long n = std::ftell(fp);
+  const long n = std::ftell(fp);
   std::fseek(fp, 0, SEEK_SET);
   if (n < 0 || static_cast<size_t>(n) > kMemSize) { std::fclose(fp); return false; }
-  if (std::fread(s.mem.data(), 1, static_cast<size_t>(n), fp) != static_cast<size_t>(n)) { std::fclose(fp); return false; }
+  if (std::fread(s.mem.data(), 1, static_cast<size_t>(n), fp) != static_cast<size_t>(n)) {
+    std::fclose(fp);
+    return false;
+  }
   std::fclose(fp);
   return true;
 }
 
-} // namespace
+static void formatInsn(const Insn &d, char *buf, size_t n) {
+  int off = std::snprintf(buf, n, "%s", d.mn);
+  for (int i = 0; i < d.nops && off < static_cast<int>(n); ++i) {
+    const char *sep = (i == 0) ? " " : ", ";
+    const int64_t v = d.ops[i].value;
+    if (d.ops[i].kind == OP_REG)
+      off += std::snprintf(buf + off, n - off, "%sr%lld", sep, (long long)v);
+    else if (d.ops[i].kind == OP_COND)
+      off += std::snprintf(buf + off, n - off, "%sc%lld", sep, (long long)v);
+    else
+      off += std::snprintf(buf + off, n - off, "%s%lld", sep, (long long)v);
+  }
+}
+
+}  // namespace
 
 int main(int argc, char **argv) {
   const char *image = nullptr;
   const char *outAddrStr = nullptr;
   const char *entryStr = nullptr;
+  const char *checkCsv = nullptr;
   long maxSteps = kMaxStepsDefault;
   bool trace = false, stats = false, dumpRegs = false, syscallMode = false;
   long traceFrom = 0, traceTo = 64;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--image" && i + 1 < argc) image = argv[++i];
+    else if (a == "--check-encoding" && i + 1 < argc) checkCsv = argv[++i];
     else if (a == "--out-addr" && i + 1 < argc) outAddrStr = argv[++i];
     else if (a == "--entry" && i + 1 < argc) entryStr = argv[++i];
     else if (a == "--max-steps" && i + 1 < argc) maxSteps = std::atol(argv[++i]);
@@ -548,22 +1457,44 @@ int main(int argc, char **argv) {
     else if (a == "--stats") stats = true;
     else if (a == "--syscall") syscallMode = true;
     else if (a == "--dump-regs") dumpRegs = true;
-    else { std::fprintf(stderr, "rmsim: unknown arg %s\n", argv[i]); return 1; }
+    else {
+      std::fprintf(stderr, "rmsim: unknown arg %s\n", argv[i]);
+      return 1;
+    }
   }
-  if (!image) { std::fprintf(stderr, "usage: rmsim --image prog.bin [--out-addr HEX] [--max-steps N] [--entry HEX] [--trace] [--stats] [--syscall]\n"); return 1; }
+  if (checkCsv) return runCheckEncoding(checkCsv);
+  if (!image) {
+    std::fprintf(stderr,
+                 "usage: rmsim --image prog.bin [--out-addr HEX] [--max-steps N] "
+                 "[--entry HEX] [--trace] [--stats] [--dump-regs] [--syscall]\n"
+                 "       rmsim --check-encoding RM-Test-Vectors-v13.csv\n");
+    return 1;
+  }
   Sim s;
-  if (!loadImage(s, image)) { std::fprintf(stderr, "rmsim: cannot load image %s\n", image); return 1; }
+  if (!loadImage(s, image)) {
+    std::fprintf(stderr, "rmsim: cannot load image %s\n", image);
+    return 1;
+  }
   if (entryStr) s.pc = std::strtoull(entryStr, nullptr, 16);
   s.syscallMode = syscallMode;
   const auto t0 = std::chrono::steady_clock::now();
   while (!s.halt && static_cast<long>(s.steps) < maxSteps) {
+    const uint64_t curPc = s.pc;
+    const uint32_t curW = s.load32(curPc);
     if (!execute(s)) break;
-    if (trace && static_cast<long>(s.steps) >= traceFrom && static_cast<long>(s.steps) <= traceTo) {
-      const uint64_t ip = s.pc - 4;
-      std::fprintf(stderr, "step %llu pc=0x%llx w=0x%x r16=0x%llx r18=0x%llx r21=0x%llx r29=0x%llx r30=0x%llx\n",
-                   (unsigned long long)s.steps, (unsigned long long)ip, s.load32(ip),
+    if (trace && static_cast<long>(s.steps) >= traceFrom &&
+        static_cast<long>(s.steps) <= traceTo) {
+      Insn t;
+      decodeInsn(curW, t, true);
+      char asmbuf[128];
+      formatInsn(t, asmbuf, sizeof(asmbuf));
+      std::fprintf(stderr,
+                   "step %llu pc=0x%llx w=0x%08x %-32s r16=0x%llx r18=0x%llx "
+                   "r21=0x%llx r29=0x%llx r30=0x%llx\n",
+                   (unsigned long long)s.steps, (unsigned long long)curPc, curW, asmbuf,
                    (unsigned long long)s.r[16], (unsigned long long)s.r[18],
-                   (unsigned long long)s.r[21], (unsigned long long)s.r[29], (unsigned long long)s.r[30]);
+                   (unsigned long long)s.r[21], (unsigned long long)s.r[29],
+                   (unsigned long long)s.r[30]);
     }
   }
   const auto t1 = std::chrono::steady_clock::now();
@@ -572,7 +1503,7 @@ int main(int argc, char **argv) {
     const uint64_t addr = std::strtoull(outAddrStr, nullptr, 16);
     std::string out;
     for (size_t i = 0; addr + i < kMemSize; i++) {
-      char c = static_cast<char>(s.mem[addr + i]);
+      const char c = static_cast<char>(s.mem[addr + i]);
       if (!c) break;
       out += c;
     }
