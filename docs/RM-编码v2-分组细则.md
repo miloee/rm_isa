@@ -58,7 +58,7 @@
 | 0x52 | B2 bge | 同上 |
 | 0x54 | B2 bltu | 同上 |
 | 0x56 | B2 bgeu | 同上 |
-| 0x58 | B1 单寄存器分支 | funct3 + off16；0 beqz,1 bnez,2 bltz,3 bgez,4 blez,5 bgtz,6 jr,7 ret |
+| 0x58 | B1 单寄存器分支 | funct3 + off16；0 beqz,1 bnez,2 bltz,3 bgez,4 blez,5 bgtz,6 jr,7 预留 |
 | 0x5A | J j（不链接） | off25×4 |
 | 0x5C | J jal（链接 ra） | off25×4；call 为别名 |
 | 0x5E | BT tbz | rs、bit6、off13×4 |
@@ -78,16 +78,33 @@
 | 直接跳转（不链接） | j | RISC-V 伪指令名；旧名 b 别名 |
 | 直接跳转（链接） | jal | 旧名 bl 别名；call sym 别名 |
 | 间接跳转（链接） | jalr rd, rs1, off | 旧名 jirl 别名 |
-| 间接跳转（不链接） | jr rs, off | RISC-V 伪指令名 |
-| 返回 | ret | = jr ra, 0 |
+| 间接跳转（不链接） | jr rs, off | 真实编码（B1 funct 6）；jr rs 为 jr rs,0 的别名 |
+| 返回 | ret（伪指令） | = jr ra, 0（不占编码） |
 | 位测试分支 | tbz, tbnz | 保留 |
 
-**汇编伪指令（不占编码）**：
+**汇编伪指令（不占编码，汇编器展开）**：
+
+- call sym → jal sym（注意：仅当目标在 J 的 ±64MB 范围内等价；超出范围需要长调用序列，汇编器应报错）
+- ret → jr ra, 0
+- jr rs → jr rs, 0
+
 - bgt rs1, rs2, off → blt rs2, rs1, off（交换）
 - ble rs1, rs2, off → bge rs2, rs1, off（交换）
 - bgtu rs1, rs2, off → bltu rs2, rs1, off
 - bleu rs1, rs2, off → bgeu rs2, rs1, off
 
+## 3.1 等价性说明（为什么可以做成伪指令）
+
+| 伪指令 | 展开 | 等价性 |
+|---|---|---|
+| bgt rs1,rs2,off | blt rs2,rs1,off | 整数比较，a>b ⇔ b<a，完全等价（无 NaN 问题） |
+| ble rs1,rs2,off | bge rs2,rs1,off | a<=b ⇔ b>=a，完全等价 |
+| bgtu / bleu | bltu / bgeu（交换） | 无符号同理，完全等价 |
+| call sym | jal sym | 语义等价（都写 ra=r16），**范围不同**：J 只有 ±64MB；RISC-V 的 call 是 auipc+jalr（±2GB）。超范围需报错或将来加长调用序列 |
+| jr rs | jr rs, 0 | 完全等价（偏移 0） |
+| ret | jr ra, 0 | 完全等价（rs=ra=r16，偏移 0）；v2 删除独立 RET 编码，B1 funct 7 预留 |
+
+注意：反汇编器按规范形式打印（bgt 会显示为交换后的 blt），这不影响语义。
 ## 4. 格式字段布局（v2）
 
 | 格式 | 位布局 |
