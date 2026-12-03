@@ -95,3 +95,10 @@
   - 注册：在 `<Target>AsmPrinter.cpp` 里 `INITIALIZE_PASS(...)` + `RegisterAsmPrinter<RMAsmPrinter> X(getTheRMTarget());`（模板 allocator 会把 Streamer 传进来）；
   - 初始化由 `LLVMInitializeAllAsmPrinters` 触发，来自 `AsmPrinters.def`；**该 def 由 `llvm/CMakeLists.txt` glob `"${td}/*AsmPrinter.cpp"` 生成，文件必须在 target 根目录**，所以 `RMAsmPrinter.cpp` 要放到 `llvm/lib/Target/RM/` 根下（不能只在 CodeGen/ 子目录）。
 - 已按此改写 `CodeGen/RMAsmPrinter.h/.cpp`；安装脚本后续要把它拷到 target 根目录。
+
+## 十、TargetMachine 基类构造适配（2026-12-03）
+
+- 已核对本版本 `CodeGenTargetMachineImpl` 构造签名：
+  `(const Target &T, StringRef DataLayoutString, const Triple &TT, StringRef CPU, StringRef FS, const TargetOptions &Options, Reloc::Model, CodeModel::Model, CodeGenOptLevel)`。
+- `RMTargetMachine.cpp` 已改为：`CodeGenTargetMachineImpl(T, TT.computeDataLayout(), TT, CPU, FS, Options, getEffectiveRelocModel(RM), getEffectiveCodeModel(CM, CodeModel::Medium), OL)`。
+- 注意：本版本 `AsmPrinter` 与 `TargetMachine` 都改成了「Streamer/DataLayout 显式传入」的风格，说明这个 LLVM snapshot 对 CodeGen 做了较大重构；M2 剩余的 CMake 接入要按这些新接口逐个对齐。

@@ -21,7 +21,9 @@ RMTargetMachine::RMTargetMachine(const Target &T, const Triple &TT,
                                  std::optional<Reloc::Model> RM,
                                  std::optional<CodeModel::Model> CM,
                                  CodeGenOptLevel OL, bool JIT)
-    : CodeGenTargetMachineImpl(T, TT, CPU, FS, Options, RM, CM, OL),
+    : CodeGenTargetMachineImpl(T, TT.computeDataLayout(), TT, CPU, FS, Options,
+                               getEffectiveRelocModel(RM),
+                               getEffectiveCodeModel(CM, CodeModel::Medium), OL),
       Subtarget(TT, CPU, FS, *this) {
   initAsmInfo();
   TLOF = std::make_unique<RMTargetObjectFile>();
