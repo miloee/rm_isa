@@ -1,8 +1,8 @@
 //===- RMISel.td - RM SelectionDAG Nodes ------------------*- tablegen -*-===//
 
-def SDT_RMRet : SDTypeProfile<0, 1, [SDTCisInt<0>]>;
+def SDT_RMRet : SDTypeProfile<0, 0, []>;
 
-def RMRet : SDNode<"RMISD::RET", SDT_RMRet, [SDNPHasChain]>;
+def RMRet : SDNode<"RMISD::RET", SDT_RMRet, [SDNPHasChain, SDNPInGlue]>;
 
 
 // 调用序列节点（ADJCALLSTACKDOWN/UP 用）
