@@ -1,8 +1,8 @@
 # RM-mc —— RM 指令集的 LLVM MC 层（M1）
 
 这是 RM 的 **完整 LLVM 官方 target** 的起点：目前实现 MC 层（汇编器），
-已能通过 `llvm-mc -triple=rm --show-encoding` 把 `RM-Test-Vectors.csv` 里
-**416/416** 条指令汇编成与测试向量逐位一致的编码。
+已能通过 `llvm-mc -triple=rm` 汇编/反汇编 `RM-Test-Vectors.csv` 里
+**416/416** 条指令：编码逐位一致，反汇编往返 416/416 通过。
 
 > 旧的 `llvm-target/RM/` 是 2026-12-01 放弃的 Lanai 模板骨架，不要混用。
 > 本目录的代码通过 `build-rm-mc.sh` 安装到 WSL LLVM 源码树的 `llvm/lib/Target/RM`。
@@ -32,7 +32,7 @@ python3 /mnt/d/dsh_workspace/_tools/check-encodings.py
 
 ## 当前限制（后续里程碑）
 
-- 无反汇编器（M1 的另一半）、无 ELF 重定位/目标文件输出（M4）；
+- 无 ELF 重定位/目标文件输出（M4）；无 llvm-objdump 专属适配；
 - 无 CodeGen（M2/M3）：`clang -target rm` 还不能用；
 - 汇编器暂不处理符号/重定位（分支只能写数值偏移）；
 - `movz/movk` 的反汇编打印会把 `lslN` 印成数字（仅影响打印，不影响编码）。

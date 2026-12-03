@@ -14,7 +14,7 @@
 | `RM-Compiler/` | 自研编译器后端：LLVM IR → RM 汇编（含条件执行 pass） |
 | `RM-Tools/` | 汇编器 + 模拟器（`asm.mjs` / `iss.cjs`） |
 | `llvm-target/RM/` | 旧 LLVM 官方后端骨架（12-01 放弃，留作参考） |
-| `llvm-target/RM-mc/` | RM 的完整 LLVM MC 层（M1 已通过：llvm-mc 416/416 编码一致） |
+| `llvm-target/RM-mc/` | RM 的完整 LLVM MC 层（M1 已通过：汇编 416/416 编码一致、反汇编往返 416/416） |
 
 ## 流水线
 

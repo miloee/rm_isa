@@ -1,8 +1,8 @@
 # RM 完整 LLVM 后端 —— M1（MC 层）进度
 
 > 日期：2026-12-03　记录：lead
-> 结论先说：**RM 已是 LLVM 的一等 target，`llvm-mc -triple=rm` 可汇编全部 416 条指令，
-> 编码与 `RM-Test-Vectors.csv` 逐位一致（416/416，0 不符）。**
+> 结论先说：**RM 已是 LLVM 的一等 target：`llvm-mc -triple=rm` 可汇编全部 416 条指令，
+> 编码与 `RM-Test-Vectors.csv` 逐位一致（416/416，0 不符）；反汇编往返也 416/416 通过（mnemonic 一致、再汇编编码相同）。**
 
 ---
 
@@ -14,6 +14,7 @@
 | 指令定义 | 416 条全部进入 TableGen（`RMInstrInfo.td` 由 `RM-Test-Vectors.csv` 自动生成） |
 | 汇编器（llvm-mc） | `llvm-mc -triple=rm --show-encoding` 成功 |
 | 编码正确性 | **416/416 与测试向量一致，0 mismatch** |
+| 反汇编 | `llvm-mc -triple=rm -disassemble` 可用；**416/416 往返一致**（mnemonic 正确、再汇编编码相同） |
 | 构建 | WSL `build-rm/bin/llvm-mc`（RISCV 基线 + RM 实验 target） |
 
 复现命令（WSL）：
@@ -22,6 +23,8 @@
 bash /mnt/d/dsh_workspace/llvm-target/RM-mc/build-rm-mc.sh
 python3 /mnt/d/dsh_workspace/_tools/check-encodings.py
 # total: 416 pass: 416 mismatch: 0 unsupported/error: 0
+python3 /mnt/d/dsh_workspace/_tools/check-roundtrip.py
+# total: 416 assemble-ok: 416 mnemonic-ok: 416 roundtrip-ok: 416
 ```
 
 ## 二、实现结构（都在 `llvm-target/RM-mc/`，已提交 git）
@@ -30,6 +33,7 @@ python3 /mnt/d/dsh_workspace/_tools/check-encodings.py
 - `RMInstrInfo.td`：**自动生成**，416 条指令定义（R/R2/CSEL/CMOV/I/CSELI/U/B2/B1/J/P/BT/MZ/SYS）。
 - `utils/gen-rm-instrs.mjs`：从测试向量 CSV 生成 TableGen，零手写指令表。
 - `MCTargetDesc/`：MCCodeEmitter（字段编码 + 分支 ×4 / 成对访存 ×8 缩放）、AsmBackend、ELF writer、InstPrinter、target 注册。
+- `Disassembler/`：TableGen 解码表 + 手写寄存器/立即数解码（含分支 ×4、成对访存 ×8 还原）。
 - `AsmParser/`：手写 parser（寄存器名、立即数、`imm(base)` 括号内存操作数、`lslN` 修饰符），配合 TableGen 生成的 matcher。
 - `patches/llvm-rm-arch.patch`：对 LLVM 源码的架构补丁（`Triple::rm`、64 位 ELF DataLayout、`LLVM_ALL_EXPERIMENTAL_TARGETS` 加 RM）。
 - `build-rm-mc.sh`：安装 target → 打补丁 → cmake → 编译 llvm-mc 的一键脚本。
@@ -48,7 +52,7 @@ python3 /mnt/d/dsh_workspace/_tools/check-encodings.py
 
 ## 四、还没做（后续里程碑）
 
-- **M1 剩下**：反汇编器（`llvm-mc -disassemble` 往返）、llvm-objdump 支持。
+- **M1 剩下**：llvm-objdump 支持（反汇编本身已完成）；以及把反汇编打印的 `lslN` 修饰符恢复成标准写法。
 - **M2**：CodeGen（寄存器分配、调用约定、帧布局、ISel），让 `clang -target rm` 能出汇编。
 - **M3**：浮点 lowering。
 - **M4**：ELF 目标文件/重定位 + lld 链接，ISS 直接加载 ELF。
