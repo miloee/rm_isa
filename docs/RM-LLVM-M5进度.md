@@ -63,10 +63,17 @@ bash _tools/m5-c-suite.sh         # -O0 同样 PASS=8
 
 -O2 下也跑了 `-verify-machineinstrs`；M1–M4、M6 全部回归通过。
 
-已知缺口：varargs 测试在 -O2 下 `mix_vararg` 结果为 1145（期望 1157，差 12），双模拟器一致——说明是 -O2 的 va_list/栈参数代码生成问题。
-本轮定位：`c = va_arg(ap,int)` 在 -O2 下被折叠成从 slot0（a 的槽）读取，因为 DAG 的 store-to-load 转发把 `%3 = load ptr %2` 变成了 `FrameIndex(slot0)` 地址，后续 `%8 = %3 + 24` 的折叠链进入了错误地址；`a/b/p` 直接读固定槽仍正确。
-附带修复：i32 的 SEXTLOAD 必须选 `lw`（符号扩展）而不是 `lwu`（零扩展），否则 `va_arg(ap,int)` 负数、有符号 int 读取会错。
-待查：va_start 游标在 -O2 的地址折叠路径（下一轮处理）。跳转表未实现。
+-O2 变参缺口（已修复，2026-12-04 凌晨第二轮）：`mix_vararg` 曾得到 1145（期望 1157，差 12），
+双模拟器一致。根因：DAG 的 store-to-load 转发把 `va_start` 写入的游标 `%3` 变成保存区
+`FrameIndex(slot0)` 地址，于是 `c = va_arg(ap,int)` 的地址 `%8 = %3 + 24` 被选择器折叠成
+"FrameIndex + 24"，而旧的 FrameIndex 分支只把帧索引放进访存立即数域、**丢掉了 +24**，
+c 又读回 slot0（a 的槽）。修复（`RMISelDAGToDAG.cpp` 新增 `MaterializeMemOperands`）：
+FrameIndex 带非零偏移时先 `addi rt, r18, %frameindex` 物化对象地址、再把偏移放进立即数域；
+偏移超出立即数范围或不是访问宽度整数倍时退化为"物化常量 + add"，绝不丢偏移。
+验收：`_tools/m6-varargs.sh`（-O0）与 `_tools/m6-varargs-opt.sh`（-O2）均 PASS
+（rmsim == spike-rm == 期望文本），C 套件 -O0/-O2 各 8/8、M6 8/8、M1/M4 全绿。
+附带修复（上一轮）：i32 的 SEXTLOAD 必须选 `lw`（符号扩展）而不是 `lwu`，否则
+`va_arg(ap,int)` 的负数、有符号 int 读取会错。跳转表仍未实现。
 
 ## 剩余（M5 后续 / M6）
 

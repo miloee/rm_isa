@@ -108,6 +108,10 @@ PASS m6-file.sh       RESULT: PASS (openat/read/close host file identical on bot
 
 rmsim 与 spike-rm 输出**逐字节一致且等于期望文本**，退出码 0：
 
+-O2 版本 `_tools/m6-varargs-opt.sh`（clang -O2 + `llc -O2`）同样 PASS；
+-O2 下曾因"访存地址折叠丢掉 FrameIndex 常量偏移"把 `c = va_arg(ap,int)` 读成 slot0，
+修复见下文"O2 地址折叠修复"。
+
 ```
 M6 varargs: begin
 sum11 = 506
@@ -139,6 +143,30 @@ RESULT: PASS
    两项修复后 `m6-libc` 输出变成真正正确的
    `puts/12345/-678/deadbeef`（原来只剩字符串）。
 
+### O2 地址折叠修复（2026-12-04 凌晨第二轮）
+
+-O2 下 `_tools/m6-varargs-opt.sh` 曾把 `mix_vararg` 算成 1145（期望 1157）。原因：
+`-O2` 的 DAG 把 `va_start` 存进 va_list 的游标 store-to-load 转发成保存区
+`FrameIndex(slot0)` 地址，于是 `c = va_arg(ap,int)` 的地址 `%3+24` 在选择器里被折叠成
+"FrameIndex + 24"，而旧的 FrameIndex 分支把帧索引放进访存立即数域时**丢掉了 +24**，c 读回
+slot0（a 的槽）。（i32 SEXTLOAD 选 `lw` 的修复解决了符号扩展，但地址错误仍在。）
+
+修复：`RMISelDAGToDAG.cpp` 抽出 `MaterializeMemOperands(Base, ImmOff, Size)`：
+- FrameIndex + 偏移 0：立即数域放帧索引、基址 r18（1 条指令，同原来）；
+- FrameIndex + 非零偏移：先 `addi rt, r18, %frameindex` 物化对象地址，再把偏移放进
+  立即数域（2 条指令），**偏移不再丢失**；
+- 偏移超出符号 12 位（按访问宽度缩放）或不是访问宽度整数倍：物化常量 + `add`；
+- 非 FrameIndex 基址：立即数合法就折叠，否则同样物化常量 + `add`（此前会截断编码）。
+
+验收输出（-O2，rmsim 与 spike-rm 一致，rc=0）：
+
+```
+mix_vararg = 1157
+dmix = 3ff8000000000064
+...（其余行与 -O0 相同）
+RESULT: PASS (varargs + stack args：rmsim == spike-rm == expected, exit 0)
+```
+
 ## 全回归（第四轮后，官方 LLVM 23.1.7）
 
 | 套件 | 结果 |
@@ -150,6 +178,10 @@ RESULT: PASS
 | M4 ELF 目标文件 / 链接 | ALL PASS |
 | M5 C 差分套件 | 7/7 PASS |
 | M6 用户态脚本（`_tools/m6-all.sh`，含新增 varargs） | 8/8 PASS |
+| M6 varargs -O0 / -O2 | PASS / PASS（`m6-varargs.sh`、`m6-varargs-opt.sh`） |
+| M5 C 差分 -O0 / -O2（`-verify-machineinstrs`） | 8/8、8/8 |
+| M1 编码 / 往返 / 伪指令 | 300/300、300/300、31/31 |
+| M4 ELF 目标文件 / 链接 | ALL PASS |
 
 ## 后续(更新)
 

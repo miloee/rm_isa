@@ -146,6 +146,7 @@ va_list 布局（实现定义，clang 侧只要求它是可 +8 前进的指针�
 | `va_start` / `va_arg` 下降、`va_end` 展开 | `RMISelLowering.cpp` `LowerVASTART/LowerVAARG` |
 | 调用帧伪指令删除（保留栈帧模型） | `RMFrameLowering.cpp` `eliminateCallFramePseudoInstr` |
 | 变参保存区记录 | `RMMachineFunctionInfo` |
+| 访存地址折叠（FrameIndex + 常量偏移不能丢偏移，-O2 va_arg 需要） | `RMISelDAGToDAG.cpp` `MaterializeMemOperands` |
 
 > 顺带修复的两个旧后端缺陷（M6 变参测试暴露）：
 > 1. **参数寄存器 COPY 被删**：调用指令把 r21–r28 列在 `Defs`（调用破坏）里却从未声明
@@ -163,6 +164,7 @@ bash _tools/m6-hello.sh        # hello world（write 系统调用）
 bash _tools/m6-hello-diff.sh   # rmsim vs spike-rm 差分（平面镜像）
 bash _tools/m6-libc.sh         # libc-lite：puts/print_int/print_hex/malloc+brk，两个模拟器输出逐字节一致
 bash _tools/m6-varargs.sh      # 栈参数（11 参数）+ 变参 printf：rmsim == spike-rm == 期望文本，exit 0
+bash _tools/m6-varargs-opt.sh  # 同上，clang -O2 + llc -O2（验证 -O2 的 va_list 地址折叠）
 ```
 
 ## 后续（M6 路线）

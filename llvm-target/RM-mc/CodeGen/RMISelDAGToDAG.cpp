@@ -127,15 +127,16 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     if (Src == MVT::f64) return DH ? RM::FCVT_H_D : DB ? RM::FCVT_BF_D : RM::FCVT_S_D;
     return DH ? RM::FCVT_H_S : DB ? RM::FCVT_BF_S : 0;
   };
-  // 把 add(基址, 常量) 折叠进访存立即数（出栈参数 store、结构体字段访问等
-  // 常见形态），得到单条 "ld/st rd, imm(rs1)"。前提：基址不是 FrameIndex
-  // （帧内对象的最终偏移要 PEI 之后才算得出来），且合并后的立即数在 ±2000
-  // 内（最小访问粒度 x1 的符号 12 位范围）。
+  // 把 add(基址, 常量) 里的常量合并进访存立即数（出栈参数 store、结构体字段
+  // 访问等常见形态）。注意 FoldBase 仍可能是 FrameIndex：-O2 的 DAG 会把
+  // va_list 游标前向替换成保存区固定栈对象的地址，于是 va_arg 的
+  // "load (add frameindex, 8*slot)" 正是这种形态。合并后由
+  // MaterializeMemOperands 决定立即数里放帧索引还是常量。
   auto FoldMemAddress = [&](SDValue Base, int64_t NodeOff, SDValue &OutBase,
                             int64_t &OutOff) {
     OutBase = Base;
     OutOff = NodeOff;
-    if (Base.getOpcode() == ISD::FrameIndex || Base.getOpcode() != ISD::ADD)
+    if (Base.getOpcode() != ISD::ADD)
       return;
     SDValue L = Base.getOperand(0), R = Base.getOperand(1);
     int64_t Add;
@@ -154,6 +155,57 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       return;
     OutBase = FoldBase;
     OutOff = Total;
+  };
+
+  // 把 (基址, 常量偏移) 变成机器指令的 (基址寄存器, 立即数操作数)。
+  // 访存指令只有一个立即数域（按访问宽度缩放），所以 FrameIndex 作为基址时
+  // 只能二选一：
+  //   * 偏移 0：立即数域放帧索引，基址用 r18（一条指令，PEI 消解帧索引）；
+  //   * 偏移 != 0：先 "addi rt, r18, %frameindex" 物化出对象地址，再把常量
+  //     放进立即数域（两条指令）。**不能丢掉偏移**——否则 -O2 的 va_list
+  //     游标（被 DAG 前向替换成保存区 slot0 的帧索引）会让后面的 va_arg
+  //     全部读回 slot0。
+  //   偏移超出立即数范围 / 不是访问宽度的整数倍时，退化为物化常量 + add。
+  auto MaterializeMemOperands = [&](SDValue Base, int64_t ImmOff, unsigned Size,
+                                    SDValue &OutBase, SDValue &OutOff) {
+    SDValue Zero = CurDAG->getTargetConstant(0, DL, MVT::i64);
+    SDValue R18 = CurDAG->getRegister(RM::R18, MVT::i64);
+    const int64_t Sz = (int64_t)std::max(1u, Size);
+    auto FitsImm = [&](int64_t Off) {
+      // 立即数域是符号 12 位、按访问宽度缩放。
+      return Off % Sz == 0 && Off >= -2048 * Sz && Off <= 2047 * Sz;
+    };
+    auto MaterializeAdd = [&](SDValue B, int64_t Off) -> SDValue {
+      return SDValue(CurDAG->getMachineNode(
+                         RM::ADD, DL, MVT::i64,
+                         {B, MaterializeConst((uint64_t)Off, MVT::i64)}), 0);
+    };
+    OutOff = Zero;
+    if (Base.getOpcode() != ISD::FrameIndex) {
+      if (ImmOff && !FitsImm(ImmOff))
+        Base = MaterializeAdd(Base, ImmOff);
+      else
+        OutOff = CurDAG->getTargetConstant(ImmOff, DL, MVT::i64);
+      OutBase = Base;
+      return;
+    }
+    int FI = cast<FrameIndexSDNode>(Base)->getIndex();
+    SDValue FIIdx = CurDAG->getTargetFrameIndex(FI, MVT::i64);
+    if (ImmOff == 0) {
+      OutBase = R18;
+      OutOff = FIIdx;
+      return;
+    }
+    // 对象地址 = r18 + 帧索引（PEI 之后再消解成 addi rt, r18, <offset>）。
+    SDValue FIAddr = SDValue(CurDAG->getMachineNode(RM::ADDI, DL, MVT::i64,
+                                                   {R18, FIIdx}), 0);
+    if (FitsImm(ImmOff)) {
+      OutBase = FIAddr;
+      OutOff = CurDAG->getTargetConstant(ImmOff, DL, MVT::i64);
+      return;
+    }
+    OutBase = MaterializeAdd(FIAddr, ImmOff);
+    OutOff = Zero;
   };
 
   switch (N->getOpcode()) {
@@ -483,17 +535,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     int64_t NodeOff = 0;
     if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2)))
       NodeOff = C->getSExtValue();
-    SDValue Base;
+    SDValue FoldedBase;
     int64_t ImmOff;
-    FoldMemAddress(N->getOperand(1), NodeOff, Base, ImmOff);
-    SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
-    if (Base.getOpcode() == ISD::FrameIndex) {
-      int FI = cast<FrameIndexSDNode>(Base)->getIndex();
-      Off = CurDAG->getTargetFrameIndex(FI, MVT::i64);
-      Base = CurDAG->getRegister(RM::R18, MVT::i64);
-    } else if (ImmOff) {
-      Off = CurDAG->getTargetConstant(ImmOff, DL, MVT::i64);
-    }
+    FoldMemAddress(N->getOperand(1), NodeOff, FoldedBase, ImmOff);
+    SDValue Base, Off;
+    MaterializeMemOperands(FoldedBase, ImmOff,
+                           (unsigned)(MemVT.getSizeInBits() / 8), Base, Off);
     SDValue Ops[] = {Off, Base, N->getOperand(0)};
     EVT ResTys[] = {N->getValueType(0), MVT::Other};
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, ResTys, Ops));
@@ -513,17 +560,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     int64_t NodeOff = 0;
     if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(3)))
       NodeOff = C->getSExtValue();
-    SDValue Base;
+    SDValue FoldedBase;
     int64_t ImmOff;
-    FoldMemAddress(N->getOperand(2), NodeOff, Base, ImmOff);
-    SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
-    if (Base.getOpcode() == ISD::FrameIndex) {
-      int FI = cast<FrameIndexSDNode>(Base)->getIndex();
-      Off = CurDAG->getTargetFrameIndex(FI, MVT::i64);
-      Base = CurDAG->getRegister(RM::R18, MVT::i64);
-    } else if (ImmOff) {
-      Off = CurDAG->getTargetConstant(ImmOff, DL, MVT::i64);
-    }
+    FoldMemAddress(N->getOperand(2), NodeOff, FoldedBase, ImmOff);
+    SDValue Base, Off;
+    MaterializeMemOperands(FoldedBase, ImmOff,
+                           (unsigned)(MemVT.getSizeInBits() / 8), Base, Off);
     SDValue Ops[] = {Off, Base, N->getOperand(1), N->getOperand(0)};
     EVT ResTys[] = {MVT::Other};
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, ResTys, Ops));
