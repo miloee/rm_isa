@@ -117,3 +117,11 @@
 7. `getEffectiveRelocModel/getEffectiveCodeModel` 需包含对应头文件。
 
 为保 M1，CodeGen 仍未接入 CMake；llvm-mc 重新验证通过。
+
+## 十二、llc 里程碑与分支阻塞（2026-12-03）
+
+- ✅ llc 构建成功（适配 SelectionDAGISelLegacy、RegisterInfo TARGET_DESC、SubtargetInfo CTOR/TARGET_DESC、AsmPrinter 注册）。
+- ✅ 无分支叶子函数端到端：llc 输出 add r21, r21, r22; ret，模拟器执行 f(3,4)=7 通过（tools/run-llc-add.mjs）。
+- ✅ 分支 ISel：BR_CC→B2、BR→B，MBB 操作数进 MC lowering。
+- ❌ 阻塞：带分支函数在 AsmPrinter 崩溃——分支目标以 MCSymbol 表达式出现，但 MCTargetDesc 没有 fixup/重定位支持（RMFixupKinds 为空、ELFObjectWriter getRelocType 恒 0）。
+- 下一步（同时是 M4 的前置）：实现 B1/B2/J 的 PC 相对 fixup（kinds + 发射器 + AsmBackend.applyFixup + ELF reloc type），再回到 load/store/调用。
