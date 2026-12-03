@@ -232,7 +232,9 @@ struct Sim {
   Sim() : mem(kMemSize, 0) {}
 
   inline void checkMem(uint64_t addr, unsigned n) const {
-    if (addr + n > kMemSize) {
+    // 注意：addr 来自 64 位寄存器，可能是"负数"（极大 uint64）。用 addr+n 判断会溢出回绕，
+    // 必须拆成两个比较，否则非法访问会静默越界写堆（UB）。
+    if (addr > kMemSize || n > kMemSize - addr) {
       std::fprintf(stderr, "rmsim: bad memory access addr=0x%llx size=%u\n",
                    (unsigned long long)addr, n);
       std::exit(3);

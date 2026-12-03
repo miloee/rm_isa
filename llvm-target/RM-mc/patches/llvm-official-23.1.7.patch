@@ -1,0 +1,197 @@
+diff -ruN of-before/llvm/CMakeLists.txt of-after/llvm/CMakeLists.txt
+--- of-before/llvm/CMakeLists.txt	2026-12-03 22:50:21.375988957 +0800
++++ of-after/llvm/CMakeLists.txt	2026-12-03 22:50:21.375988957 +0800
+@@ -631,6 +631,7 @@
+   CSKY
+   DirectX
+   M68k
++  RM
+   Xtensa
+ )
+ 
+diff -ruN of-before/llvm/include/llvm/BinaryFormat/ELF.h of-after/llvm/include/llvm/BinaryFormat/ELF.h
+--- of-before/llvm/include/llvm/BinaryFormat/ELF.h	2026-12-03 22:50:21.412655613 +0800
++++ of-after/llvm/include/llvm/BinaryFormat/ELF.h	2026-12-03 22:50:21.412655613 +0800
+@@ -325,6 +325,7 @@
+   EM_VE = 251,            // NEC SX-Aurora VE
+   EM_CSKY = 252,          // C-SKY 32-bit processor
+   EM_LOONGARCH = 258,     // LoongArch
++  EM_RM = 0x4D52,         // RISC-V MILO (RM), custom machine id
+ };
+ 
+ // Object file classes.
+@@ -1098,6 +1099,11 @@
+   EF_XTENSA_XT_LIT = 0x00000200,
+ };
+ 
++// ELF Relocation types for RM
++enum {
++#include "ELFRelocs/RM.def"
++};
++
+ // ELF Relocation types for Xtensa
+ enum {
+ #include "ELFRelocs/Xtensa.def"
+diff -ruN of-before/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def of-after/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def
+--- of-before/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def	1970-01-01 08:00:00.000000000 +0800
++++ of-after/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def	2026-12-03 22:50:21.421822274 +0800
+@@ -0,0 +1,35 @@
++//===- RM.def - RM ELF relocation types -----------------------*- C++ -*-===//
++//
++// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
++// See https://llvm.org/LICENSE.txt for license information.
++// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
++//
++//===----------------------------------------------------------------------===//
++//
++// RM (RISC-V MILO) relocation types, encoding spec v1.3.1 / RM ABI v1.
++//
++// Encodings are little-endian, 32-bit fixed-length instructions, ELF64.
++// "P" is the address of the relocated field, "S" the symbol value and "A" the
++// addend.  Control transfers are 4-byte aligned and store disp/4.
++//
++// The absolute address of a symbol is materialised by
++//   lu12i rd, hi ; addi rd, rd, lo1 ; addi rd, rd, lo2 ; addi rd, rd, lo3
++// (see RMFixupKinds.h); R_RM_HI18 computes hi and R_RM_LO11_{1,2,3} split the
++// residual lo = (S + A) - (hi << 12) into three signed-11-bit chunks.
++//
++//===----------------------------------------------------------------------===//
++
++#ifndef ELF_RELOC
++#error "ELF_RELOC must be defined"
++#endif
++
++ELF_RELOC(R_RM_NONE,       0)
++ELF_RELOC(R_RM_PCREL_12,   1) // BRANCH/BT off12 = (S + A - P) / 4
++ELF_RELOC(R_RM_PCREL_21,   2) // JAL off21       = (S + A - P) / 4
++ELF_RELOC(R_RM_PCREL_15,   3) // JALR imm15      = (S + A - P)
++ELF_RELOC(R_RM_32,         4) // absolute 32-bit data
++ELF_RELOC(R_RM_64,         5) // absolute 64-bit data
++ELF_RELOC(R_RM_HI18,       6) // LU12I/AUIPC imm18 = (S + A + 2048) >> 12
++ELF_RELOC(R_RM_LO11_1,     7) // ADDI imm11 = lo / 3
++ELF_RELOC(R_RM_LO11_2,     8) // ADDI imm11 = (lo - lo1) / 2
++ELF_RELOC(R_RM_LO11_3,     9) // ADDI imm11 = lo - lo1 - lo2
+diff -ruN of-before/llvm/include/llvm/TargetParser/Triple.h of-after/llvm/include/llvm/TargetParser/Triple.h
+--- of-before/llvm/include/llvm/TargetParser/Triple.h	2026-12-03 22:50:21.385155622 +0800
++++ of-after/llvm/include/llvm/TargetParser/Triple.h	2026-12-03 22:50:21.385155622 +0800
+@@ -114,7 +114,8 @@
+     renderscript32, // 32-bit RenderScript
+     renderscript64, // 64-bit RenderScript
+     ve,             // NEC SX-Aurora Vector Engine
+-    LastArchType = ve
++    rm,             // RM (RISC-V MILO) 64-bit
++    LastArchType = rm
+   };
+   enum SubArchType {
+     NoSubArch,
+diff -ruN of-before/llvm/lib/Object/ELF.cpp of-after/llvm/lib/Object/ELF.cpp
+--- of-before/llvm/lib/Object/ELF.cpp	2026-12-03 22:50:21.412655613 +0800
++++ of-after/llvm/lib/Object/ELF.cpp	2026-12-03 22:50:21.421822274 +0800
+@@ -97,6 +97,13 @@
+       break;
+     }
+     break;
++  case ELF::EM_RM:
++    switch (Type) {
++#include "llvm/BinaryFormat/ELFRelocs/RM.def"
++    default:
++      break;
++    }
++    break;
+   case ELF::EM_PPC:
+     switch (Type) {
+ #include "llvm/BinaryFormat/ELFRelocs/PowerPC.def"
+diff -ruN of-before/llvm/lib/TargetParser/TargetDataLayout.cpp of-after/llvm/lib/TargetParser/TargetDataLayout.cpp
+--- of-before/llvm/lib/TargetParser/TargetDataLayout.cpp	2026-12-03 22:50:21.403488947 +0800
++++ of-after/llvm/lib/TargetParser/TargetDataLayout.cpp	2026-12-03 22:50:21.403488947 +0800
+@@ -554,6 +554,8 @@
+ 
+ std::string Triple::computeDataLayout(StringRef ABIName) const {
+   switch (getArch()) {
++  case Triple::rm:
++    return "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128";
+   case Triple::arm:
+   case Triple::armeb:
+   case Triple::thumb:
+diff -ruN of-before/llvm/lib/TargetParser/Triple.cpp of-after/llvm/lib/TargetParser/Triple.cpp
+--- of-before/llvm/lib/TargetParser/Triple.cpp	2026-12-03 22:50:21.394322283 +0800
++++ of-after/llvm/lib/TargetParser/Triple.cpp	2026-12-03 22:50:21.394322283 +0800
+@@ -78,6 +78,8 @@
+     return "kalimba";
+   case lanai:
+     return "lanai";
++  case rm:
++    return "rm";
+   case loongarch32:
+     return "loongarch32";
+   case loongarch64:
+@@ -391,6 +393,8 @@
+     return "kalimba";
+   case lanai:
+     return "lanai";
++  case rm:
++    return "rm";
+   case shave:
+     return "shave";
+   case wasm32:
+@@ -558,6 +562,7 @@
+       .Case("spirv64", spirv64)
+       .Case("kalimba", kalimba)
+       .Case("lanai", lanai)
++      .Case("rm", rm)
+       .Case("shave", shave)
+       .Case("wasm32", wasm32)
+       .Case("wasm64", wasm64)
+@@ -710,6 +715,7 @@
+                  Triple::spirv64)
+           .StartsWith("kalimba", Triple::kalimba)
+           .Case("lanai", Triple::lanai)
++          .Case("rm", Triple::rm)
+           .Case("renderscript32", Triple::renderscript32)
+           .Case("renderscript64", Triple::renderscript64)
+           .Case("shave", Triple::shave)
+@@ -991,6 +997,8 @@
+ 
+ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
+   switch (T.getArch()) {
++  case Triple::rm:
++    return Triple::ELF;
+   case Triple::UnknownArch:
+   case Triple::aarch64:
+   case Triple::aarch64_32:
+@@ -1835,6 +1843,7 @@
+   case llvm::Triple::renderscript64:
+   case llvm::Triple::riscv64:
+   case llvm::Triple::riscv64be:
++  case llvm::Triple::rm:
+   case llvm::Triple::sparcv9:
+   case llvm::Triple::spirv:
+   case llvm::Triple::spir64:
+@@ -1882,6 +1891,9 @@
+ Triple Triple::get32BitArchVariant() const {
+   Triple T(*this);
+   switch (getArch()) {
++  case Triple::rm:
++    T.setArch(UnknownArch);
++    break;
+   case Triple::UnknownArch:
+   case Triple::amdgpu:
+   case Triple::avr:
+@@ -1996,6 +2008,8 @@
+ Triple Triple::get64BitArchVariant() const {
+   Triple T(*this);
+   switch (getArch()) {
++  case Triple::rm:
++    break;
+   case Triple::UnknownArch:
+   case Triple::arc:
+   case Triple::avr:
+@@ -2539,6 +2553,8 @@
+     return ExceptionHandling::DwarfCFI;
+ 
+   switch (getArch()) {
++  case Triple::rm:
++    return ExceptionHandling::DwarfCFI;
+   case Triple::arc:
+   case Triple::csky:
+   case Triple::hexagon:

@@ -191,7 +191,12 @@ class RMAsmParser : public MCTargetAsmParser {
 public:
   RMAsmParser(const MCSubtargetInfo &STI, MCAsmParser &Parser,
               const MCInstrInfo &MII)
-      : MCTargetAsmParser(STI, MII), Parser(Parser) {}
+      : MCTargetAsmParser(STI, MII), Parser(Parser) {
+    // Match the reference RM assembler's data directives.
+    Parser.addAliasForDirective(".word", ".4byte");
+    Parser.addAliasForDirective(".dword", ".8byte");
+    Parser.addAliasForDirective(".half", ".2byte");
+  }
 
   bool parseRegister(MCRegister &Reg, SMLoc &StartLoc,
                      SMLoc &EndLoc) override;

@@ -54,6 +54,7 @@ cmake -S llvm -B "$BUILD_DIR" \
   -DLLVM_BUILD_UTILS=OFF -DLLVM_BUILD_TOOLS=ON
 
 echo "== 4) build llvm-mc, llc, llvm-readobj, llvm-objdump, llvm-objcopy, ld.lld =="
+# The lld target also creates the bin/ld.lld symlink.
 cmake --build "$BUILD_DIR" -j"${JOBS:-$(nproc)}" --target \
-  llvm-mc llc llvm-readobj llvm-objdump llvm-objcopy lld ld.lld
+  llvm-mc llc llvm-readobj llvm-objdump llvm-objcopy lld
 echo "== done: $BUILD_DIR/bin/{llvm-mc,llc,llvm-readobj,llvm-objdump,llvm-objcopy,ld.lld} =="

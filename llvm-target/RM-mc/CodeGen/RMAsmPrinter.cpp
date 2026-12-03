@@ -1,5 +1,6 @@
 //===- RMAsmPrinter.cpp - RM Assembly Printer --------------*- C++ -*-===//
 #include "RMAsmPrinter.h"
+#include "MCTargetDesc/RMMCTargetDesc.h"
 #include "RM.h"
 #include "RMMCInstLower.h"
 #include <string>

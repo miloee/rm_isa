@@ -18,9 +18,9 @@
 | M2 CodeGen（整数） | ✅ | `run-llc-{add,branch,mem,loop,call}` **5/5 PASS** |
 | M3 浮点 lowering | ✅ 首轮 | `run-llc-fp` **11/11**、`run-llc-fp16` **4/4**（f32/f64/f16/bf16，统一寄存器；fmuladd=fmul+fadd） |
 | rmcc + 基准 | ✅ | dhrystone（should-be 全对）、CoreMark（**Correct operation validated**，CRC 匹配）、Linpack（**info=0 norm=1.945618**） |
-| M4 ELF + lld | 🔄 | 重定位模型/`R_RM_*`/lld `Arch/RM.cpp` 实现中（子代理） |
-| 正式 LLVM 23.1.7 | 🔄 | 官方源码下载/移植/构建中（子代理） |
-| Spike(RM) 模拟器 | 🔄 | `riscv-isa-sim/rm/` 模块化实现中（子代理） |
+| M4 ELF + lld | ✅（基本链路） | `llc/llvm-mc -filetype=obj → ld.lld -m elf64rm → EM_RM ELF → spike-rm` 已跑通（exit/寄存器正确；全局地址 AUIPC+addi×3 重定位已工作） |
+| 正式 LLVM 23.1.7 | 🔄 | 官方源码 tarball 已下载解压（/home/milo/rvv-alt/llvm-official），移植/构建中 |
+| Spike(RM) 模拟器 | ✅ | 模块化 `rm/`（12 文件，复用 Spike sim_t/HTIF/ELF）；差分 **305/305 PASS**（284 逐指令 + 16 llc + 5 手写）；ELF 链路 A/B 通过；22.8 Msteps/s |
 | M5 DWARF/差分/生产化 | ⏳ | 待 M4 |
 | M6 Linux 用户态 | ⏳ | 待 M5 |
 
@@ -55,3 +55,9 @@ node RM-Tools/utils/test-asm-v13.cjs   # 338/338
 - `llvm.fma` 仍走 libcall（`llvm.fmuladd` 已展开为 fmul+fadd）；NaN/无序比较与 fcsr 舍入未细化；
 - M4 的符号地址物化采用 AUIPC+addi×3 固定 4 指令序列，需 lld 协同打补丁；
 - 旧编码资产（旧 `.s/.img`、`iss.cjs` 基准）仅存档，不作为验收依据。
+
+## 2026-12-03 深夜补充验证
+
+- **spike-rm**（Spike 框架正式模拟器）：独立复跑 `bash _tools/spike-rm/run-diff-all.sh` → **PASS=305 FAIL=0**；`_tools/spike-rm/check-elf-link.sh` → 两条 ELF 链路都通过（llvm-mc/llc 目标文件 → `ld.lld -m elf64rm` → `rm-spike` 执行，退出码/寄存器与 rmsim 一致）。
+- **M4 全局地址重定位**：手写 `startup.s + helper.ll(@value 全局变量)` → 链接 → spike-rm 执行，结果 `r21=0x2a(42)`、`r0=0x29`（读到的全局值 41）— AUIPC+addi×3 四指令序列的 lld 重定位正确。
+- **rmsim 修复**：`checkMem` 的 `addr+n` 溢出回绕导致负数地址静默越界写堆（UB），改为 `addr > size || n > size-addr`；重建后 `--check-encoding` 300/300。

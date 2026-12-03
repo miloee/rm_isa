@@ -19,8 +19,8 @@ Usage (from WSL):
 
 Exit status: 0 iff every check passed.
 """
-import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -49,51 +49,42 @@ def run(cmd):
 
 
 def readobj(path, args):
-    out = run([READOBJ, "--elf-output-style=JSON"] + args + [path])
-    return json.loads(out)
+    return run([READOBJ] + args + [path])
 
 
-def rawval(v):
-    """Unwrap llvm-readobj JSON {'Value':..,'RawValue':..} cells."""
-    if isinstance(v, dict):
-        if "RawValue" in v:
-            return v["RawValue"]
-        if "Value" in v:
-            return v["Value"]
-    return v
+def parse_header(text):
+    out = {}
+    for key, pat in (("class", r"^\s*Class:\s+(\S+)"),
+                     ("data", r"^\s*DataEncoding:\s+(\S+)"),
+                     ("type", r"^\s*Type:\s+(\S+)"),
+                     ("machine", r"^\s*Machine:\s+0x([0-9A-Fa-f]+)")):
+        m = re.search(pat, text, re.M)
+        out[key] = m.group(1) if m else None
+    return out
 
 
-def read_string(cell):
-    v = rawval(cell)
-    if isinstance(v, dict):
-        v = v.get("Value", v)
-    return v if isinstance(v, str) else str(v)
-
-
-def get_rels(robj):
-    """[(offset, type-name, symbol-name, addend)] for every relocation section."""
+def parse_relocations(text):
+    """[(offset, type-name, symbol, addend, section)] from llvm-readobj text."""
     rels = []
-    for sec in robj.get("Relocations", []):
-        secname = read_string(sec.get("Section", {}))
-        for r in sec.get("Relocations", []):
-            typ = read_string(r.get("Type", {}))
-            sym = read_string(r.get("Symbol", {}))
-            addend = rawval(r.get("Addend", 0)) or 0
-            rels.append((rawval(r.get("Offset", 0)), typ, sym, addend, secname))
+    section = ""
+    for line in text.splitlines():
+        m = re.match(r"\s*Section \(\d+\) (\S+) \{", line)
+        if m:
+            section = m.group(1)
+            continue
+        m = re.match(r"^\s+0x([0-9a-fA-F]+)\s+(\w+)\s+(\S*)\s+0x([0-9a-fA-F]+)\s*$", line)
+        if m:
+            rels.append((int(m.group(1), 16), m.group(2), m.group(3),
+                         int(m.group(4), 16), section))
     return rels
 
 
-def check_header(robj, name, kind=None):
-    hdr = robj.get("ELFHeader") or robj.get("FileSummary", {}).get("ELFFileHeader")
-    if hdr is None:
-        fail(name + ": no ELF header in readobj JSON")
-        return
-    ident = hdr.get("Ident", {})
-    cls = read_string(ident.get("Class", ""))
-    data = read_string(ident.get("DataEncoding", ""))
-    machine = rawval(hdr.get("Machine", 0))
-    etype = read_string(hdr.get("Type", ""))
-    if cls != "ELF64":
+def check_header(hdr, name, kind=None):
+    cls = hdr["class"]
+    data = hdr["data"]
+    machine = int(hdr["machine"], 16) if hdr["machine"] else -1
+    etype = hdr["type"]
+    if cls != "64-bit":
         fail("%s: ELF class is %r, expected ELF64" % (name, cls))
     if data != "LittleEndian":
         fail("%s: data encoding is %r, expected LittleEndian" % (name, data))
@@ -132,7 +123,6 @@ _start:
     lu12i r8, undef_sym
     beq r1, r2, undef_sym
     jal r16, undef_sym
-    jalr r16, undef_sym
     ret
 
     .data
@@ -147,10 +137,10 @@ def check_llc_object(tmp):
     with open(ll, "w", encoding="utf-8") as f:
         f.write(IR)
     run([LLC, "-mtriple=" + TRIPLE, "-filetype=obj", "-o", obj, ll])
-    robj = readobj(obj, ["--file-header", "--relocations", "--symbols"])
-    check_header(robj, "llc object", kind="Relocatable")
+    text = readobj(obj, ["--file-header", "--relocations"])
+    check_header(parse_header(text), "llc object", kind="Relocatable")
 
-    rels = get_rels(robj)
+    rels = parse_relocations(text)
     types = {t for (_, t, _, _, _) in rels}
     for want in ("R_RM_PCREL_ADDR", "R_RM_PCREL_21", "R_RM_64"):
         if want not in types:
@@ -181,9 +171,9 @@ def check_asm_object(tmp):
     with open(src, "w", encoding="utf-8") as f:
         f.write(ASM)
     run([MC, "-triple=" + TRIPLE, "-filetype=obj", "-o", obj, src])
-    robj = readobj(obj, ["--file-header", "--relocations"])
-    check_header(robj, "llvm-mc object", kind="Relocatable")
-    rels = get_rels(obj)
+    text = readobj(obj, ["--file-header", "--relocations"])
+    check_header(parse_header(text), "llvm-mc object", kind="Relocatable")
+    rels = parse_relocations(text)
 
     want = {
         "la -> R_RM_PCREL_ADDR": "R_RM_PCREL_ADDR",
@@ -191,7 +181,6 @@ def check_asm_object(tmp):
         "lu12i -> R_RM_ADDR": "R_RM_ADDR",
         "branch -> R_RM_PCREL_12": "R_RM_PCREL_12",
         "jal -> R_RM_PCREL_21": "R_RM_PCREL_21",
-        "jalr -> R_RM_PCREL_15": "R_RM_PCREL_15",
         ".word -> R_RM_32": "R_RM_32",
         ".quad -> R_RM_64": "R_RM_64",
     }

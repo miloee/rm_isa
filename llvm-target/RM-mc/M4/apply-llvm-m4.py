@@ -74,7 +74,20 @@ edit("lld/ELF/Target.cpp",
      "  case EM_RM:\n    return setRMTargetInfo(ctx);",
      "return setRMTargetInfo(ctx);")
 
-# --- 5. lld/ELF/CMakeLists.txt: compile Arch/RM.cpp ---
+# --- 5. llvm/include/llvm/Object/ELFObjectFile.h: arch + format name ---
+edit("llvm/include/llvm/Object/ELFObjectFile.h",
+     '    case ELF::EM_RISCV:\n      return (IsLittleEndian ? "elf64-littleriscv" : "elf64-bigriscv");',
+     '    case ELF::EM_RISCV:\n      return (IsLittleEndian ? "elf64-littleriscv" : "elf64-bigriscv");\n'
+     '    case ELF::EM_RM:\n      return "elf64-rm";',
+     '"elf64-rm"')
+
+edit("llvm/include/llvm/Object/ELFObjectFile.h",
+     "  case ELF::EM_S390:\n    return Triple::systemz;",
+     "  case ELF::EM_RM:\n    return Triple::rm;\n"
+     "  case ELF::EM_S390:\n    return Triple::systemz;",
+     "return Triple::rm;")
+
+# --- 6. lld/ELF/CMakeLists.txt: compile Arch/RM.cpp ---
 edit("lld/ELF/CMakeLists.txt",
      "  Arch/RISCV.cpp\n",
      "  Arch/RISCV.cpp\n  Arch/RM.cpp\n",
