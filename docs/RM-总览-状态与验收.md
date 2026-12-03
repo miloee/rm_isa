@@ -5,8 +5,8 @@
 | 项 | 决策/现状 |
 |---|---|
 | ISA | RM 编码规范 **v1.3.1**（4 位 major：bit0 长度 + 3 位 class，payload 28 位，300 条指令） |
-| LLVM | 正式基线目标 = **官方 release `llvmorg-23.1.7`**（迁移中；当前快照 23.0.0git 仅作过渡） |
-| 模拟器 | 正式基线 = **Spike 框架**（模块化多文件，迁移中）；`RM-Tools/sim/rmsim` 降级为快速 oracle |
+| LLVM | **官方 release `llvmorg-23.1.7`**（✅ 已构建并通过全部验收；23.0.0git 快照保留为可选对照） |
+| 模拟器 | **Spike 框架正式模拟器**（✅ `rm-spike`，模块化 12 文件，复用 sim_t/HTIF/ELF）；`rmsim` 为快速 oracle |
 | 汇编器 | `RM-Tools/asm.mjs`（v1.3，支持任意 64 位 `li/la`、伪指令/别名） |
 | C 编译器 | `RM-Compiler/rmcc.mjs` 已迁移 v1.3（三基准通过） |
 
@@ -18,9 +18,9 @@
 | M2 CodeGen（整数） | ✅ | `run-llc-{add,branch,mem,loop,call}` **5/5**、`run-llc-global`（全局变量 store/load → lld → spike-rm）**PASS** |
 | M3 浮点 lowering | ✅ 首轮 | `run-llc-fp` **11/11**、`run-llc-fp16` **4/4**（f32/f64/f16/bf16，统一寄存器；fmuladd=fmul+fadd） |
 | rmcc + 基准 | ✅ | dhrystone（should-be 全对）、CoreMark（**Correct operation validated**，CRC 匹配）、Linpack（**info=0 norm=1.945618**） |
-| M4 ELF + lld | ✅（基本链路） | `llc/llvm-mc -filetype=obj → ld.lld -m elf64rm → EM_RM ELF → spike-rm` 已跑通（exit/寄存器正确；全局地址 AUIPC+addi×3 重定位已工作） |
-| 正式 LLVM 23.1.7 | 🔄 | 官方源码 tarball 已下载解压（/home/milo/rvv-alt/llvm-official），移植/构建中 |
-| Spike(RM) 模拟器 | ✅ | 模块化 `rm/`（12 文件，复用 Spike sim_t/HTIF/ELF）；差分 **305/305 PASS**（284 逐指令 + 16 llc + 5 手写）；ELF 链路 A/B 通过；22.8 Msteps/s |
+| M4 ELF + lld | ✅ | `check-elf-v13.py`（R_RM_64/PCREL_21/PCREL_ADDR/PCREL_12/ADDR/32 全部正确）+ `check-link-v13.sh`（`ld.lld -m elf64rm` 链接、地址物化补丁、运行输出 OK） |
+| 正式 LLVM 23.1.7 | ✅ | `/home/milo/rvv-alt/llvm-official/build-official`（llc/llvm-mc/llvm-readobj/llvm-objdump/llvm-objcopy/ld.lld）；M1 300/300、M2 5/5、M3 11/11+4/4、M4 检查全过 |
+| Spike(RM) 模拟器 | ✅ | 模块化 `rm/`（12 文件，复用 Spike sim_t/HTIF/ELF）；差分 **305/305 PASS**；ELF 链路 A/B 通过；22.8 Msteps/s |
 | M5 DWARF/差分/生产化 | ⏳ | 待 M4 |
 | M6 Linux 用户态 | ⏳ | 待 M5 |
 
@@ -62,3 +62,26 @@ node RM-Tools/utils/test-asm-v13.cjs   # 338/338
 - **spike-rm**（Spike 框架正式模拟器）：独立复跑 `bash _tools/spike-rm/run-diff-all.sh` → **PASS=305 FAIL=0**；`_tools/spike-rm/check-elf-link.sh` → 两条 ELF 链路都通过（llvm-mc/llc 目标文件 → `ld.lld -m elf64rm` → `rm-spike` 执行，退出码/寄存器与 rmsim 一致）。
 - **M4 全局地址重定位**：手写 `startup.s + helper.ll(@value 全局变量)` → 链接 → spike-rm 执行，结果 `r21=0x2a(42)`、`r0=0x29`（读到的全局值 41）— AUIPC+addi×3 四指令序列的 lld 重定位正确。
 - **rmsim 修复**：`checkMem` 的 `addr+n` 溢出回绕导致负数地址静默越界写堆（UB），改为 `addr > size || n > size-addr`；重建后 `--check-encoding` 300/300。
+
+## 官方基线验收矩阵（2026-12-03 深夜，全部在 llvmorg-23.1.7 上复跑）
+
+| 检查 | 命令（默认已指向官方构建） | 结果 |
+|---|---|---|
+| M1 编码 | `python3 _tools/check-encodings-v13.py` | **300/300 PASS** |
+| M1 往返 | `python3 _tools/check-roundtrip-v13.py` | **300/300 PASS**（助记符精确） |
+| M2 | `run-llc-{add,branch,mem,loop,call}.mjs` | **5/5 PASS**（call r21=43） |
+| M3 | `run-llc-fp.mjs` / `run-llc-fp16.mjs` | **11/11** / **4/4 PASS** |
+| M2 全局变量 | `run-llc-global.mjs`（llc+ld.lld+spike-rm） | **PASS**（42 往返） |
+| M4 目标文件 | `python3 _tools/check-elf-v13.py` | **ALL PASS**（llc 3 个 + llvm-mc 8 个重定位类型正确） |
+| M4 链接 | `bash _tools/check-link-v13.sh` | **ALL PASS**（EM_RM ET_EXEC、地址物化补丁、rmsim 输出 OK） |
+| Spike 模拟器差分 | `bash _tools/spike-rm/run-diff-all.sh` | **305/305 PASS** |
+| 旧树对照 | 快照 `build-rm`（23.0.0git）仍可显式指定 | 全部同样通过 |
+
+## 官方构建信息
+
+- 版本：LLVM **23.1.7**（tag `llvmorg-23.1.7`，target commit `6532c21545b74e8dbc62183785d397da73e2442e`）；
+- 源码：`/home/milo/rvv-alt/llvm-official/llvm-project-23.1.7.src`（tarball sha256 `dad1251b…923c`，TUNA 镜像获取）；
+- 构建：`/home/milo/rvv-alt/llvm-official/build-official`（X86;RM + lld，Release，make -j16）；
+- 核心补丁：`llvm-target/RM-mc/patches/llvm-official-23.1.7.patch`（Triple/DataLayout/CMake/ELF EM_RM/RM.def/ELF.cpp/ELFObjectFile.h）；
+- 重建脚本：`llvm-target/RM-mc/build-official-23.1.7.sh`（目标）与 `build-rm-lld.sh`（含 lld）；
+- 源码兼容：`GET_CALLING_CONV_IMPL`（23.1.7 需要）与 `llvm/ADT/Twine.h` include。
