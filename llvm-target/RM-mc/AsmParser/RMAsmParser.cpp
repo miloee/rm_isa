@@ -1,4 +1,23 @@
 //===- RMAsmParser.cpp - Parse RM assembly -----------------*- C++ -*-===//
+//
+// MC-layer assembler for the RM v1.3.1 encoding.  Mnemonics and operand
+// shapes come from the TableGen-generated matcher (RMInstrInfo.td); this file
+// adds register parsing (rN/fN/sp/ra/ABI names), memory operands and the
+// pseudo-instruction/alias expansions listed in spec section 4:
+//
+//   bgt/ble/bgtu/bleu  -> blt/bge/bltu/bgeu with rs1/rs2 swapped
+//   fgt.*/fge.*        -> flt.*/fle.* with the two fp sources swapped
+//   fne.*              -> feq.* followed by "xori rd, rd, 1"
+//   j/b                -> jal r0, target
+//   call/bl            -> jal ra, target
+//   jr rs              -> jalr r0, rs, 0
+//   ret                -> jalr r0, ra, 0
+//   nop                -> addi r0, r0, 0
+//   fld/fsd/flw/fsw/flh/fsh/flb8/fsb8 -> ld/sd/lw/sw/lh/sh/lb/sb
+//   fmv.*              -> mv
+//   li imm             -> lu12i + addi sequence
+//
+//===----------------------------------------------------------------------===//
 
 #include "MCTargetDesc/RMMCTargetDesc.h"
 #include "TargetInfo/RMTargetInfo.h"
@@ -20,6 +39,7 @@
 #include "llvm/MC/TargetRegistry.h"
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/Support/SMLoc.h"
 
 using namespace llvm;
@@ -31,11 +51,38 @@ static MCRegister MatchRegisterName(StringRef Name);
 
 namespace {
 
+// ABI register names (same numbering as RM-Tools/asm.mjs).
+static int abiRegNum(StringRef Name) {
+  if (Name == "ra") return 16;
+  if (Name == "fp") return 17;
+  if (Name == "sp") return 18;
+  if (Name == "gp") return 19;
+  if (Name == "tp") return 20;
+  struct Pair { const char *Prefix; int Base; int Count; };
+  static const Pair Pairs[] = {
+      {"a", 21, 8}, {"t", 29, 15}, {"s", 44, 16}};
+  for (const Pair &P : Pairs) {
+    if (Name.size() <= strlen(P.Prefix))
+      continue;
+    if (!Name.starts_with(P.Prefix))
+      continue;
+    unsigned long long Idx = 0;
+    if (Name.drop_front(strlen(P.Prefix)).getAsInteger(10, Idx))
+      continue;
+    if (Idx < static_cast<unsigned long long>(P.Count))
+      return P.Base + static_cast<int>(Idx);
+  }
+  if (Name == "t15") return 60;
+  if (Name == "t16") return 61;
+  if (Name == "t17") return 62;
+  return -1;
+}
+
 class RMOperand : public MCParsedAsmOperand {
   enum KindTy { Token, Register, Immediate } Kind;
   SMLoc StartLoc, EndLoc;
   StringRef TokenStr;
-  MCRegister Reg = 0;
+  MCRegister Reg = MCRegister::NoRegister;
   const MCExpr *Imm = nullptr;
 
 public:
@@ -60,9 +107,23 @@ public:
 
   void print(raw_ostream & /*OS*/, const MCAsmInfo & /*MAI*/) const override {}
 
-  bool isGPR() const { return isReg() && Reg >= RM::R0 && Reg <= RM::R63; }
+  bool isGPR() const {
+    return isReg() && (Reg == RM::SP || Reg == RM::RA ||
+                       (Reg >= RM::R0 && Reg <= RM::R63));
+  }
   bool isFPR() const { return isReg() && Reg >= RM::F0 && Reg <= RM::F63; }
   bool isCReg() const { return isReg() && Reg >= RM::C0 && Reg <= RM::C15; }
+
+  // The "zimm" form of csrrwi/csrrsi/csrrci accepts both a 6-bit immediate and
+  // a register from the unified register file (whose number is the zimm).
+  bool isZImm6() const { return isImm() || isGPR(); }
+
+  unsigned regEncoding() const {
+    if (Reg == RM::SP) return 18;
+    if (Reg == RM::RA) return 16;
+    if (Reg >= RM::R0 && Reg <= RM::R63) return Reg.id() - RM::R0;
+    return Reg.id();
+  }
 
   void addRegOperands(MCInst &Inst, unsigned N) const {
     assert(N == 1 && "Invalid operand count");
@@ -78,7 +139,15 @@ public:
     if (const MCConstantExpr *CE = dyn_cast<MCConstantExpr>(Imm))
       Inst.addOperand(MCOperand::createImm(CE->getValue()));
     else
-      Inst.addOperand(MCOperand::createExpr(Imm));  // 符号地址（分支目标等）
+      Inst.addOperand(MCOperand::createExpr(Imm)); // symbol / label target
+  }
+
+  void addZImm6Operands(MCInst &Inst, unsigned N) const {
+    assert(N == 1 && "Invalid operand count");
+    if (isImm())
+      addImmOperands(Inst, N);
+    else
+      Inst.addOperand(MCOperand::createImm(regEncoding()));
   }
 
   static std::unique_ptr<RMOperand> createToken(StringRef Str, SMLoc S) {
@@ -100,10 +169,19 @@ public:
   }
 };
 
+} // end anonymous namespace
+
+namespace {
+
 class RMAsmParser : public MCTargetAsmParser {
   MCAsmParser &Parser;
 
+  // fne.* expands to feq.* followed by "xori rd, rd, 1".
+  bool PendingPostXori = false;
+
   bool parseOperand(OperandVector &Operands);
+  void emitLi(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc);
+  void emitXori(MCStreamer &Out, MCRegister Rd);
 
   // Auto-generated instruction matching functions.
 #define GET_ASSEMBLER_HEADER
@@ -124,7 +202,6 @@ public:
                                OperandVector &Operands, MCStreamer &Out,
                                uint64_t &ErrorInfo,
                                bool MatchingInlineAsm) override;
-
 };
 
 } // end anonymous namespace
@@ -144,15 +221,22 @@ ParseStatus RMAsmParser::tryParseRegister(MCRegister &Reg, SMLoc &StartLoc,
   StartLoc = Tok.getLoc();
   EndLoc = Tok.getEndLoc();
   StringRef Name = Tok.getIdentifier();
-  // ADR-001：fN 是 rN 的别名（统一寄存器文件）
+
+  // ABI aliases first (ra/fp/sp/gp/tp/a*/t*/s*).
   std::string Alias;
-  if (Name.size() > 1 && Name[0] == 'f') {
+  int Abi = abiRegNum(Name);
+  if (Abi >= 0) {
+    Alias = "r" + std::to_string(Abi);
+  } else if (Name.size() > 1 && Name[0] == 'f') {
+    // ADR-001: fN is an alias of rN (unified 64-register file).
     unsigned long long Idx = 0;
     if (!Name.drop_front(1).getAsInteger(10, Idx)) {
       Alias = "r" + std::to_string(Idx);
-      Name = Alias;
     }
   }
+  if (!Alias.empty())
+    Name = Alias;
+
   Reg = MatchRegisterName(Name);
   if (!Reg)
     return ParseStatus::NoMatch;
@@ -163,38 +247,23 @@ ParseStatus RMAsmParser::tryParseRegister(MCRegister &Reg, SMLoc &StartLoc,
 bool RMAsmParser::parseOperand(OperandVector &Operands) {
   const AsmToken &Tok = Parser.getTok();
   if (Tok.is(AsmToken::Identifier)) {
-    StringRef NameStr = Tok.getIdentifier();
-    // movz/movk 的 lslN 修饰符：lsl0/16/32/48 -> 0..3
-    if (NameStr.size() > 3 && NameStr.starts_with("lsl")) {
-      long V = 0;
-      if (!NameStr.drop_front(3).getAsInteger(10, V) && V % 16 == 0 && V <= 48) {
-        SMLoc SL = Tok.getLoc(), EL = Tok.getEndLoc();
-        Parser.Lex();
-        Operands.push_back(RMOperand::createImm(
-            MCConstantExpr::create(V / 16, getContext()), SL, EL));
-        return false;
-      }
-    }
     MCRegister Reg;
     SMLoc S, E;
     if (tryParseRegister(Reg, S, E).isSuccess()) {
       Operands.push_back(RMOperand::createReg(Reg, S, E));
       return false;
     }
-    // 分支目标等符号表达式（例如 .LBB0_1）
-    {
-      const MCExpr *Expr = nullptr;
-      SMLoc S = Tok.getLoc();
-      SMLoc E2 = Tok.getEndLoc();
-      if (Parser.parseExpression(Expr, E2))
-        return true;
-      Operands.push_back(RMOperand::createImm(Expr, S, E2));
-      return false;
-    }
+    // Symbolic expression (e.g. branch target .LBB0_1).
+    const MCExpr *Expr = nullptr;
+    SMLoc SExpr = Tok.getLoc();
+    SMLoc EExpr = Tok.getEndLoc();
+    if (Parser.parseExpression(Expr, EExpr))
+      return true;
+    Operands.push_back(RMOperand::createImm(Expr, SExpr, EExpr));
+    return false;
   }
   if (Tok.is(AsmToken::Integer) || Tok.is(AsmToken::Minus) ||
-      Tok.is(AsmToken::Plus) || Tok.is(AsmToken::LParen) ||
-      Tok.is(AsmToken::Identifier)) {
+      Tok.is(AsmToken::Plus) || Tok.is(AsmToken::LParen)) {
     const MCExpr *Expr = nullptr;
     SMLoc S = Tok.getLoc();
     SMLoc E = Tok.getEndLoc();
@@ -206,10 +275,85 @@ bool RMAsmParser::parseOperand(OperandVector &Operands) {
   return Error(Tok.getLoc(), "unexpected token in operand");
 }
 
+// Map a pseudo/alias mnemonic to its real instruction.  Returns the canonical
+// mnemonic plus the structural fixups the caller has to apply.
 bool RMAsmParser::parseInstruction(ParseInstructionInfo & /*Info*/,
                                    StringRef Name, SMLoc NameLoc,
                                    OperandVector &Operands) {
-  Operands.push_back(RMOperand::createToken(Name, NameLoc));
+  std::string Target(Name);
+
+  enum InsertKind { InsertNone, InsertZero, InsertRA } Insert = InsertNone;
+  bool Swap = false;       // swap the two source operands (bgt/ble/bgtu/bleu)
+  bool SwapFpSrc = false;  // swap the two fp sources (fgt/fge)
+  bool PostXori = false;
+  bool Ret = false;
+  bool JalrZero = false;
+  bool Nop = false;
+
+  auto IsFpFmt = [](StringRef S) {
+    return S == "s" || S == "d" || S == "h" || S == "bf";
+  };
+
+  if (Name == "ret") {
+    Target = "jalr";
+    Ret = true;
+  } else if (Name == "j" || Name == "b") {
+    Target = "jal";
+    Insert = InsertZero;
+  } else if (Name == "call" || Name == "bl") {
+    Target = "jal";
+    Insert = InsertRA;
+  } else if (Name == "jr") {
+    Target = "jalr";
+    Insert = InsertZero;
+    JalrZero = true;
+  } else if (Name == "nop") {
+    Target = "addi";
+    Nop = true;
+  } else if (Name == "li" || Name == "la") {
+    Target = "li";
+  } else if (Name == "fld") {
+    Target = "ld";
+  } else if (Name == "fsd") {
+    Target = "sd";
+  } else if (Name == "flw") {
+    Target = "lw";
+  } else if (Name == "fsw") {
+    Target = "sw";
+  } else if (Name == "flh") {
+    Target = "lh";
+  } else if (Name == "fsh") {
+    Target = "sh";
+  } else if (Name == "flb8") {
+    Target = "lb";
+  } else if (Name == "fsb8") {
+    Target = "sb";
+  } else if (Name.starts_with("fmv.") && Name.size() > 4) {
+    Target = "mv";
+  } else if (Name.starts_with("fne.") && IsFpFmt(Name.drop_front(4))) {
+    Target = ("feq." + Name.drop_front(4)).str();
+    PostXori = true;
+  } else if (Name.starts_with("fgt.") && IsFpFmt(Name.drop_front(4))) {
+    Target = ("flt." + Name.drop_front(4)).str();
+    SwapFpSrc = true;
+  } else if (Name.starts_with("fge.") && IsFpFmt(Name.drop_front(4))) {
+    Target = ("fle." + Name.drop_front(4)).str();
+    SwapFpSrc = true;
+  } else if (Name == "bgt") {
+    Target = "blt";
+    Swap = true;
+  } else if (Name == "ble") {
+    Target = "bge";
+    Swap = true;
+  } else if (Name == "bgtu") {
+    Target = "bltu";
+    Swap = true;
+  } else if (Name == "bleu") {
+    Target = "bgeu";
+    Swap = true;
+  }
+
+  Operands.push_back(RMOperand::createToken(Target, NameLoc));
 
   while (Parser.getLexer().isNot(AsmToken::EndOfStatement)) {
     if (Parser.getLexer().is(AsmToken::Comma)) {
@@ -236,7 +380,104 @@ bool RMAsmParser::parseInstruction(ParseInstructionInfo & /*Info*/,
     if (parseOperand(Operands))
       return true;
   }
+
+  auto PushReg = [&](MCRegister R) {
+    Operands.push_back(RMOperand::createReg(R, NameLoc, NameLoc));
+  };
+  auto PushImm0 = [&]() {
+    Operands.push_back(RMOperand::createImm(
+        MCConstantExpr::create(0, getContext()), NameLoc, NameLoc));
+  };
+
+  if (Ret) {
+    PushReg(MCRegister(RM::R0));
+    PushReg(MCRegister(RM::R16));
+    PushImm0();
+  } else if (Nop) {
+    PushReg(MCRegister(RM::R0));
+    PushReg(MCRegister(RM::R0));
+    PushImm0();
+  } else if (Insert != InsertNone) {
+    MCRegister Rd =
+        Insert == InsertRA ? MCRegister(RM::R16) : MCRegister(RM::R0);
+    Operands.insert(Operands.begin() + 1,
+                    RMOperand::createReg(Rd, NameLoc, NameLoc));
+    if (JalrZero)
+      PushImm0();
+  }
+
+  if (Swap) {
+    if (Operands.size() < 4)
+      return Error(NameLoc, "pseudo instruction expected two source operands");
+    std::swap(Operands[1], Operands[2]);
+  }
+  if (SwapFpSrc) {
+    // fgt/fge: operands are [token, rd, rs1, rs2]; swap only the two fp sources.
+    if (Operands.size() < 4)
+      return Error(NameLoc, "pseudo instruction expected two source operands");
+    std::swap(Operands[2], Operands[3]);
+  }
+
+  PendingPostXori = PostXori;
   return false;
+}
+
+// li/la materialisation: lu12i hi + (up to 3) addi chunks, mirroring the
+// reference assembler (RM-Tools/asm.mjs).
+void RMAsmParser::emitLi(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc) {
+  if (Inst.getNumOperands() != 2 || !Inst.getOperand(0).isReg() ||
+      !Inst.getOperand(1).isImm()) {
+    Error(IDLoc, "li expects a register and a constant immediate");
+    return;
+  }
+  MCRegister Rd = Inst.getOperand(0).getReg();
+  int64_t V = Inst.getOperand(1).getImm();
+
+  auto Emit = [&](unsigned Opc, MCRegister Dst, MCRegister Src, int64_t Imm) {
+    MCInst Tmp;
+    Tmp.setOpcode(Opc);
+    Tmp.addOperand(MCOperand::createReg(Dst));
+    if (Src)
+      Tmp.addOperand(MCOperand::createReg(Src));
+    Tmp.addOperand(MCOperand::createImm(Imm));
+    Out.emitInstruction(Tmp, getSTI());
+  };
+
+  if (V >= -1024 && V <= 1023) {
+    Emit(RM::ADDI, Rd, MCRegister(RM::R0), V);
+    return;
+  }
+
+  // hi = round-to-nearest(V / 4096), residual in [-2048, 2047].
+  int64_t Q = V >= 0 ? V / 4096 : -((-V + 4095) / 4096); // floor(V / 4096)
+  int64_t R = V - Q * 4096;
+  if (R >= 2048) {
+    ++Q;
+    R -= 4096;
+  }
+  if (Q < -0x20000 || Q > 0x1FFFF) {
+    Error(IDLoc, "li immediate out of lu12i/addi range");
+    return;
+  }
+  Emit(RM::LU12I, Rd, MCRegister::NoRegister, Q);
+  while (R > 1023) {
+    Emit(RM::ADDI, Rd, Rd, 1023);
+    R -= 1023;
+  }
+  while (R < -1024) {
+    Emit(RM::ADDI, Rd, Rd, -1024);
+    R += 1024;
+  }
+  Emit(RM::ADDI, Rd, Rd, R);
+}
+
+void RMAsmParser::emitXori(MCStreamer &Out, MCRegister Rd) {
+  MCInst Tmp;
+  Tmp.setOpcode(RM::XORI);
+  Tmp.addOperand(MCOperand::createReg(Rd));
+  Tmp.addOperand(MCOperand::createReg(Rd));
+  Tmp.addOperand(MCOperand::createImm(1));
+  Out.emitInstruction(Tmp, getSTI());
 }
 
 bool RMAsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &Opcode,
@@ -247,14 +488,27 @@ bool RMAsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &Opcode,
   MCInst Inst;
   switch (MatchInstructionImpl(Operands, Inst, ErrorInfo, MatchingInlineAsm)) {
   case Match_Success:
+    if (Inst.getOpcode() == RM::LI) {
+      PendingPostXori = false;
+      emitLi(Inst, Out, IDLoc);
+      Opcode = Inst.getOpcode();
+      return false;
+    }
     Out.emitInstruction(Inst, getSTI());
+    if (PendingPostXori) {
+      PendingPostXori = false;
+      emitXori(Out, Inst.getOperand(0).getReg());
+    }
     Opcode = Inst.getOpcode();
     return false;
   case Match_MissingFeature:
+    PendingPostXori = false;
     return Error(IDLoc, "instruction requires unavailable feature");
   case Match_MnemonicFail:
+    PendingPostXori = false;
     return Error(IDLoc, "unrecognized instruction mnemonic");
   case Match_InvalidOperand: {
+    PendingPostXori = false;
     SMLoc ErrorLoc = IDLoc;
     if (ErrorInfo != ~0U) {
       if (ErrorInfo >= Operands.size())

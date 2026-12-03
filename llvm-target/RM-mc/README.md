@@ -1,44 +1,58 @@
-# RM-mc —— RM 指令集的 LLVM MC 层（M1）
+# RM-mc —— RM 指令集的 LLVM MC 层（M1，编码规范 v1.3.1）
 
-这是 RM 的 **完整 LLVM 官方 target** 的起点：目前实现 MC 层（汇编器），
-已能通过 `llvm-mc -triple=rm` 汇编/反汇编 `RM-Test-Vectors.csv` 里
-**416/416** 条指令：编码逐位一致，反汇编往返 416/416 通过。
+RM 的 LLVM target 起点：实现 **MC 层（汇编器/反汇编器）**，按
+`docs/RM-编码规范-v1.md`（v1.3.1）的 32 位定长布局编码。
 
-> 旧的 `llvm-target/RM/` 是 2026-12-01 放弃的 Lanai 模板骨架，不要混用。
-> 本目录的代码通过 `build-rm-mc.sh` 安装到 WSL LLVM 源码树的 `llvm/lib/Target/RM`。
+当前状态（2026-12-03）：
+
+- 指令字 bit0=0，class=bits[3:1]（8 类），payload=bits[31:4]；
+- `RM-Test-Vectors-v13.csv` **300/300** 条编码逐位一致（`check-encodings-v13.py`）；
+- 300/300 反汇编往返一致，且反汇编助记符与表完全一致（`check-roundtrip-v13.py`）；
+- 31/31 伪指令/别名展开与规范第 4 节一致（`check-pseudo-v13.py`）；
+- CodeGen（llc）可编译并生成汇编（M2/M3 仍待完善，不在 M1 验收内）。
 
 ## 目录
 
 | 路径 | 内容 |
 |---|---|
-| `RM.td` / `RMRegisterInfo.td` / `RMInstrFormats.td` / `RMInstrInfo.td` | TableGen 描述；`RMInstrInfo.td` 由生成器产生 |
-| `utils/gen-rm-instrs.mjs` | 从 `RM-Test-Vectors.csv` 生成 416 条指令定义 |
-| `utils/check-encodings.mjs` | 编码校验器（Node，需在能执行 llvm-mc 的环境里跑；WSL 里请用 `_tools/check-encodings.py`） |
-| `MCTargetDesc/` | MCAsmInfo / InstPrinter / MCCodeEmitter / AsmBackend / ELFObjectWriter / target 注册 |
-| `AsmParser/` | 手写 parser（寄存器、立即数、`imm(base)`、`lslN`），配合 TableGen 生成的 matcher |
-| `TargetInfo/` | `RegisterTarget<Triple::rm>`（"rm" 架构） |
-| `patches/llvm-rm-arch.patch` | 对 LLVM 源码的架构补丁：`Triple::rm`、64 位 ELF DataLayout、实验 target 列表 |
-| `build-rm-mc.sh` | 一键安装 + 配置 + 编译 llvm-mc |
+| `RMInstrFormats.td` | v1.3 格式类：R3 / R2 / R2I / I-ALU / CSEL / CMOV / CSELI / LOAD / STORE / CSR / SYS / U / BRANCH(B2,B1,BT) / JAL / JALR |
+| `RMInstrInfo.td` | **自动生成**（300 条 def + 操作数类型），勿手改 |
+| `utils/gen-rm-instrs.mjs` | 生成器：读 `RM-Test-Vectors-v13-full.csv`，逐条重算编码并断言与 CSV 一致，失败即非零退出 |
+| `MCTargetDesc/` | MCAsmInfo / InstPrinter / MCCodeEmitter / AsmBackend / ELFObjectWriter / 注册 |
+| `AsmParser/` | 寄存器（rN/fN/sp/ra/ABI 名）、`imm(base)`、伪指令展开（bgt 系列、j/call/jr/ret、fld/fsw 别名、fmv→mv、li） |
+| `Disassembler/` | v1.3 解码（TableGen 生成的 decoder table） |
+| `CodeGen/` | 最小 SelectionDAG 后端（常量物化 lu12i+addi；B/BL/RET 展开为 JAL/JALR） |
 
-## 复现
+## 构建与验收
 
 ```bash
-# WSL 内：
-bash /mnt/d/dsh_workspace/llvm-target/RM-mc/build-rm-mc.sh
-# 校验 416 条编码：
-python3 /mnt/d/dsh_workspace/_tools/check-encodings.py
-# 期望输出：total: 416 pass: 416 mismatch: 0 unsupported/error: 0
+# 1) 生成 RMInstrInfo.td（Windows 侧需要 node）
+node llvm-target/RM-mc/utils/gen-rm-instrs.mjs
+# 2) 同步到 WSL 源码树并构建（target 目录：/home/milo/rvv-alt/llvm-project/llvm/lib/Target/RM）
+cd /home/milo/rvv-alt/llvm-project/build-rm && make -j18 llvm-mc
+# 3) 验收
+python3 /mnt/d/dsh_workspace/_tools/check-encodings-v13.py
+python3 /mnt/d/dsh_workspace/_tools/check-roundtrip-v13.py
+python3 /mnt/d/dsh_workspace/_tools/check-pseudo-v13.py
 ```
 
-## 当前限制（后续里程碑）
+期望输出：
 
-- 无 ELF 重定位/目标文件输出（M4）；无 llvm-objdump 专属适配；
-- 无 CodeGen（M2/M3）：`clang -target rm` 还不能用；
-- 汇编器暂不处理符号/重定位（分支只能写数值偏移）；
-- `movz/movk` 的反汇编打印会把 `lslN` 印成数字（仅影响打印，不影响编码）。
+```
+total: 300 pass: 300 mismatch: 0 unsupported/error: 0
+ALL 300/300 VECTORS PASS
+total: 300 pass: 300 mnemonic-exact: 300 mismatch/error: 0
+ALL 300/300 ROUNDTRIP PASS
+pseudo/alias: 31/31 pass
+```
+
+## 已知限制（M2+）
+
+- 符号重定位/目标文件输出仍是最小实现（分支 fixup 已按 off12/off21 接入 AsmBackend）；
+- `llvm-mc -show-encoding` 对含符号的分支只显示 fixup（属 llvm-mc 正常行为）；
+- CodeGen 尚未完成 ABI/栈帧收尾（例如返回值寄存器分配），不在 M1 验收范围。
 
 ## 环境记录
 
 - LLVM 源码：WSL `/home/milo/rvv-alt/llvm-project`（commit `f92d945f91` + 本地 Zc16 补丁）
-- 构建目录：`build-rm`（RISCV-only 基线 + RM 实验 target）
-- 首次通过日期：2026-12-03
+- 构建目录：`build-rm`

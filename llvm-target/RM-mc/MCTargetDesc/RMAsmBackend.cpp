@@ -29,19 +29,14 @@ public:
     if (Kind < FirstTargetFixupKind)
       return;
     uint32_t Inst = support::endian::read32le(Data);
-    int64_t Disp = static_cast<int64_t>(Value) >> 2;
+    // All control-transfer displacements are 4-byte aligned and stored / 4.
+    uint32_t Disp = static_cast<uint32_t>(static_cast<int64_t>(Value) >> 2);
     switch (Kind) {
-    case RM::fixup_rm_pcrel_13:
-      Inst = (Inst & ~(0x1FFFu << 7)) |
-             ((static_cast<uint32_t>(Disp) & 0x1FFF) << 7);
+    case RM::fixup_rm_pcrel_12: // BRANCH/BT: off12 at Inst{15:4}
+      Inst = (Inst & ~(0xFFFu << 4)) | ((Disp & 0xFFF) << 4);
       break;
-    case RM::fixup_rm_pcrel_19:
-      Inst = (Inst & ~(0x7FFFFu << 7)) |
-             ((static_cast<uint32_t>(Disp) & 0x7FFFF) << 7);
-      break;
-    case RM::fixup_rm_pcrel_25:
-      Inst = (Inst & 0x7Fu) |
-             ((static_cast<uint32_t>(Disp) & 0x1FFFFFF) << 7);
+    case RM::fixup_rm_pcrel_21: // JAL: off21 at Inst{24:4}
+      Inst = (Inst & ~(0x1FFFFFu << 4)) | ((Disp & 0x1FFFFF) << 4);
       break;
     default:
       llvm_unreachable("unknown RM fixup kind");
@@ -51,9 +46,8 @@ public:
 
   MCFixupKindInfo getFixupKindInfo(MCFixupKind Kind) const override {
     static const MCFixupKindInfo Infos[RM::NumTargetFixupKinds] = {
-        {"fixup_rm_pcrel_13", 0, 32, 0},
-        {"fixup_rm_pcrel_19", 0, 32, 0},
-        {"fixup_rm_pcrel_25", 0, 32, 0},
+        {"fixup_rm_pcrel_12", 0, 32, 0},
+        {"fixup_rm_pcrel_21", 0, 32, 0},
     };
     if (Kind < FirstTargetFixupKind)
       return MCAsmBackend::getFixupKindInfo(Kind);
@@ -62,9 +56,14 @@ public:
 
   bool writeNopData(raw_ostream &OS, uint64_t Count,
                     const MCSubtargetInfo * /*STI*/) const override {
-    // 用 `addi r0, r0, 0`（0x00000000? 实际编码 = major 0x2E + imm 0 -> 0x2E）
-    // 简单起见：RM 没有标准 nop，写 0 字节并补 0。
-    OS.write_zeros(static_cast<unsigned>(Count));
+    // RM nop = addi r0, r0, 0.  class=2, subop=0, funct4=0, rd=rs1=imm=0
+    // => Inst = (2 << 1) = 0x4.
+    static const char Nop[4] = {0x04, 0x00, 0x00, 0x00};
+    uint64_t N = Count / 4;
+    for (uint64_t i = 0; i < N; ++i)
+      OS.write(Nop, 4);
+    // Anything left over cannot be a well-formed instruction; pad with zero.
+    OS.write_zeros(static_cast<unsigned>(Count % 4));
     return true;
   }
 };

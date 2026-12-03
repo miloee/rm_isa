@@ -1,192 +1,275 @@
-//===- RMInstrFormats.td - RM Instruction Formats ----------*- tablegen -*-===//
+//===- RMInstrFormats.td - RM Instruction Formats --------*- tablegen -*-===//
+//
+// RM encoding specification v1.3.1 (docs/RM-编码规范-v1.md).
+//
+// 32-bit fixed length, no compressed forms:
+//   Inst{0}    = 0        (length; 1 is reserved for a future 64-bit space)
+//   Inst{3-1}  = class    0 R3-int, 1 R3-fp, 2 ALU/CSEL, 3 LOAD/STORE,
+//                         4 SYSTEM, 5 BRANCH, 6 JAL/JALR, 7 reserved
+//   Inst{31-4} = payload  (28 bits, layout selected by class)
+//
+// Class layouts (all fields little-end first, MSB..LSB ranges as Inst{hi-lo}):
+//   R3  int/fp : rd[31:26] rs1[25:20] rs2[19:14] funct8[13:6] flags2[5:4]
+//   I-ALU      : rd[31:26] rs1[25:20] subop[19]=0 funct4[18:15] imm11[14:4]
+//   CSEL/CMOV  : rd[31:26] rs1[25:20] subop[19]=1 funct2[18:17]
+//                csel: rs2[16:11] cr[10:7] ; cmov: rs1[16:11] cr[10:7]
+//   CSELI      : rd[31:26] rs1[25:20] subop[19]=1 funct2[18:17]=2
+//                imm7[16:10] cr[9:6]
+//   LOAD/STORE : rd[31:26] rs1[25:20] funct4[19:16] imm12[15:4] (scaled)
+//   CSR        : rd[31:26] subop[25]=0 rs1[24:19] funct3[18:16] csr12[15:4]
+//   SYS/U      : rd[31:26] subop[25]=1 funct3[24:22] imm18[21:4]
+//   BRANCH     : rs1[31:26] rs2[25:20] funct4[19:16] off12[15:4] (off/4)
+//   JAL        : rd[31:26] subop[25]=0 off21[24:4] (off/4)
+//   JALR       : rd[31:26] subop[25]=1 rs1[24:19] imm15[18:4]
+//
+//===----------------------------------------------------------------------===//
 
-class InstRM<bits<7> major, dag outs, dag ins, string asmstr>
-    : Instruction {
+class InstRM<bits<3> cls, dag outs, dag ins, string asmstr> : Instruction {
   field bits<32> Inst;
   let Size = 4;
   let Namespace = "RM";
   let DecoderNamespace = "RM";
-  let Inst{6-0} = major;
+  let Inst{3-1} = cls;
+  let Inst{0} = 0;
   dag OutOperandList = outs;
   dag InOperandList = ins;
   let AsmString = asmstr;
   let Pattern = [];
 }
 
-// 三个寄存器：rd = rs1 op rs2
-class RM_R3<bits<7> major, bits<7> funct, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
+//===----------------------------------------------------------------------===//
+// class 0/1 -- R3: three register operands (rd, rs1, rs2)
+//   funct8 = group3 << 5 | op5        (integer)
+//   funct8 = group2 << 6 | op6        (FP)
+//   flags2 = 0 (integer) / fp format id (FP: s=0 d=1 h=2 bf=3)
+//===----------------------------------------------------------------------===//
+
+class RM_R3<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
+            string asmstr>
+    : InstRM<cls, outs, ins, asmstr> {
   bits<6> rd; bits<6> rs1; bits<6> rs2;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
   let Inst{19-14} = rs2;
-  let Inst{13-7} = funct;
+  let Inst{13-6} = funct8;
+  let Inst{5-4} = flags;
 }
 
-// 两操作数（单目 / fcvt / fmv）：rd = op rs1，rs2 固定 0
-class RM_R2<bits<7> major, bits<7> funct, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
+// Two-operand form (rs2 field forced to 0): unary, fp compare, fcvt, ...
+class RM_R2<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
+            string asmstr>
+    : InstRM<cls, outs, ins, asmstr> {
   bits<6> rd; bits<6> rs1;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
   let Inst{19-14} = 0;
-  let Inst{13-7} = funct;
+  let Inst{13-6} = funct8;
+  let Inst{5-4} = flags;
 }
 
-// 条件选择：csel rd, rs1, rs2, cN
-class RM_CSEL<bits<2> inv, dag outs, dag ins, string asmstr>
-    : InstRM<0x03, outs, ins, asmstr> {
+// Register + 6-bit immediate (bseti/bclri/binvi/bexti): immediate in rs2 field
+class RM_R2I<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
+             string asmstr>
+    : InstRM<cls, outs, ins, asmstr> {
+  bits<6> rd; bits<6> rs1; bits<6> imm;
+  let Inst{31-26} = rd;
+  let Inst{25-20} = rs1;
+  let Inst{19-14} = imm;
+  let Inst{13-6} = funct8;
+  let Inst{5-4} = flags;
+}
+
+//===----------------------------------------------------------------------===//
+// class 2 -- ALU/CSEL (subop bit19)
+//===----------------------------------------------------------------------===//
+
+class RM_I<bits<4> funct4, dag outs, dag ins, string asmstr>
+    : InstRM<2, outs, ins, asmstr> {
+  bits<6> rd; bits<6> rs1; bits<11> imm;
+  let Inst{31-26} = rd;
+  let Inst{25-20} = rs1;
+  let Inst{19} = 0;
+  let Inst{18-15} = funct4;
+  let Inst{14-4} = imm;
+}
+
+class RM_CSEL<dag outs, dag ins, string asmstr>
+    : InstRM<2, outs, ins, asmstr> {
   bits<6> rd; bits<6> rs1; bits<6> rs2; bits<4> cr;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
-  let Inst{19-14} = rs2;
-  let Inst{13-10} = cr;
-  let Inst{9-8} = inv;
-  let Inst{7} = 0;
+  let Inst{19} = 1;
+  let Inst{18-17} = 0;
+  let Inst{16-11} = rs2;
+  let Inst{10-7} = cr;
+  let Inst{6-4} = 0;
 }
 
-// cmov rd, rs1, cN
-class RM_CMOV<bits<2> inv, dag outs, dag ins, string asmstr>
-    : InstRM<0x03, outs, ins, asmstr> {
+class RM_CMOV<dag outs, dag ins, string asmstr>
+    : InstRM<2, outs, ins, asmstr> {
   bits<6> rd; bits<6> rs1; bits<4> cr;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
-  let Inst{19-14} = 0;
-  let Inst{13-10} = cr;
-  let Inst{9-8} = inv;
-  let Inst{7} = 1;
+  let Inst{19} = 1;
+  let Inst{18-17} = 1;
+  let Inst{16-11} = 0;
+  let Inst{10-7} = cr;
+  let Inst{6-4} = 0;
 }
 
-// 立即数 ALU：rd = rs1 op imm12
-class RM_I<bits<7> major, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
-  bits<6> rd; bits<6> rs1; bits<12> imm12;
-  let Inst{31-26} = rd;
-  let Inst{25-20} = rs1;
-  let Inst{19-8} = imm12;
-}
-
-// cseli rd, rs1, imm8, cN
 class RM_CSELI<dag outs, dag ins, string asmstr>
-    : InstRM<0x052, outs, ins, asmstr> {
-  bits<6> rd; bits<6> rs1; bits<8> imm8; bits<4> cr;
+    : InstRM<2, outs, ins, asmstr> {
+  bits<6> rd; bits<6> rs1; bits<7> imm; bits<4> cr;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
-  let Inst{19-16} = cr;
-  let Inst{15-8} = imm8;
+  let Inst{19} = 1;
+  let Inst{18-17} = 2;
+  let Inst{16-10} = imm;
+  let Inst{9-6} = cr;
+  let Inst{5-4} = 0;
 }
 
-// U 格式
-class RM_U<bits<7> major, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
-  bits<6> rd; bits<19> imm19;
+//===----------------------------------------------------------------------===//
+// class 3 -- LOAD/STORE: funct4[19:16] + imm12[15:4], immediate scaled by the
+// access size of the funct (lb x1, lh x2, lw x4, ld/ldp x8; stores likewise).
+//===----------------------------------------------------------------------===//
+
+class RM_LOAD<bits<4> funct4, dag outs, dag ins, string asmstr>
+    : InstRM<3, outs, ins, asmstr> {
+  bits<6> rd; bits<6> rs1; bits<12> imm;
   let Inst{31-26} = rd;
-  let Inst{25-7} = imm19;
+  let Inst{25-20} = rs1;
+  let Inst{19-16} = funct4;
+  let Inst{15-4} = imm;
+  let mayLoad = 1;
 }
 
-// B2：两个源寄存器 + 13 位分支偏移（按 4 字节缩放）
-class RM_B2<bits<7> major, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
+class RM_STORE<bits<4> funct4, dag ins, string asmstr>
+    : InstRM<3, (outs), ins, asmstr> {
+  // The rd field holds the value being stored: it is an input, not a def.
+  bits<6> rd; bits<6> rs1; bits<12> imm;
+  let Inst{31-26} = rd;
+  let Inst{25-20} = rs1;
+  let Inst{19-16} = funct4;
+  let Inst{15-4} = imm;
+  let mayStore = 1;
+}
+
+//===----------------------------------------------------------------------===//
+// class 4 -- SYSTEM: CSR (subop=0) and SYS/U (subop=1)
+//===----------------------------------------------------------------------===//
+
+class RM_CSR<bits<3> funct3, dag outs, dag ins, string asmstr>
+    : InstRM<4, outs, ins, asmstr> {
+  bits<6> rd; bits<6> rs1; bits<12> csr;
+  let Inst{31-26} = rd;
+  let Inst{25} = 0;
+  let Inst{24-19} = rs1;
+  let Inst{18-16} = funct3;
+  let Inst{15-4} = csr;
+}
+
+class RM_SYS<bits<3> funct3, bits<18> imm18, string asmstr>
+    : InstRM<4, (outs), (ins), asmstr> {
+  let Inst{31-26} = 0;
+  let Inst{25} = 1;
+  let Inst{24-22} = funct3;
+  let Inst{21-4} = imm18;
+}
+
+class RM_U<bits<3> funct3, dag outs, dag ins, string asmstr>
+    : InstRM<4, outs, ins, asmstr> {
+  bits<6> rd; bits<18> imm18;
+  let Inst{31-26} = rd;
+  let Inst{25} = 1;
+  let Inst{24-22} = funct3;
+  let Inst{21-4} = imm18;
+}
+
+//===----------------------------------------------------------------------===//
+// class 5 -- BRANCH: rs1[31:26] rs2[25:20] funct4[19:16] off12[15:4] (off/4)
+//===----------------------------------------------------------------------===//
+
+class RM_B2<bits<4> funct4, dag outs, dag ins, string asmstr>
+    : InstRM<5, outs, ins, asmstr> {
   let isBranch = 1;
   let isTerminator = 1;
   let isBarrier = 1;
-  bits<6> rs1; bits<6> rs2; bits<13> off13;
+  bits<6> rs1; bits<6> rs2; bits<12> off12;
   let Inst{31-26} = rs1;
   let Inst{25-20} = rs2;
-  let Inst{19-7} = off13;
+  let Inst{19-16} = funct4;
+  let Inst{15-4} = off12;
 }
 
-// B1：一个源寄存器 + 19 位分支偏移（按 4 字节缩放）
-class RM_B1<bits<7> major, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
+class RM_B1<bits<4> funct4, dag outs, dag ins, string asmstr>
+    : InstRM<5, outs, ins, asmstr> {
   let isBranch = 1;
   let isTerminator = 1;
   let isBarrier = 1;
-  bits<6> rs; bits<19> off19;
-  let Inst{31-26} = rs;
-  let Inst{25-7} = off19;
+  bits<6> rs1; bits<12> off12;
+  let Inst{31-26} = rs1;
+  let Inst{25-20} = 0;
+  let Inst{19-16} = funct4;
+  let Inst{15-4} = off12;
 }
 
-// J：25 位分支偏移（按 4 字节缩放）
-class RM_J<bits<7> major, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
+class RM_BT<bits<4> funct4, dag outs, dag ins, string asmstr>
+    : InstRM<5, outs, ins, asmstr> {
   let isBranch = 1;
   let isTerminator = 1;
   let isBarrier = 1;
-  bits<25> off25;
-  let Inst{31-7} = off25;
-}
-
-
-// 成对访存：ldp/stp rd, imm13(base)，imm13 以 8 字节缩放
-class RM_P<bits<7> major, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
-  bits<6> rd; bits<6> rs1; bits<13> imm13;
-  let Inst{31-26} = rd;
-  let Inst{25-20} = rs1;
-  let Inst{19-7} = imm13;
-}
-
-// 移位/位立即数：rs2 字段放 6 位 shamt
-class RM_SHIFTI<bits<7> major, bits<7> funct, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
-  bits<6> rd; bits<6> rs1; bits<6> shamt;
-  let Inst{31-26} = rd;
-  let Inst{25-20} = rs1;
-  let Inst{19-14} = shamt;
-  let Inst{13-7} = funct;
-}
-
-// AMO/CAS：rd, rs2(值), rs1(地址)
-class RM_AMO<bits<7> major, bits<7> funct, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
-  bits<6> rd; bits<6> rs1; bits<6> rs2;
-  let Inst{31-26} = rd;
-  let Inst{25-20} = rs1;
-  let Inst{19-14} = rs2;
-  let Inst{13-7} = funct;
-}
-
-// I 格式单寄存器（frcsr / frrm 等）
-class RM_I1<bits<7> major, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
-  bits<6> rd;
-  let Inst{31-26} = rd;
-}
-
-// jirl rd, rs1, imm13
-class RM_JIRL<dag outs, dag ins, string asmstr>
-    : InstRM<0x6a, outs, ins, asmstr> {
-  let isCall = 1;
-  let isBarrier = 1;
-  let Uses = [R16];
-  let Defs = [R16];
-  bits<6> rd; bits<6> rs1; bits<13> off13;
-  let Inst{31-26} = rd;
-  let Inst{25-20} = rs1;
-  let Inst{19-7} = off13;
-}
-
-// tbz/tbnz rs, bit, off13
-class RM_BT<bits<7> major, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
-  bits<6> rs; bits<6> bitpos; bits<13> off13;
-  let Inst{31-26} = rs;
+  bits<6> rs1; bits<6> bitpos; bits<12> off12;
+  let Inst{31-26} = rs1;
   let Inst{25-20} = bitpos;
-  let Inst{19-7} = off13;
+  let Inst{19-16} = funct4;
+  let Inst{15-4} = off12;
 }
 
-// movz/movk rd, imm16, lslN
-class RM_MZ<bits<7> major, dag outs, dag ins, string asmstr>
-    : InstRM<major, outs, ins, asmstr> {
-  bits<6> rd; bits<16> imm16; bits<2> sh;
+//===----------------------------------------------------------------------===//
+// class 6 -- JAL (subop=0) / JALR (subop=1)
+//===----------------------------------------------------------------------===//
+
+class RM_JAL<dag outs, dag ins, string asmstr>
+    : InstRM<6, outs, ins, asmstr> {
+  let isBranch = 1;
+  let isTerminator = 1;
+  let isBarrier = 1;
+  bits<6> rd; bits<21> off21;
   let Inst{31-26} = rd;
-  let Inst{25-10} = imm16;
-  let Inst{9-8} = sh;
+  let Inst{25} = 0;
+  let Inst{24-4} = off21;
 }
-//====--------------------------------------------------------------------===//
-// CodeGen 伪指令
-//====--------------------------------------------------------------------===//
+
+class RM_JALR<dag outs, dag ins, string asmstr>
+    : InstRM<6, outs, ins, asmstr> {
+  let isBranch = 1;
+  let isTerminator = 1;
+  let isBarrier = 1;
+  bits<6> rd; bits<6> rs1; bits<15> imm;
+  let Inst{31-26} = rd;
+  let Inst{25} = 1;
+  let Inst{24-19} = rs1;
+  let Inst{18-4} = imm;
+}
+
+//===----------------------------------------------------------------------===//
+// Assembler-only pseudo instructions (expanded in RMAsmParser before emission)
+//===----------------------------------------------------------------------===//
+
+class RM_AsmPseudo<dag outs, dag ins, string asmstr> : Instruction {
+  let Namespace = "RM";
+  let isPseudo = 1;
+  let Size = 0;
+  dag OutOperandList = outs;
+  dag InOperandList = ins;
+  let AsmString = asmstr;
+  let Pattern = [];
+}
+
+//===----------------------------------------------------------------------===//
+// CodeGen pseudo instructions
+//===----------------------------------------------------------------------===//
 
 class RM_Pseudo<dag outs, dag ins, list<dag> pattern>
     : Instruction {
@@ -206,11 +289,26 @@ def ADJCALLSTACKUP   : RM_Pseudo<(outs), (ins i64imm:$amt1, i64imm:$amt2),
                                  [(callseq_end timm:$amt1, timm:$amt2)]>;
 }
 
-// 存储指令：rd 字段是"被存的值"（输入），不是目的寄存器
-class RM_IStore<bits<7> major, dag ins, string asmstr>
-    : InstRM<major, (outs), ins, asmstr> {
-  bits<6> rd; bits<12> imm12; bits<6> rs1;
-  let Inst{31-26} = rd;
-  let Inst{25-20} = rs1;
-  let Inst{19-8} = imm12;
+// Branch/call pseudos: JAL with a fixed rd.  JAL's rd is an explicit def, so
+// the "no link register" / "link to ra" forms are separate codegen pseudos and
+// are expanded to JAL in RMMCInstLower.
+def off21cg : Operand<iPTR>;
+
+def B : RM_Pseudo<(outs), (ins off21cg:$off21), []> {
+  let isBranch = 1;
+  let isTerminator = 1;
+  let isBarrier = 1;
+}
+let isCall = 1, Defs = [R16] in
+def BL : RM_Pseudo<(outs), (ins off21cg:$off21), []> {
+  let isBranch = 1;
+  let isTerminator = 1;
+  let isBarrier = 1;
+}
+
+// ret = jalr r0, ra, 0 (expanded in RMMCInstLower)
+def RET : RM_Pseudo<(outs), (ins), []> {
+  let isReturn = 1;
+  let isTerminator = 1;
+  let isBarrier = 1;
 }

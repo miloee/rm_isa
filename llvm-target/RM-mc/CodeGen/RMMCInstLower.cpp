@@ -1,5 +1,6 @@
 //===- RMMCInstLower.cpp - Lower MachineInstr to MCInst ---*- C++ -*-===//
 #include "RMMCInstLower.h"
+#include "MCTargetDesc/RMMCTargetDesc.h"
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/MC/MCExpr.h"
@@ -11,7 +12,24 @@
 using namespace llvm;
 
 void RMMCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
-  OutMI.setOpcode(MI->getOpcode());
+  unsigned Opc = MI->getOpcode();
+
+  // Codegen-only pseudos are expanded here (the MC layer has no encoding for
+  // them): JAL/JALR carry rd as an explicit operand, so the fixed-rd forms are
+  // materialised at this point.
+  if (Opc == RM::B || Opc == RM::BL) {
+    OutMI.setOpcode(RM::JAL);
+    OutMI.addOperand(MCOperand::createReg(Opc == RM::BL ? RM::R16 : RM::R0));
+  } else if (Opc == RM::RET) {
+    OutMI.setOpcode(RM::JALR);
+    OutMI.addOperand(MCOperand::createReg(RM::R0));
+    OutMI.addOperand(MCOperand::createReg(RM::R16));
+    OutMI.addOperand(MCOperand::createImm(0));
+    return;
+  } else {
+    OutMI.setOpcode(Opc);
+  }
+
   for (unsigned i = 0, e = MI->getNumOperands(); i != e; ++i) {
     const MachineOperand &MO = MI->getOperand(i);
     MCOperand MCOp;

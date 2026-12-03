@@ -44,24 +44,28 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   switch (N->getOpcode()) {
   case ISD::Constant: {
     auto *C = cast<ConstantSDNode>(N);
-    uint64_t V = C->getZExtValue();
-    // 用 MOVZ(imm16, lslN) + OR 拼 64 位常量（暂不用 MOVK，它的读-改-写建模待补）
-    SDValue Result = SDValue(
-        CurDAG->getMachineNode(RM::MOVZ, DL, MVT::i64,
-            CurDAG->getTargetConstant(V & 0xffff, DL, MVT::i64),
-            CurDAG->getTargetConstant(0, DL, MVT::i64)), 0);
-    for (unsigned Sh = 1; Sh < 4; ++Sh) {
-      uint64_t Part = (V >> (16 * Sh)) & 0xffff;
-      if (!Part)
-        continue;
-      SDValue T = SDValue(
-          CurDAG->getMachineNode(RM::MOVZ, DL, MVT::i64,
-              CurDAG->getTargetConstant(Part, DL, MVT::i64),
-              CurDAG->getTargetConstant(Sh, DL, MVT::i64)), 0);
-      SDValue Ops[] = {Result, T};
-      Result = SDValue(CurDAG->getMachineNode(RM::OR, DL, MVT::i64, Ops), 0);
+    int64_t V = C->getSExtValue();
+    // v1.3 constant materialisation: lu12i (hi 20-bit << 12) + addi (lo 12-bit).
+    // Only values that fit the lu12i range are handled here; wider constants
+    // need a longer sequence (M2/M3 work).
+    int64_t Q = V >= 0 ? V / 4096 : -((-V + 4095) / 4096); // floor(V / 4096)
+    int64_t R = V - Q * 4096;
+    if (R >= 2048) {
+      ++Q;
+      R -= 4096;
     }
-    ReplaceNode(N, Result.getNode());
+    if (Q < -0x20000 || Q > 0x1FFFF)
+      llvm_unreachable("RM constant does not fit lu12i+addi yet");
+    SDValue Hi = SDValue(
+        CurDAG->getMachineNode(RM::LU12I, DL, MVT::i64,
+                               CurDAG->getTargetConstant(Q, DL, MVT::i64)),
+        0);
+    if (R == 0) {
+      ReplaceNode(N, Hi.getNode());
+      return;
+    }
+    SDValue Ops[] = {Hi, CurDAG->getTargetConstant(R, DL, MVT::i64)};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::ADDI, DL, MVT::i64, Ops));
     return;
   }
   case ISD::ADD: case ISD::SUB: case ISD::AND: case ISD::OR: case ISD::XOR:

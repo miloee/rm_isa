@@ -1,4 +1,11 @@
 //===- RMMCCodeEmitter.cpp - Convert RM code to machine code -*- C++ -*-===//
+//
+// Encoding spec v1.3.1:
+//   Inst{0}   = 0, Inst{3-1} = class
+//   branch/BT off12[15:4] = disp/4 ; JAL off21[24:4] = disp/4
+//   LOAD/STORE imm12[15:4] is scaled by the access size of the funct
+//
+//===----------------------------------------------------------------------===//
 
 #include "RMFixupKinds.h"
 #include "RMMCTargetDesc.h"
@@ -14,6 +21,7 @@
 #include "llvm/Support/Casting.h"
 #include "llvm/Support/Endian.h"
 #include "llvm/Support/ErrorHandling.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace llvm;
 
@@ -38,12 +46,31 @@ public:
                              SmallVectorImpl<MCFixup> &Fixups,
                              const MCSubtargetInfo &STI) const;
 
-  unsigned getImmScale4(const MCInst &MI, unsigned OpNo,
+  // Control-transfer targets: emit a PC-relative fixup for symbolic targets,
+  // otherwise divide the byte displacement by 4.
+  unsigned getBranchTarget(const MCInst &MI, unsigned OpNo,
+                           SmallVectorImpl<MCFixup> &Fixups,
+                           const MCSubtargetInfo &STI) const;
+  unsigned getJALTarget(const MCInst &MI, unsigned OpNo,
                         SmallVectorImpl<MCFixup> &Fixups,
                         const MCSubtargetInfo &STI) const;
-  unsigned getImmScale8(const MCInst &MI, unsigned OpNo,
-                        SmallVectorImpl<MCFixup> &Fixups,
-                        const MCSubtargetInfo &STI) const;
+
+  // Memory immediates, scaled by the access size (1/2/4/8 bytes).
+  unsigned getMemImm1(const MCInst &MI, unsigned OpNo,
+                      SmallVectorImpl<MCFixup> &Fixups,
+                      const MCSubtargetInfo &STI) const;
+  unsigned getMemImm2(const MCInst &MI, unsigned OpNo,
+                      SmallVectorImpl<MCFixup> &Fixups,
+                      const MCSubtargetInfo &STI) const;
+  unsigned getMemImm4(const MCInst &MI, unsigned OpNo,
+                      SmallVectorImpl<MCFixup> &Fixups,
+                      const MCSubtargetInfo &STI) const;
+  unsigned getMemImm8(const MCInst &MI, unsigned OpNo,
+                      SmallVectorImpl<MCFixup> &Fixups,
+                      const MCSubtargetInfo &STI) const;
+
+  unsigned getMemImmScale(const MCInst &MI, unsigned OpNo,
+                          unsigned Scale) const;
 
   uint64_t getBinaryCodeForInstr(const MCInst &MI,
                                  SmallVectorImpl<MCFixup> &Fixups,
@@ -52,16 +79,17 @@ public:
 
 } // end anonymous namespace
 
-unsigned RMMCCodeEmitter::getMachineOpValue(const MCInst & /*MI*/,
-                                            const MCOperand &MO,
-                                            SmallVectorImpl<MCFixup> & /*Fixups*/,
-                                            const MCSubtargetInfo & /*STI*/) const {
+unsigned RMMCCodeEmitter::getMachineOpValue(
+    const MCInst & /*MI*/, const MCOperand &MO,
+    SmallVectorImpl<MCFixup> & /*Fixups*/,
+    const MCSubtargetInfo & /*STI*/) const {
   if (MO.isReg())
     return Ctx.getRegisterInfo()->getEncodingValue(MO.getReg());
   if (MO.isImm())
     return static_cast<unsigned>(MO.getImm());
   if (MO.isExpr()) {
-    // M1: 只支持常量表达式；符号重定位留到 M4。
+    // M1: only constant expressions are supported here; symbolic operands are
+    // handled through the dedicated fixup paths (branches/JAL).
     const MCConstantExpr *CE = dyn_cast<MCConstantExpr>(MO.getExpr());
     if (CE)
       return static_cast<unsigned>(CE->getValue());
@@ -70,30 +98,64 @@ unsigned RMMCCodeEmitter::getMachineOpValue(const MCInst & /*MI*/,
   llvm_unreachable("Unsupported operand kind");
 }
 
-unsigned RMMCCodeEmitter::getImmScale4(const MCInst &MI, unsigned OpNo,
-                                       SmallVectorImpl<MCFixup> &Fixups,
-                                       const MCSubtargetInfo &STI) const {
+unsigned RMMCCodeEmitter::getBranchTarget(
+    const MCInst &MI, unsigned OpNo, SmallVectorImpl<MCFixup> &Fixups,
+    const MCSubtargetInfo & /*STI*/) const {
   const MCOperand &MO = MI.getOperand(OpNo);
   if (MO.isExpr()) {
-    // 分支目标：按操作数个数区分 off13 / off19 / off25 三种位移字段
-    unsigned NumOps = MI.getNumOperands();
-    unsigned Kind = RM::fixup_rm_pcrel_13;
-    if (NumOps == 1)
-      Kind = RM::fixup_rm_pcrel_25;
-    else if (NumOps == 2)
-      Kind = RM::fixup_rm_pcrel_19;
-    MCFixup FX = MCFixup::create(0, MO.getExpr(), MCFixupKind(Kind));
+    MCFixup FX = MCFixup::create(
+        0, MO.getExpr(), MCFixupKind(RM::fixup_rm_pcrel_12));
     FX.setPCRel();
     Fixups.push_back(FX);
     return 0;
   }
-  return getMachineOpValue(MI, MO, Fixups, STI) >> 2;
+  return static_cast<unsigned>(MO.getImm() >> 2);
 }
 
-unsigned RMMCCodeEmitter::getImmScale8(const MCInst &MI, unsigned OpNo,
-                                       SmallVectorImpl<MCFixup> &Fixups,
-                                       const MCSubtargetInfo &STI) const {
-  return getMachineOpValue(MI, MI.getOperand(OpNo), Fixups, STI) >> 3;
+unsigned RMMCCodeEmitter::getJALTarget(
+    const MCInst &MI, unsigned OpNo, SmallVectorImpl<MCFixup> &Fixups,
+    const MCSubtargetInfo & /*STI*/) const {
+  const MCOperand &MO = MI.getOperand(OpNo);
+  if (MO.isExpr()) {
+    MCFixup FX = MCFixup::create(
+        0, MO.getExpr(), MCFixupKind(RM::fixup_rm_pcrel_21));
+    FX.setPCRel();
+    Fixups.push_back(FX);
+    return 0;
+  }
+  return static_cast<unsigned>(MO.getImm() >> 2);
+}
+
+unsigned RMMCCodeEmitter::getMemImmScale(const MCInst &MI, unsigned OpNo,
+                                         unsigned Scale) const {
+  const MCOperand &MO = MI.getOperand(OpNo);
+  if (MO.isExpr()) {
+    // M1: symbolic memory offsets are not supported yet.
+    return 0;
+  }
+  int64_t Imm = MO.getImm();
+  return static_cast<unsigned>(Imm >> llvm::Log2_64(Scale));
+}
+
+unsigned RMMCCodeEmitter::getMemImm1(
+    const MCInst &MI, unsigned OpNo, SmallVectorImpl<MCFixup> & /*Fixups*/,
+    const MCSubtargetInfo & /*STI*/) const {
+  return getMemImmScale(MI, OpNo, 1);
+}
+unsigned RMMCCodeEmitter::getMemImm2(
+    const MCInst &MI, unsigned OpNo, SmallVectorImpl<MCFixup> & /*Fixups*/,
+    const MCSubtargetInfo & /*STI*/) const {
+  return getMemImmScale(MI, OpNo, 2);
+}
+unsigned RMMCCodeEmitter::getMemImm4(
+    const MCInst &MI, unsigned OpNo, SmallVectorImpl<MCFixup> & /*Fixups*/,
+    const MCSubtargetInfo & /*STI*/) const {
+  return getMemImmScale(MI, OpNo, 4);
+}
+unsigned RMMCCodeEmitter::getMemImm8(
+    const MCInst &MI, unsigned OpNo, SmallVectorImpl<MCFixup> & /*Fixups*/,
+    const MCSubtargetInfo & /*STI*/) const {
+  return getMemImmScale(MI, OpNo, 8);
 }
 
 void RMMCCodeEmitter::encodeInstruction(const MCInst &MI,

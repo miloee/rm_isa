@@ -8,11 +8,12 @@
 namespace llvm {
 namespace RM {
 enum Fixups {
-  // PC 相对分支目标：disp = S + A - P，编码时右移 2 位填入指令字段。
-  fixup_rm_pcrel_13 = FirstTargetFixupKind, // B2/BT/JIRL: off13 << 2，位 19:7
-  fixup_rm_pcrel_19,                        // B1: off19 << 2，位 25:7
-  fixup_rm_pcrel_25,                        // B/BL: off25 << 2，位 31:7
-  fixup_rm_invalid,                         // 哨兵（不是有效 fixup）
+  // PC-relative control-transfer targets (encoding spec v1.3.1):
+  //   BRANCH/BT  off12[15:4] = (S + A - P) / 4
+  //   JAL        off21[24:4] = (S + A - P) / 4
+  fixup_rm_pcrel_12 = FirstTargetFixupKind,
+  fixup_rm_pcrel_21,
+  fixup_rm_invalid, // sentinel, not a real fixup
   NumTargetFixupKinds = fixup_rm_invalid - FirstTargetFixupKind
 };
 } // namespace RM

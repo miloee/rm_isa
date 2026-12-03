@@ -55,15 +55,6 @@ static MCDisassembler::DecodeStatus DecodeGPRRegisterClass(MCInst &Inst, uint64_
   return MCDisassembler::Success;
 }
 
-static MCDisassembler::DecodeStatus DecodeFPRRegisterClass(MCInst &Inst, uint64_t RegNo,
-                                          uint64_t /*Address*/,
-                                          const MCDisassembler * /*Decoder*/) {
-  if (RegNo > 63)
-    return MCDisassembler::Fail;
-  Inst.addOperand(MCOperand::createReg(RM::F0 + RegNo));
-  return MCDisassembler::Success;
-}
-
 static MCDisassembler::DecodeStatus DecodeCRegRegisterClass(MCInst &Inst, uint64_t RegNo,
                                            uint64_t /*Address*/,
                                            const MCDisassembler * /*Decoder*/) {
