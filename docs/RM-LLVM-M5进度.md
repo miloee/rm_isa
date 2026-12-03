@@ -202,6 +202,20 @@ RESULT: PASS (LINPACK via llc -O2: spike-rm == rmsim, norm=1.945618)
 
 顺带修复：选择器缺 `ISD::FREEZE`（LLVM 优化的 freeze 节点）→ 直接透传操作数（对确定性标量运算无额外语义）。运行库 printf 增加 `%.Nf` 精度支持（LINPACK 用 `%.6f`/`%6.2f`/`%9.3f`）。
 
+## M5 第十二轮：随机 C 程序差分测试（2026-12-04 凌晨）
+
+新增 `_tools/m5-random-diff.py`：确定性种子生成自包含 C 程序（64 位整数/无符号算术、rotate、除/余、循环、分支、栈数组、少量 double、静态函数调用），
+每个程序分别经 **llc -O0 与 -O2** 编译 → `ld.lld -m elf64rm` → spike-rm 运行，退出码与原生 gcc 比较。
+
+```
+python3 _tools/m5-random-diff.py 60 20261204   → PASS=60 FAIL=0
+bash _tools/m5-random-diff-multi.sh            → 4 个种子 × 20 = PASS=80 FAIL=0
+```
+
+合计 **140/140 随机程序在 -O0 与 -O2 下均与原生 gcc 结果一致**。
+
+（首轮跑出 9 个“失败”经排查是生成器的数组越界 UB 写坏了原生程序栈——修正生成器使索引与数组尺寸一致后全部通过；这不是后端 bug。）
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；

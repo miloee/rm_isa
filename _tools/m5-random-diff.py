@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""M5：随机 C 程序差分测试（RM llc -O0/-O2 vs 原生 gcc）。
+
+确定性随机种子生成 N 个自包含 C 程序（整数/无符号 64 位运算、rotate、除法/取余、
+循环、分支、栈数组、少量浮点、函数调用），分别经 llc -O0 / -O2 编译到 RM、
+在 spike-rm 上运行，与原生 gcc 的退出码比较。
+
+用法: python3 m5-random-diff.py [N] [seed]
+"""
+import os, random, subprocess, sys, tempfile, pathlib
+
+N = int(sys.argv[1]) if len(sys.argv) > 1 else 20
+SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 20261204
+ROOT = "/mnt/d/dsh_workspace"
+CLANG = "/home/milo/rvv-alt/llvm-project/build/bin/clang"
+BIN = "/home/milo/rvv-alt/llvm-official/build-official/bin"
+SPIKE = "/home/milo/rvv-alt/riscv-isa-sim/riscv-isa-sim/build/rm-spike"
+D = pathlib.Path("/mnt/d/dsh_workspace/_tmp/random-diff")
+D.mkdir(parents=True, exist_ok=True)
+
+
+def gen_program(rng):
+    ns = {}
+    lines = []
+    # 工具函数
+    lines.append("static unsigned long rotl(unsigned long x, int n) {")
+    lines.append("  unsigned long r = x; int i;")
+    lines.append("  for (i = 0; i < n; i++) r = (r << 1) | (r >> 63);")
+    lines.append("  return r;")
+    lines.append("}")
+    nfunc = rng.randint(2, 4)
+    for f in range(nfunc):
+        args = 2
+        decl = "unsigned long a0, unsigned long a1"
+        terms = []
+        for j in range(args):
+            terms.append(rng.choice(["(a%d * %d)" % (j, rng.randint(1, 97)),
+                                     "(a%d + %d)" % (j, rng.randint(0, 500)),
+                                     "(a%d ^ %d)" % (j, rng.randint(0, 255))]))
+        body = " + ".join(terms)
+        lines.append("static unsigned long f%d(%s) {" % (f, decl))
+        lines.append("  unsigned long r = %s;" % body)
+        if rng.random() < 0.6:
+            lines.append("  r = rotl(r, %d);" % rng.randint(1, 31))
+        if rng.random() < 0.5:
+            lines.append("  r = r / %d + r %% %d;" % (rng.randint(2, 31), rng.randint(2, 31)))
+        lines.append("  return r;")
+        lines.append("}")
+    lines.append("int main(void) {")
+    lines.append("  unsigned long h = %dUL;" % rng.randint(0, 0xFFFF))
+    asize = rng.randint(4, 16)
+    lines.append("  int i, n = %d;" % rng.randint(1, 40))
+    lines.append("  unsigned long arr[%d];" % asize)
+    lines.append("  for (i = 0; i < n; i++) {")
+    lines.append("    h = h * %dUL + %dUL;" % (rng.randint(3, 127), rng.randint(1, 500)))
+    lines.append("    if (h & %d) h = rotl(h, %d);" % (1 << rng.randint(0, 7), rng.randint(1, 15)))
+    lines.append("    else h = h ^ %dUL;" % rng.randint(1, 0xFFFF))
+    fcall = "f%d(h + i, %dUL)" % (rng.randint(0, nfunc - 1), rng.randint(1, 100))
+    if rng.random() < 0.5:
+        lines.append("    arr[i %% %d] = %s;" % (asize, fcall))
+    else:
+        lines.append("    arr[i %% %d] = h;" % asize)
+    lines.append("  }")
+    if rng.random() < 0.6:
+        lines.append("  { double d = 0.0; for (i = 0; i < 5; i++) d += (double)(h & 0xffff) * 1.5 + i; h += (unsigned long)d; }")
+    if rng.random() < 0.5:
+        lines.append("  { unsigned long s = 0; int m = 0; while (m < n) { s += arr[m %% %d]; m += 2; } h ^= s; }" % asize)
+    lines.append("  h ^= (unsigned long)n * %dUL;" % rng.randint(1, 1000))
+    lines.append("  return (int)(h & 0x7f);")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def run(cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+# 生成一次 start.o
+(D / "start.s").write_text(".text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  ecall\n")
+run([BIN + "/llvm-mc", "-triple=rm", "-filetype=obj", str(D / "start.s"), "-o", str(D / "start.o")])
+
+rng = random.Random(SEED)
+npass = nfail = nskip = 0
+for idx in range(N):
+    src = D / ("rand%03d.c" % idx)
+    src.write_text(gen_program(rng))
+    # native
+    nat = D / ("rand%03d.native" % idx)
+    r = run(["gcc", "-O1", "-w", str(src), "-o", str(nat)])
+    if r.returncode != 0:
+        nskip += 1
+        continue
+    nat_rc = subprocess.run([str(nat)]).returncode & 0xff
+    ok = True
+    detail = []
+    for ol in ("O0", "O2"):
+        ll = D / ("rand%03d.%s.ll" % (idx, ol))
+        obj = D / ("rand%03d.%s.o" % (idx, ol))
+        elf = D / ("rand%03d.%s.elf" % (idx, ol))
+        r = run([CLANG, "-" + ol, "-fno-builtin", "-S", "-emit-llvm", str(src), "-o", str(ll)])
+        if r.returncode != 0:
+            ok = False; detail.append("clang " + ol); continue
+        r = run([BIN + "/llc", "-mtriple=rm", "-" + ol, "-filetype=obj", str(ll), "-o", str(obj)])
+        if r.returncode != 0:
+            ok = False; detail.append("llc " + ol + ": " + (r.stderr.strip().splitlines() or [""])[-1][:120]); continue
+        r = run([BIN + "/ld.lld", "-m", "elf64rm", "-e", "_start", "-o", str(elf), str(D / "start.o"), str(obj)])
+        if r.returncode != 0:
+            ok = False; detail.append("lld " + ol); continue
+        out = run([SPIKE, str(elf), "--max-steps", "5000000", "--stats", "--dump-regs"])
+        m = None
+        for line in out.stderr.splitlines():
+            for tok in line.split():
+                if tok.startswith("r21=0x"):
+                    m = int(tok[6:], 16) & 0xff
+                if tok.startswith("exit="):
+                    # 模拟器统计行的 exit 就是程序退出码（ecall 停机）
+                    m = int(tok[5:]) & 0xff
+            if "steps=" in line and "traps=" not in line and "exit=" not in line:
+                pass
+        if m is None:
+            ok = False; detail.append("run " + ol + " (no exit)")
+        elif m != nat_rc:
+            ok = False; detail.append("%s rm=%d native=%d" % (ol, m, nat_rc))
+    if ok:
+        npass += 1
+    else:
+        nfail += 1
+        print("FAIL rand%03d: %s" % (idx, "; ".join(detail)))
+
+print("==== random diff: PASS=%d FAIL=%d SKIP=%d (N=%d seed=%d) ====" % (npass, nfail, nskip, N, SEED))
+sys.exit(0 if nfail == 0 else 1)
