@@ -74,7 +74,8 @@ node RM-Tools/utils/test-asm-v13.cjs   # 338/338
 | M3 | `run-llc-fp.mjs` / `run-llc-fp16.mjs` | **11/11** / **4/4 PASS** |
 | M2 全局变量 | `run-llc-global.mjs`（llc+ld.lld+spike-rm） | **PASS**（42 往返） |
 | M4 目标文件 | `python3 _tools/check-elf-v13.py` | **ALL PASS**（llc 3 个 + llvm-mc 8 个重定位类型正确） |
-| M4 链接 | `bash _tools/check-link-v13.sh` | **ALL PASS**（EM_RM ET_EXEC、地址物化补丁、rmsim 输出 OK） |
+| M4 链接 | `bash _tools/check-link-v13.sh
+bash _tools/m5-lld-extra.sh    # lld -r / --gc-sections / -s` | **ALL PASS**（EM_RM ET_EXEC、地址物化补丁、rmsim 输出 OK） |
 | Spike 模拟器差分 | `bash _tools/spike-rm/run-diff-all.sh` | **305/305 PASS** |
 | 旧树对照 | 快照 `build-rm`（23.0.0git）仍可显式指定 | 全部同样通过 |
 

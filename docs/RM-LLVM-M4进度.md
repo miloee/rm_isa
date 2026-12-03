@@ -185,3 +185,15 @@ spike 提示 tohost/fromhost 符号缺失属其 HTIF 提示，不影响运行。
   其返回值/存储；此问题登记到 M2/M3 待办。
 - llvm-readobj 对未知机器号的 JSON 输出格式不合法（Type 后缺逗号），验收脚本
   改用 LLVM 文本输出解析；不影响 readobj 文本/其它工具。
+
+## M4 补充：链接器高级功能（2026-12-04 凌晨）
+
+`ld.lld -m elf64rm` 额外验证并通过：
+
+| 功能 | 验证 |
+|---|---|
+| `-r` 可重定位链接 | 两个目标文件 `-r` 合并后再最终链接，ELF 在双模拟器上运行、退出码 42 |
+| `--gc-sections` | 未被引用的 `.text.dead` 被回收（readobj 中不出现），程序仍正确运行 |
+| `-s` strip | `.symtab` 被移除，程序仍正确运行 |
+
+脚本 `_tools/m5-lld-extra.sh`。
