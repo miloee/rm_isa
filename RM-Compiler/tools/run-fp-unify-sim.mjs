@@ -17,15 +17,16 @@ const clangScript = [
 ].join(NL);
 execFileSync("wsl", ["-e", "bash", "-lc", clangScript], { stdio: "inherit" });
 execFileSync(process.execPath, [resolve(ROOT, "rmcc.mjs"), resolve(OUT, "fp.ll"), resolve(OUT, "fp.s")], { stdio: "inherit" });
-const stubs = ["sqrt:", "  fsqrt.d f21, f21", "  ret", ""].join(NL);
-const body = readFileSync(resolve(OUT, "fp.s"), "utf8") + NL + readFileSync(resolve(ROOT, "lib/printf.s"), "utf8") + NL + stubs;
+const stubs = ["sqrt:", "  fsqrt.d f21, f21", "  ret", "", ".data", "_out:  .zero 9000", "_outlen: .zero 8", ""].join(NL);
+const body = readFileSync(resolve(OUT, "fp.s"), "utf8") + NL + ".text" + NL + readFileSync(resolve(ROOT, "lib/printf.s"), "utf8") + NL + stubs;
 const drv = ["_start:", "  li    r18, 0xF0000", "  bl    main", "  sd    r21, 0(r0)", "  ecall"].join(NL);
 const prog = assemble(drv + NL + body);
 const mem = Buffer.alloc(0x100000);
-for (let i = 0; i < prog.words.length; i++) mem.writeUInt32LE(Number(prog.words[i]) >>> 0, i * 4);
 mem.set(Buffer.from(prog.image));
+for (let i = 0; i < prog.words.length; i++) mem.writeUInt32LE(Number(prog.words[i]) >>> 0, i * 4);
 writeFileSync(resolve(OUT, "fp.img"), mem);
 const outAddr = (prog.symbols["_out"] >>> 0).toString(16);
+console.log("[dbg] _out =", outAddr, "words =", prog.words.length);
 let out = "";
 try {
   out = execFileSync("wsl", ["-e", "bash", "-lc",
