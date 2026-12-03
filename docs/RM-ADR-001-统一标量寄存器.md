@@ -77,3 +77,14 @@
   下一步在独立小测试上定位（fadd/fcmp/fcvt/fma 逐条验证）后再合入。
 - JS oracle（iss.cjs）已同步统一语义：FMV 退化为 move、f32 零扩展；三基准复验通过（dhrystone 528,296 / CoreMark 594,986 校验通过 / Linpack check 正确）。
 - 待做：rmcc 去 fmv（首版有 bug，已回滚，下一步用独立小测试定位）；汇编器 fN 别名说明；LLVM target RegisterClass/ABI；ISA 手册正式改写。
+
+## 回归验证（统一仿真器 + 现有 rmcc，2026-12-03）
+
+- RM-Compiler 端到端：PASS（abs2/sum/fib/vsum = 42,15,55,100）
+- 条件执行测试：PASS（csel=3，分支=0）
+- 数据/全局/字符串/结构体/switch：全部 PASS
+- printf 输出：PASS（"val=123"）
+- RM-Tools tests.cjs：10/10 通过
+- 三基准（dhrystone/CoreMark/Linpack）在 C++ 与 JS 统一仿真器上均通过。
+
+结论：统一寄存器语义不破坏现有编译器/测试基线；rmcc 去 fmv 的优化留待单独调试合入。
