@@ -1,6 +1,6 @@
 diff -ruN of-before/llvm/CMakeLists.txt of-after/llvm/CMakeLists.txt
---- of-before/llvm/CMakeLists.txt	2026-12-03 22:50:21.375988957 +0800
-+++ of-after/llvm/CMakeLists.txt	2026-12-03 22:50:21.375988957 +0800
+--- of-before/llvm/CMakeLists.txt	2026-12-03 23:14:52.717889351 +0800
++++ of-after/llvm/CMakeLists.txt	2026-12-03 23:14:52.717889351 +0800
 @@ -631,6 +631,7 @@
    CSKY
    DirectX
@@ -10,8 +10,8 @@ diff -ruN of-before/llvm/CMakeLists.txt of-after/llvm/CMakeLists.txt
  )
  
 diff -ruN of-before/llvm/include/llvm/BinaryFormat/ELF.h of-after/llvm/include/llvm/BinaryFormat/ELF.h
---- of-before/llvm/include/llvm/BinaryFormat/ELF.h	2026-12-03 22:50:21.412655613 +0800
-+++ of-after/llvm/include/llvm/BinaryFormat/ELF.h	2026-12-03 22:50:21.412655613 +0800
+--- of-before/llvm/include/llvm/BinaryFormat/ELF.h	2026-12-03 23:14:52.727056015 +0800
++++ of-after/llvm/include/llvm/BinaryFormat/ELF.h	2026-12-03 23:14:52.727056015 +0800
 @@ -325,6 +325,7 @@
    EM_VE = 251,            // NEC SX-Aurora VE
    EM_CSKY = 252,          // C-SKY 32-bit processor
@@ -32,48 +32,30 @@ diff -ruN of-before/llvm/include/llvm/BinaryFormat/ELF.h of-after/llvm/include/l
  // ELF Relocation types for Xtensa
  enum {
  #include "ELFRelocs/Xtensa.def"
-diff -ruN of-before/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def of-after/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def
---- of-before/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def	1970-01-01 08:00:00.000000000 +0800
-+++ of-after/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def	2026-12-03 22:50:21.421822274 +0800
-@@ -0,0 +1,35 @@
-+//===- RM.def - RM ELF relocation types -----------------------*- C++ -*-===//
-+//
-+// Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
-+// See https://llvm.org/LICENSE.txt for license information.
-+// SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
-+//
-+//===----------------------------------------------------------------------===//
-+//
-+// RM (RISC-V MILO) relocation types, encoding spec v1.3.1 / RM ABI v1.
-+//
-+// Encodings are little-endian, 32-bit fixed-length instructions, ELF64.
-+// "P" is the address of the relocated field, "S" the symbol value and "A" the
-+// addend.  Control transfers are 4-byte aligned and store disp/4.
-+//
-+// The absolute address of a symbol is materialised by
-+//   lu12i rd, hi ; addi rd, rd, lo1 ; addi rd, rd, lo2 ; addi rd, rd, lo3
-+// (see RMFixupKinds.h); R_RM_HI18 computes hi and R_RM_LO11_{1,2,3} split the
-+// residual lo = (S + A) - (hi << 12) into three signed-11-bit chunks.
-+//
-+//===----------------------------------------------------------------------===//
-+
-+#ifndef ELF_RELOC
-+#error "ELF_RELOC must be defined"
-+#endif
-+
-+ELF_RELOC(R_RM_NONE,       0)
-+ELF_RELOC(R_RM_PCREL_12,   1) // BRANCH/BT off12 = (S + A - P) / 4
-+ELF_RELOC(R_RM_PCREL_21,   2) // JAL off21       = (S + A - P) / 4
-+ELF_RELOC(R_RM_PCREL_15,   3) // JALR imm15      = (S + A - P)
-+ELF_RELOC(R_RM_32,         4) // absolute 32-bit data
-+ELF_RELOC(R_RM_64,         5) // absolute 64-bit data
-+ELF_RELOC(R_RM_HI18,       6) // LU12I/AUIPC imm18 = (S + A + 2048) >> 12
-+ELF_RELOC(R_RM_LO11_1,     7) // ADDI imm11 = lo / 3
-+ELF_RELOC(R_RM_LO11_2,     8) // ADDI imm11 = (lo - lo1) / 2
-+ELF_RELOC(R_RM_LO11_3,     9) // ADDI imm11 = lo - lo1 - lo2
+diff -ruN of-before/llvm/include/llvm/Object/ELFObjectFile.h of-after/llvm/include/llvm/Object/ELFObjectFile.h
+--- of-before/llvm/include/llvm/Object/ELFObjectFile.h	2026-12-03 23:14:52.736222678 +0800
++++ of-after/llvm/include/llvm/Object/ELFObjectFile.h	2026-12-03 23:14:52.736222678 +0800
+@@ -1338,6 +1338,8 @@
+       return (IsLittleEndian ? "elf64-powerpcle" : "elf64-powerpc");
+     case ELF::EM_RISCV:
+       return (IsLittleEndian ? "elf64-littleriscv" : "elf64-bigriscv");
++    case ELF::EM_RM:
++      return "elf64-rm";
+     case ELF::EM_S390:
+       return "elf64-s390";
+     case ELF::EM_SPARCV9:
+@@ -1396,6 +1398,8 @@
+     return IsLittleEndian ? Triple::ppcle : Triple::ppc;
+   case ELF::EM_PPC64:
+     return IsLittleEndian ? Triple::ppc64le : Triple::ppc64;
++  case ELF::EM_RM:
++    return Triple::rm;
+   case ELF::EM_RISCV:
+     switch (EF.getHeader().e_ident[ELF::EI_CLASS]) {
+     case ELF::ELFCLASS32:
 diff -ruN of-before/llvm/include/llvm/TargetParser/Triple.h of-after/llvm/include/llvm/TargetParser/Triple.h
---- of-before/llvm/include/llvm/TargetParser/Triple.h	2026-12-03 22:50:21.385155622 +0800
-+++ of-after/llvm/include/llvm/TargetParser/Triple.h	2026-12-03 22:50:21.385155622 +0800
+--- of-before/llvm/include/llvm/TargetParser/Triple.h	2026-12-03 23:14:52.717889351 +0800
++++ of-after/llvm/include/llvm/TargetParser/Triple.h	2026-12-03 23:14:52.717889351 +0800
 @@ -114,7 +114,8 @@
      renderscript32, // 32-bit RenderScript
      renderscript64, // 64-bit RenderScript
@@ -85,8 +67,8 @@ diff -ruN of-before/llvm/include/llvm/TargetParser/Triple.h of-after/llvm/includ
    enum SubArchType {
      NoSubArch,
 diff -ruN of-before/llvm/lib/Object/ELF.cpp of-after/llvm/lib/Object/ELF.cpp
---- of-before/llvm/lib/Object/ELF.cpp	2026-12-03 22:50:21.412655613 +0800
-+++ of-after/llvm/lib/Object/ELF.cpp	2026-12-03 22:50:21.421822274 +0800
+--- of-before/llvm/lib/Object/ELF.cpp	2026-12-03 23:14:52.736222678 +0800
++++ of-after/llvm/lib/Object/ELF.cpp	2026-12-03 23:14:52.736222678 +0800
 @@ -97,6 +97,13 @@
        break;
      }
@@ -102,8 +84,8 @@ diff -ruN of-before/llvm/lib/Object/ELF.cpp of-after/llvm/lib/Object/ELF.cpp
      switch (Type) {
  #include "llvm/BinaryFormat/ELFRelocs/PowerPC.def"
 diff -ruN of-before/llvm/lib/TargetParser/TargetDataLayout.cpp of-after/llvm/lib/TargetParser/TargetDataLayout.cpp
---- of-before/llvm/lib/TargetParser/TargetDataLayout.cpp	2026-12-03 22:50:21.403488947 +0800
-+++ of-after/llvm/lib/TargetParser/TargetDataLayout.cpp	2026-12-03 22:50:21.403488947 +0800
+--- of-before/llvm/lib/TargetParser/TargetDataLayout.cpp	2026-12-03 23:14:52.727056015 +0800
++++ of-after/llvm/lib/TargetParser/TargetDataLayout.cpp	2026-12-03 23:14:52.727056015 +0800
 @@ -554,6 +554,8 @@
  
  std::string Triple::computeDataLayout(StringRef ABIName) const {
@@ -114,8 +96,8 @@ diff -ruN of-before/llvm/lib/TargetParser/TargetDataLayout.cpp of-after/llvm/lib
    case Triple::armeb:
    case Triple::thumb:
 diff -ruN of-before/llvm/lib/TargetParser/Triple.cpp of-after/llvm/lib/TargetParser/Triple.cpp
---- of-before/llvm/lib/TargetParser/Triple.cpp	2026-12-03 22:50:21.394322283 +0800
-+++ of-after/llvm/lib/TargetParser/Triple.cpp	2026-12-03 22:50:21.394322283 +0800
+--- of-before/llvm/lib/TargetParser/Triple.cpp	2026-12-03 23:14:52.727056015 +0800
++++ of-after/llvm/lib/TargetParser/Triple.cpp	2026-12-03 23:14:52.727056015 +0800
 @@ -78,6 +78,8 @@
      return "kalimba";
    case lanai:
