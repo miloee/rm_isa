@@ -1,6 +1,6 @@
-# RM 编码规范 v1.2
+# RM 编码规范 v1.3
 
-> 版本：**v1.2**（2026-12-03；在 v1.1 基础上补齐“funct 预留预算”——按相关指令族未来扩展预留槽位；明确 load/store 只保留必要变体）
+> 版本：**v1.3**（2026-12-03；在 v1.2 基础上完成“编号审计”：class/group/subop/funct/flag 的序号统一与对称化——按相关指令族未来扩展预留槽位；明确 load/store 只保留必要变体）
 > 适用：RM 32 位标量指令集；64 位扩展仅预留。
 
 ## 1. 编码空间
@@ -186,9 +186,94 @@ ARM A64 的 load/store 编码组非常大：imm12 缩放、imm9 非缩放、寄�
 3. 更大扩展（向量/协处理器）走 64 位空间；
 4. 每次新增都必须更新预留表并加测试向量。
 
+
+## 附录 A：编号审计（v1.3）——哪些为 0、哪些为 1
+
+### A.1 class 序号（bits[3:1]）
+
+按“访问形式从寄存器到内存到系统到控制”排序：
+
+| class | 值 | 含义 | 排序理由 |
+|---|---|---|---|
+| R3 整数 | 0 | 寄存器-寄存器（整数） | 最基础 |
+| R3 FP | 1 | 寄存器-寄存器（浮点） | 与 0 同形，紧随 |
+| ALU/CSEL | 2 | 寄存器+立即数/条件选择 | 第二位操作数仍是立即数 |
+| LOAD/STORE | 3 | 内存访问 | 访存族 |
+| SYSTEM | 4 | CSR/系统/高位立即数 | 系统族 |
+| BRANCH | 5 | 条件/零比较/位测试分支 | 控制流 |
+| JAL/JALR | 6 | 直接/间接跳转 | 控制流（继续） |
+| 预留 | 7 | 新格式 | 最后 |
+
+### A.2 subop 序号
+
+| 类 | subop=0 | subop=1 | 规则 |
+|---|---|---|---|
+| ALU/CSEL | I-ALU（寄存器+立即数） | CSEL/CMOV/CSELI（条件选择） | 基本运算在前 |
+| SYSTEM | CSR 全部 6 条 | SYS/T-U（lu12i/auipc/系统） | 有操作数的 CSR 在前 |
+| JAL/JALR | JAL（直接跳转） | JALR（间接跳转） | 直接在前 |
+
+### A.3 funct/flag 序号
+
+**统一操作编号（R3 整数/FP/I-ALU 共用）**：
+
+| 编号 | 操作 | 编号 | 操作 |
+|---|---|---|---|
+| 0x0 | ADD | 0x8 | SRL |
+| 0x1 | SUB | 0x9 | SRA |
+| 0x2 | MUL | 0xA | AND |
+| 0x3 | DIV | 0xB | OR |
+| 0x4 | REM | 0xC | XOR |
+| 0x5 | MIN | 0xD | NOR |
+| 0x6 | MAX | 0xE | SLT |
+| 0x7 | SLL | 0xF | SLTU |
+
+**FP 专用（0x10 起）**：0x10 SGNJ、0x11 SGNJN、0x12 SGNJX、0x13 SQRT；FMA 单列 group（fmadd=0, fmsub=1, fnmadd=2, fnmsub=3）。
+
+**FP 格式编号（flags2 与转换 src/dst 统一）**：**0=s、1=d、2=h、3=bf、4=e4m3、5=e5m2、6=ue5m3**。
+
+（修正：v1.1 中 FP flags 曾写作 h=0/bf=1/s=2/d=3，与格式顺序不一致；v1.3 统一为 s=0 起。）
+
+**I-ALU funct4（与统一编号对齐）**：0 addi、1 addiw、7 slli、8 srli、9 srai、0xA andi、0xB ori、0xC xori、0xE slti、0xF sltiu；其余 2-6、0xD 预留。
+
+**CSEL funct2**：0 csel、1 cmov、2 cseli，3 预留。
+
+**LOAD/STORE funct4**：bit3=0 load（0 lb,1 lbu,2 lh,3 lhu,4 lw,5 lwu,6 ld,7 ldp）；bit3=1 store（8 sb,9 sh,10 sw,11 sd,12 stp）；13-15 预留。宽度位低 3 位对称：000/001=b 对有/无符号，010/011=h，100/101=w，110/111=d/对。
+
+**BRANCH funct4**：0 beq,1 bne,2 blt,3 bge,4 bltu,5 bgeu；6 beqz,7 bnez,8 bltz,9 bgez,10 blez,11 bgtz；12 tbz,13 tbnz；14-15 预留。
+
+**CSR funct3（寄存器/立即数成对相邻）**：0 csrrw、1 csrrwi、2 csrrs、3 csrrsi、4 csrrc、5 csrrci；6-7 预留（原子 CSR 等）。
+
+**SYS/T-U funct3**：0 lu12i、1 auipc、2 SYS（imm18=系统操作号）；3-7 预留。
+
+### A.4 R3 整数 group 序号（funct8 = group3<<5 | op5）
+
+| group | 内容 | op 使用/预留 |
+|---|---|---|---|
+| 0 | 整数 ALU | 0x00-0x0F 使用（统一编号）；0x10-0x1F 预留（MAC/饱和/更多高位乘） |
+| 1 | 位操作 | 0x00-0x0E 使用；0x0F-0x1F 预留（位域/clmul/crc/rev 变体） |
+| 2 | 一元/伪 | 0x00-0x06 使用；0x07-0x1F 预留 |
+| 3 | 索引访存 | 0x00-0x0A 使用；0x0B-0x1F 预留（缩放索引/非对齐） |
+| 4 | AMO + CAS | op 0x00-0x13（AMO 18 + CAS 2）；0x14-0x1F 预留 |
+| 5 | 原子扩展 | 整组预留（LR/SC、更宽 CAS、同步原语） |
+| 6 | 打包 SIMD-in-GPR | 整组预留（2×32/4×16/8×8） |
+| 7 | 位/加密扩展 | 整组预留（AES/SHA/位矩阵） |
+
+> 注意：v1.2 中 ldp/stp 误列在 R3 group5，v1.3 修正——ldp/stp 属于 LOAD/STORE 类（funct 7/12）。
+
+### A.5 R3 FP group 序号（funct8 = group2<<6 | op6）
+
+| group | 内容 | op 使用/预留 |
+|---|---|---|---|
+| 0 | 算术 | 0x00-0x09（统一编号 ADD/SUB/MUL/DIV/MIN/MAX）+ 0x10-0x13（SGNJ/SGNJN/SGNJX/SQRT）；其余预留 |
+| 1 | FMA | 0x00-0x03；0x04-0x3F 预留 |
+| 2 | 比较 | 0x00-0x02（feq/flt/fle，编号与统一操作 SLT 无关，单列）；其余预留 |
+| 3 | 转换/分类 | 0x00-0x37 fp↔fp（src3<<3|dst3，格式 s=0,d=1,h=2,bf=3,e4m3=4,e5m2=5,ue5m3=6）；0x38-0x47 int↔fp；0x48-0x4B fclass；其余预留 |
+
 ## 8. 版本历史
 
 | 版本 | 日期 | 说明 |
 |---|---|---|
 | v1.0 | 2026-12-03 | 4 位 major、8 类、funct10 |
 | v1.1 | 2026-12-03 | 最小化 funct（最大 8 位）、R3 加 flags2 对称、三级子分类（subop→group→funct）、LOAD/STORE 方向位对称、CSR 寄存器/立即数编号对称 |
+| v1.2 | 2026-12-03 | 按扩展族登记 funct 预留预算；明确 load/store 变体范围 |
+| v1.3 | 2026-12-03 | 编号审计：class/subop/funct/flag 统一序号；FP 格式统一 s=0,d=1,h=2,bf=3；统一操作编号（含 I-ALU 对齐）；R3 AMO+CAS 合并到 group4，ldp/stp 修正到 LOAD/STORE；CSR funct3 寄存器/立即数成对 |
