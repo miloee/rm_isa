@@ -30,7 +30,20 @@ constexpr int kMaxStepsDefault = 2000000000;
 
 struct Sim {
   uint64_t r[64] = {};
-  double f[64] = {};  // FP 数值（与 JS ISS 同模型：32 位运算用 float 往返）
+
+  // 统一寄存器文件：FP 就是 r[] 的位模式视图（标量/FP 共用 64 个架构寄存器）
+  inline double getF64(int i) const { double d; std::memcpy(&d, &r[i], 8); return d; }
+  inline void setF64(int i, double d) { std::memcpy(&r[i], &d, 8); }
+  inline double getF32(int i) const {
+    uint32_t b = static_cast<uint32_t>(r[i]);
+    float f; std::memcpy(&f, &b, 4);
+    return static_cast<double>(f);
+  }
+  inline void setF32(int i, double d) {
+    float f = static_cast<float>(d);
+    uint32_t b; std::memcpy(&b, &f, 4);
+    r[i] = b;  // 写零扩展：高 32 位清零
+  }
   std::vector<uint8_t> mem;
   uint64_t csr[4096] = {};   // 0x300 mstatus, 0x305 mtvec, 0x341 mepc, 0x342 mcause
   bool syscallMode = false;
@@ -354,8 +367,8 @@ bool execute(Sim &s) {
   case 0x0b: case 0x0c: {  // FP 算术：f32 / f64
     const uint32_t op = funct & 0xf;
     const bool is32 = major == 0x0b;
-    const double a32 = is32 ? static_cast<float>(s.f[rs1]) : s.f[rs1];
-    const double b32 = is32 ? static_cast<float>(s.f[rs2]) : s.f[rs2];
+    const double a32 = is32 ? s.getF32(rs1) : s.getF64(rs1);
+    const double b32 = is32 ? s.getF32(rs2) : s.getF64(rs2);
     double r = 0;
     switch (op) {
     case 0: r = a32 + b32; break;
@@ -370,14 +383,14 @@ bool execute(Sim &s) {
     case 9: r = std::sqrt(a32); break;
     default: fatal("FP op", pc);
     }
-    s.f[rd] = is32 ? static_cast<float>(r) : r;
+    if (is32) s.setF32(rd, r); else s.setF64(rd, r);
     break;
   }
   case 0x16: {  // FP 比较
     const uint32_t fmt = (funct >> 4) & 7, op = funct & 0xf;
     if (fmt != 5 && fmt != 6) fatal("FP compare fmt", pc);
-    const double a32 = fmt == 5 ? static_cast<float>(s.f[rs1]) : s.f[rs1];
-    const double b32 = fmt == 5 ? static_cast<float>(s.f[rs2]) : s.f[rs2];
+    const double a32 = fmt == 5 ? s.getF32(rs1) : s.getF64(rs1);
+    const double b32 = fmt == 5 ? s.getF32(rs2) : s.getF64(rs2);
     uint64_t r = 0;
     switch (op) {
     case 0: r = a32 == b32; break;
@@ -400,9 +413,9 @@ bool execute(Sim &s) {
       if (itype == 0) v = static_cast<uint64_t>(sext(v, 32));
       else if (itype == 1) v = v & 0xffffffff;
       const double d = static_cast<double>(static_cast<int64_t>(v));
-      s.f[rd] = is32 ? static_cast<float>(d) : d;
+      if (is32) s.setF32(rd, d); else s.setF64(rd, d);
     } else {  // fp -> int
-      const double a32 = is32 ? static_cast<float>(s.f[rs1]) : s.f[rs1];
+      const double a32 = is32 ? s.getF32(rs1) : s.getF64(rs1);
       int64_t v = static_cast<int64_t>(std::trunc(a32));
       if (itype == 0) v = static_cast<int64_t>(sext(static_cast<uint64_t>(v) & 0xffffffff, 32));
       else if (itype == 1) v = static_cast<int64_t>(static_cast<uint64_t>(v) & 0xffffffff);
@@ -412,21 +425,12 @@ bool execute(Sim &s) {
   }
   case 0x19: {  // FMV
     const uint32_t op = funct & 0x7f;
-    if (op == 0) {  // fmv.x.w
-      const float fv = static_cast<float>(s.f[rs1]);
-      uint32_t bits; std::memcpy(&bits, &fv, 4);
-      s.r[rd] = static_cast<uint64_t>(sext(bits, 32));
-    } else if (op == 1) {  // fmv.w.x
-      const uint32_t bits = static_cast<uint32_t>(s.r[rs1]);
-      float fv; std::memcpy(&fv, &bits, 4);
-      s.f[rd] = static_cast<double>(fv);
-    } else if (op == 2) {  // fmv.x.d
-      uint64_t bits; std::memcpy(&bits, &s.f[rs1], 8);
-      s.r[rd] = bits;
-    } else if (op == 3) {  // fmv.d.x
-      uint64_t bits = s.r[rs1];
-      double dv; std::memcpy(&dv, &bits, 8);
-      s.f[rd] = dv;
+    if (op == 0) {  // fmv.x.w：统一后就是取低 32 位（按 0 扩展语义）
+      s.r[rd] = static_cast<uint32_t>(s.r[rs1]);
+    } else if (op == 1) {  // fmv.w.x：写低 32 位，高位清零
+      s.r[rd] = static_cast<uint32_t>(s.r[rs1]);
+    } else if (op == 2 || op == 3) {  // fmv.x.d / fmv.d.x：统一后即 move
+      s.r[rd] = s.r[rs1];
     } else {
       fatal("FMV op", pc);
     }
