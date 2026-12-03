@@ -74,6 +74,7 @@
 
 ## M2/M3 进度（2026-12-03 晚）
 - [x] M2 整数端到端：add/branch/mem/loop/call 五用例 PASS（编码 v1.3）
-- [ ] M3 FP lowering：llc 目前对 double fadd 崩溃（LegalizeTypes）——需配置 f32/f64/h/bf legal 类型与寄存器类
+- [x] M3 FP lowering 首轮：f32/f64 全部打通（run-llc-fp.mjs 10/10 PASS）
+- [ ] M3 剩余：f16/bf16 lowering、FMA（rd 累加语义）、NaN/无序比较、fcsr 舍入
 - [ ] rmcc 迁移到 v1.3（当前 rmcc 仍生成旧编码）
 - [ ] 用 v1.3 工具链重建三基准（dhrystone/CoreMark/Linpack）

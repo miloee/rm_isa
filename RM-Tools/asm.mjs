@@ -186,23 +186,45 @@ function encodeViaTable(mn, ops, addr, sym, line) {
 // 少数低 12 位残差需要 lu12i + 多条 addi（最多 3 条 addi）。
 function splitAddends(r) {
   const out = [];
-  while (r > 1023) { out.push(1023); r -= 1023; }
-  while (r < -1024) { out.push(-1024); r += 1024; }
+  while (r > 1023n) { out.push(1023n); r -= 1023n; }
+  while (r < -1024n) { out.push(-1024n); r += 1024n; }
   out.push(r);
   return out;
 }
+// li/la: 支持任意 64 位常量。
+// 1) [-1024,1023] -> addi；2) 可用 lu12i+addi；3) 否则按 12 位分组：lu12i 0 + (slli 12 + addi)×6。
 function liPlan(v, rd) {
-  if (v >= -1024 && v <= 1023) return ["addi r" + rd + ", r0, " + v];
-  const hi = Math.round(v / 4096);
-  const r = v - hi * 4096;                 // r ∈ [-2048, 2047]
-  const seq = ["lu12i r" + rd + ", " + hi];
-  for (const lo of splitAddends(r)) seq.push("addi r" + rd + ", r" + rd + ", " + lo);
+  const val = typeof v === "bigint" ? v : BigInt(v);
+  // RM 没有恒零寄存器：小立即数也要先 lu12i rd, 0 得到零。
+  if (val >= -1024n && val <= 1023n)
+    return ["lu12i r" + rd + ", 0", "addi r" + rd + ", r" + rd + ", " + String(val)];
+  let hi = val >= 0n ? val / 4096n : -((-val + 4095n) / 4096n);
+  let r = val - hi * 4096n;
+  if (r >= 2048n) { hi += 1n; r -= 4096n; }
+  if (hi >= -131072n && hi <= 131071n) {
+    const seq = ["lu12i r" + rd + ", " + String(hi)];
+    for (const lo of splitAddends(r)) seq.push("addi r" + rd + ", r" + rd + ", " + String(lo));
+    return seq;
+  }
+  const seq = ["lu12i r" + rd + ", 0"];
+  for (let i = 5n; i >= 0n; i--) {
+    if (i !== 5n) seq.push("slli r" + rd + ", r" + rd + ", 12");
+    const g = (val >> (12n * i)) & 0xfffn;
+    if (g !== 0n) for (const lo of splitAddends(g)) seq.push("addi r" + rd + ", r" + rd + ", " + String(lo));
+  }
   return seq;
 }
+function parseBigImm(raw) {
+  let s = raw.trim();
+  let neg = false;
+  if (s.startsWith("-")) { neg = true; s = s.slice(1); }
+  else if (s.startsWith("+")) s = s.slice(1);
+  const v = s.startsWith("0x") || s.startsWith("0X") ? BigInt(s) : BigInt(s);
+  return neg ? -v : v;
+}
 function liWordCount(op, ops, sym) {
-  if (ops.length < 2) return 1;            // 占位，实际编码时会报错
-  const v = tryEval(ops[1], sym);
-  return v === null ? 3 : liPlan(v, 0).length;  // 前向符号按最大 3 条预估
+  if (ops.length < 2) return 1;
+  try { return liPlan(parseBigImm(ops[1]), 0).length; } catch { return 32; }
 }
 function isFne(mn) { return /^fne\.(s|d|h|bf)$/.test(mn); }
 
@@ -255,7 +277,7 @@ function encodeInstruction(op, ops, addr, sym, line) {
   if (mn === "li" || mn === "la") {
     if (ops.length !== 2) throw new Error("操作数个数不符: " + mn + (line ? " | " + line : ""));
     const rd = parseReg(ops[0]);
-    const v = evalStrict(ops[1], sym, line);
+    const v = sym && sym.has && sym.has(ops[1].trim()) ? evalStrict(ops[1], sym, line) : parseBigImm(ops[1]);
     return liPlan(v, rd).map((c) => encOne(c, line));
   }
   throw new Error("未知助记符: " + op + (line ? " | " + line : ""));

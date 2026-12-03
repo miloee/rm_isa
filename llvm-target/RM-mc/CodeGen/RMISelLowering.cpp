@@ -18,12 +18,25 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
                                    const RMSubtarget &STI)
     : TargetLowering(TM, STI) {
   addRegisterClass(MVT::i64, &RM::GPRRegClass);
+  addRegisterClass(MVT::f64, &RM::GPRRegClass);
+  addRegisterClass(MVT::f32, &RM::GPRRegClass);
 
   // 基础 ALU 合法
   for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::AND, ISD::OR, ISD::XOR,
                       ISD::MUL, ISD::SHL, ISD::SRA, ISD::SRL})
     setOperationAction(Op, MVT::i64, Legal);
 
+  // M3: FP ops legal on the unified GPR register class (f64/f32 legal types).
+  for (MVT VT : {MVT::f64, MVT::f32}) {
+    for (unsigned Op : {ISD::FADD, ISD::FSUB, ISD::FMUL, ISD::FDIV, ISD::FSQRT,
+                        ISD::FMINNUM, ISD::FMAXNUM, ISD::FABS, ISD::FNEG,
+                        ISD::FCOPYSIGN, ISD::SETCC})
+      setOperationAction(Op, VT, Legal);
+  }
+  setOperationAction(ISD::FMA, MVT::f64, Expand);
+  setOperationAction(ISD::FMA, MVT::f32, Expand);
+  setOperationAction(ISD::FP_EXTEND, MVT::f64, Legal);
+  setOperationAction(ISD::FP_ROUND, MVT::f32, Legal);
   setBooleanContents(ZeroOrOneBooleanContent);
   setBooleanVectorContents(ZeroOrOneBooleanContent);
 
@@ -118,4 +131,10 @@ SDValue RMTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   SDValue Ret = DAG.getCopyFromReg(Chain, DL, RM::R21, RetVT, CallGlue);
   InVals.push_back(Ret);
   return Ret.getValue(1);
+}
+
+bool RMTargetLowering::isFPImmLegal(const APFloat &Imm, EVT VT,
+                                   bool ForCodeSize) const {
+  return VT == MVT::f32 || VT == MVT::f64 || VT == MVT::f16 ||
+         VT == MVT::bf16;
 }

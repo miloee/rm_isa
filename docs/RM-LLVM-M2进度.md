@@ -143,3 +143,21 @@
 
 - 新增 RM-Compiler/tools/run-llc-fpadd.mjs 与 tests/llc-fpadd.ll（double fadd）；
 - 当前 llc 在 SelectionDAG::LegalizeTypes() 崩溃（FP 类型合法化未配置）——M3 待做的第一项：为 f32/f64（以及 h/bf）配置 legal 类型/寄存器类与 lowering（统一寄存器模型）。
+
+## M3 浮点 lowering（统一寄存器模型）——首轮完成（2026-12-03 夜）
+
+### 编译器改动
+- RMISelLowering：f32/f64 注册到统一 GPR 寄存器类；FP 算术/比较/转换/扩展合法化；isFPImmLegal 返回 true（FP 常量不再走常量池，改为整数位模式物化）。
+- RMISelDAGToDAG：FP 算术（fadd/fsub/fmul/fdiv/fmin/fmax）、fsqrt、fabs/fneg（fsgnjx/fsgnjn）、fcmp（feq/flt/fle，ne/gt/ge 用交换/取反）、sitofp/fptosi（fcvt）、fpext/fptrunc（fcvt.d.s / fcvt.s.d）；通用 64 位常量物化（lu12i 0 + slli 12 + addi 分组）；f64/f32 的 load/store 与 FrameIndex（R18 基准 + 目标帧索引）。
+- RM-Tools/asm.mjs：li/la 支持任意 64 位常量（12 位分组展开）；修正“RM 无恒零寄存器”——小立即数也先 lu12i rd,0。
+
+### 验收（llc → asm.mjs → rmsim，统一寄存器模型）
+`node RM-Compiler/tools/run-llc-fp.mjs` → **10/10 PASS**：
+- fpmix（fmul/fdiv/fadd，f64）、fpcmp（fcmp olt + zext）、fpcvt（sitofp/fptosi，i64↔f64）、fpsqrt（llvm.sqrt.f64）、fpmin（llvm.minnum.f64）、fpabs（llvm.fabs.f64）、f32add、f32mul（含 FP 常量）、fpmem（alloca/store/load f64）、fpcall（跨函数 f64 参数/返回值）。
+`node RM-Compiler/tools/run-llc-fpadd.mjs` → PASS（1.5+2.25=3.75）。
+
+### M3 尚未覆盖
+- f16/bf16 lowering（类型合法化 + 指令选择）；
+- FMA（当前 ISD::FMA → Expand/libcall，ISA fmadd 的 rd 累加语义需要读改写定义）；
+- FP 常量 > lu12i+addi 路径已走通用物化，但大常量序列较长（后续可优化为常量池或短序列）；
+- NaN/无序比较（目前只做 ordered 语义）、fcsr 舍入模式。

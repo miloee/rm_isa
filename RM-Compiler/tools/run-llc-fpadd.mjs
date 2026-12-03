@@ -18,7 +18,7 @@ let asm = readFileSync(resolve(OUT, "fp.s"), "utf8").split("\n").filter(l => {
   if (t.startsWith(".") && !t.startsWith(".text") && !t.startsWith(".data")) return false;
   return true;
 }).join("\n");
-const drv = ["_start:", "  li    r21, 0x3FF8000000000000", "  li    r22, 0x4002000000000000", "  bl    f", "  ecall"].join(NL);
+const drv = ["_start:", "  li    r21, 0x3FF80000", "  slli  r21, r21, 32", "  li    r22, 0x40020000", "  slli  r22, r22, 32", "  bl    f", "  ecall"].join(NL);
 const prog = assemble(drv + NL + asm + NL + ".data" + NL + "_out: .zero 64" + NL + "_outlen: .zero 8");
 const mem = Buffer.alloc(0x100000);
 mem.set(Buffer.from(prog.image));

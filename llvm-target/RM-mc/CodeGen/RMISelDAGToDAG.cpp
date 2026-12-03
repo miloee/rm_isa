@@ -41,31 +41,175 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     N->setNodeId(-1);
     return;
   }
+  auto MaterializeConst = [&](uint64_t Bits, MVT VT) -> SDValue {
+    int64_t V = (int64_t)Bits;
+    int64_t Q = V >= 0 ? V / 4096 : -((-V + 4095) / 4096);
+    int64_t R = V - Q * 4096;
+    if (R >= 2048) { ++Q; R -= 4096; }
+    auto TC = [&](int64_t v) { return CurDAG->getTargetConstant(v, DL, MVT::i64); };
+    auto MkLU = [&](int64_t imm) {
+      return SDValue(CurDAG->getMachineNode(RM::LU12I, DL, VT, TC(imm)), 0);
+    };
+    auto MkADDI = [&](SDValue Base, int64_t imm) {
+      SDValue O[] = {Base, TC(imm)};
+      return SDValue(CurDAG->getMachineNode(RM::ADDI, DL, VT, O), 0);
+    };
+    auto MkSLLI = [&](SDValue Base, int64_t imm) {
+      SDValue O[] = {Base, TC(imm)};
+      return SDValue(CurDAG->getMachineNode(RM::SLLI, DL, VT, O), 0);
+    };
+    if (Q >= -0x20000 && Q <= 0x1FFFF) {
+      SDValue Rd = MkLU(Q);
+      while (R > 1023) { Rd = MkADDI(Rd, 1023); R -= 1023; }
+      while (R < -1024) { Rd = MkADDI(Rd, -1024); R += 1024; }
+      if (R) Rd = MkADDI(Rd, R);
+      return Rd;
+    }
+    SDValue Rd = MkLU(0);
+    for (int i = 5; i >= 0; --i) {
+      if (i != 5) Rd = MkSLLI(Rd, 12);
+      int64_t g = (Bits >> (12 * i)) & 0xFFF;
+      while (g > 1023) { Rd = MkADDI(Rd, 1023); g -= 1023; }
+      if (g) Rd = MkADDI(Rd, g);
+    }
+    return Rd;
+  };
   switch (N->getOpcode()) {
   case ISD::Constant: {
     auto *C = cast<ConstantSDNode>(N);
-    int64_t V = C->getSExtValue();
-    // v1.3 constant materialisation: lu12i (hi 20-bit << 12) + addi (lo 12-bit).
-    // Only values that fit the lu12i range are handled here; wider constants
-    // need a longer sequence (M2/M3 work).
-    int64_t Q = V >= 0 ? V / 4096 : -((-V + 4095) / 4096); // floor(V / 4096)
-    int64_t R = V - Q * 4096;
-    if (R >= 2048) {
-      ++Q;
-      R -= 4096;
+    SDValue Rd = MaterializeConst((uint64_t)C->getSExtValue(),
+                                  N->getSimpleValueType(0));
+    ReplaceNode(N, Rd.getNode());
+    return;
+  }
+  case ISD::BITCAST: {
+    MVT SrcVT = N->getOperand(0).getSimpleValueType();
+    MVT DstVT = N->getSimpleValueType(0);
+    bool SameWidth = (SrcVT == MVT::i64 && DstVT == MVT::f64) ||
+                     (SrcVT == MVT::f64 && DstVT == MVT::i64) ||
+                     (SrcVT == MVT::i32 && DstVT == MVT::f32) ||
+                     (SrcVT == MVT::f32 && DstVT == MVT::i32);
+    if (!SameWidth)
+      break;
+    SDValue Ops[] = {N->getOperand(0)};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::MV, DL, DstVT, Ops));
+    return;
+  }
+  case ISD::ConstantFP: {
+    auto *C = cast<ConstantFPSDNode>(N);
+    APInt Bits = C->getValueAPF().bitcastToAPInt();
+    SDValue Rd = MaterializeConst((uint64_t)Bits.getZExtValue(),
+                                  N->getSimpleValueType(0));
+    ReplaceNode(N, Rd.getNode());
+    return;
+  }
+  case ISD::FADD: case ISD::FSUB: case ISD::FMUL: case ISD::FDIV:
+  case ISD::FMINNUM: case ISD::FMAXNUM: {
+    MVT VT = N->getSimpleValueType(0);
+    bool D = VT == MVT::f64;
+    unsigned Opc;
+    switch (N->getOpcode()) {
+    case ISD::FADD: Opc = D ? RM::FADD_D : RM::FADD_S; break;
+    case ISD::FSUB: Opc = D ? RM::FSUB_D : RM::FSUB_S; break;
+    case ISD::FMUL: Opc = D ? RM::FMUL_D : RM::FMUL_S; break;
+    case ISD::FDIV: Opc = D ? RM::FDIV_D : RM::FDIV_S; break;
+    case ISD::FMINNUM: Opc = D ? RM::FMIN_D : RM::FMIN_S; break;
+    default: Opc = D ? RM::FMAX_D : RM::FMAX_S; break;
     }
-    if (Q < -0x20000 || Q > 0x1FFFF)
-      llvm_unreachable("RM constant does not fit lu12i+addi yet");
-    SDValue Hi = SDValue(
-        CurDAG->getMachineNode(RM::LU12I, DL, MVT::i64,
-                               CurDAG->getTargetConstant(Q, DL, MVT::i64)),
-        0);
-    if (R == 0) {
-      ReplaceNode(N, Hi.getNode());
+    SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
+    return;
+  }
+  case ISD::FSQRT: {
+    MVT VT = N->getSimpleValueType(0);
+    unsigned Opc = VT == MVT::f64 ? RM::FSQRT_D : RM::FSQRT_S;
+    SDValue Ops[] = {N->getOperand(0)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
+    return;
+  }
+  case ISD::FABS: case ISD::FNEG: {
+    MVT VT = N->getSimpleValueType(0);
+    bool D = VT == MVT::f64;
+    unsigned Opc = N->getOpcode() == ISD::FABS
+                       ? (D ? RM::FSGNJX_D : RM::FSGNJX_S)
+                       : (D ? RM::FSGNJN_D : RM::FSGNJN_S);
+    SDValue R = N->getOperand(0);
+    SDValue Ops[] = {R, R};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
+    return;
+  }
+  case ISD::SINT_TO_FP: case ISD::UINT_TO_FP: {
+    MVT DstVT = N->getSimpleValueType(0);
+    MVT SrcVT = N->getOperand(0).getSimpleValueType();
+    bool Sgn = N->getOpcode() == ISD::SINT_TO_FP;
+    unsigned Opc;
+    if (SrcVT == MVT::i32) {
+      // 先符号/零扩展成 i64（slli 32 + srai 32）
+      unsigned ShOpc = RM::SLLI;
+      SDValue Ops1[] = {N->getOperand(0), CurDAG->getTargetConstant(32, DL, MVT::i64)};
+      SDValue Wide = SDValue(CurDAG->getMachineNode(ShOpc, DL, MVT::i64, Ops1), 0);
+      if (Sgn) {
+        SDValue Ops2[] = {Wide, CurDAG->getTargetConstant(32, DL, MVT::i64)};
+        Wide = SDValue(CurDAG->getMachineNode(RM::SRAI, DL, MVT::i64, Ops2), 0);
+      } else {
+        SDValue Ops2[] = {Wide, CurDAG->getTargetConstant(32, DL, MVT::i64)};
+        Wide = SDValue(CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, Ops2), 0);
+      }
+      SDValue Opc2 = Wide;
+      Opc = DstVT == MVT::f64 ? (Sgn ? RM::FCVT_D_L : RM::FCVT_D_LU)
+                              : (Sgn ? RM::FCVT_S_L : RM::FCVT_S_LU);
+      SDValue Ops[] = {Opc2};
+      ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, DstVT, Ops));
       return;
     }
-    SDValue Ops[] = {Hi, CurDAG->getTargetConstant(R, DL, MVT::i64)};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::ADDI, DL, MVT::i64, Ops));
+    Opc = DstVT == MVT::f64 ? (Sgn ? RM::FCVT_D_L : RM::FCVT_D_LU)
+                            : (Sgn ? RM::FCVT_S_L : RM::FCVT_S_LU);
+    SDValue Ops[] = {N->getOperand(0)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, DstVT, Ops));
+    return;
+  }
+  case ISD::FP_TO_SINT: case ISD::FP_TO_UINT: {
+    MVT SrcVT = N->getOperand(0).getSimpleValueType();
+    bool Sgn = N->getOpcode() == ISD::FP_TO_SINT;
+    unsigned Opc = SrcVT == MVT::f64 ? (Sgn ? RM::FCVT_L_D : RM::FCVT_LU_D)
+                                     : (Sgn ? RM::FCVT_L_S : RM::FCVT_LU_S);
+    SDValue Ops[] = {N->getOperand(0)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::i64, Ops));
+    return;
+  }
+  case ISD::FP_EXTEND: {
+    SDValue Ops[] = {N->getOperand(0)};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::FCVT_D_S, DL, MVT::f64, Ops));
+    return;
+  }
+  case ISD::FP_ROUND: {
+    SDValue Ops[] = {N->getOperand(0)};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::FCVT_S_D, DL, MVT::f32, Ops));
+    return;
+  }
+  case ISD::SETCC: {
+    MVT VT = N->getOperand(0).getSimpleValueType();
+    if (VT != MVT::f64 && VT != MVT::f32) break;
+    bool D = VT == MVT::f64;
+    ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(2))->get();
+    SDValue A = N->getOperand(0), B = N->getOperand(1);
+    unsigned Opc;
+    bool Swap = false, Invert = false;
+    switch (CC) {
+    case ISD::SETEQ: case ISD::SETOEQ: Opc = D ? RM::FEQ_D : RM::FEQ_S; break;
+    case ISD::SETNE: case ISD::SETONE: Opc = D ? RM::FEQ_D : RM::FEQ_S; Invert = true; break;
+    case ISD::SETLT: case ISD::SETOLT: Opc = D ? RM::FLT_D : RM::FLT_S; break;
+    case ISD::SETLE: case ISD::SETOLE: Opc = D ? RM::FLE_D : RM::FLE_S; break;
+    case ISD::SETGT: case ISD::SETOGT: Opc = D ? RM::FLT_D : RM::FLT_S; Swap = true; break;
+    case ISD::SETGE: case ISD::SETOGE: Opc = D ? RM::FLE_D : RM::FLE_S; Swap = true; break;
+    default: llvm_unreachable("unsupported FP setcc");
+    }
+    SDValue L = Swap ? B : A, R2 = Swap ? A : B;
+    SDValue Cmp = SDValue(CurDAG->getMachineNode(Opc, DL, MVT::i64,
+                                                 {L, R2}), 0);
+    if (!Invert) { ReplaceNode(N, Cmp.getNode()); return; }
+    SDValue Ops[] = {Cmp, CurDAG->getTargetConstant(1, DL, MVT::i64)};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::XORI, DL, MVT::i64, Ops));
     return;
   }
   case ISD::ADD: case ISD::SUB: case ISD::AND: case ISD::OR: case ISD::XOR:
@@ -116,28 +260,48 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     return;
   case ISD::LOAD: {
     auto *LN = cast<LoadSDNode>(N);
-    if (LN->getMemoryVT() != MVT::i64 || LN->getAddressingMode() != ISD::UNINDEXED)
+    if (LN->getAddressingMode() != ISD::UNINDEXED)
       break;
-    // 偏移：目前只支持常数偏移（undef 视为 0）；非常数偏移以后再加
+    MVT MemVT = LN->getMemoryVT().getSimpleVT();
+    unsigned Opc;
+    if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::LD;
+    else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::LWU;
+    else break;
+    SDValue Base = N->getOperand(1);
     SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
-    if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2)))
+    if (Base.getOpcode() == ISD::FrameIndex) {
+      int FI = cast<FrameIndexSDNode>(Base)->getIndex();
+      Off = CurDAG->getTargetFrameIndex(FI, MVT::i64);
+      Base = CurDAG->getRegister(RM::R18, MVT::i64);
+    } else if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2))) {
       Off = CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i64);
-    SDValue Ops[] = {Off, N->getOperand(1), N->getOperand(0)};
-    EVT ResTys[] = {MVT::i64, MVT::Other};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::LD, DL, ResTys, Ops));
+    }
+    SDValue Ops[] = {Off, Base, N->getOperand(0)};
+    EVT ResTys[] = {N->getValueType(0), MVT::Other};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, ResTys, Ops));
     return;
   }
   case ISD::STORE: {
     auto *SN = cast<StoreSDNode>(N);
-    if (SN->isTruncatingStore() || SN->getMemoryVT() != MVT::i64)
+    if (SN->isTruncatingStore())
       break;
+    MVT MemVT = SN->getMemoryVT().getSimpleVT();
+    unsigned Opc;
+    if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::SD;
+    else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::SW;
+    else break;
+    SDValue Base = N->getOperand(2);
     SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
-    if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(3)))
+    if (Base.getOpcode() == ISD::FrameIndex) {
+      int FI = cast<FrameIndexSDNode>(Base)->getIndex();
+      Off = CurDAG->getTargetFrameIndex(FI, MVT::i64);
+      Base = CurDAG->getRegister(RM::R18, MVT::i64);
+    } else if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(3))) {
       Off = CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i64);
-    SDValue Ops[] = {Off, N->getOperand(2), N->getOperand(1),
-                     N->getOperand(0)};
+    }
+    SDValue Ops[] = {Off, Base, N->getOperand(1), N->getOperand(0)};
     EVT ResTys[] = {MVT::Other};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::SD, DL, ResTys, Ops));
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, ResTys, Ops));
     return;
   }
   case ISD::BR: {

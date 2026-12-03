@@ -1,0 +1,12 @@
+	.file	"llc-fpsqrt.ll"
+	.text
+	.globl	f                               # -- Begin function f
+	.type	f,@function
+f:                                      # @f
+# %bb.0:                                # %entry
+	fsqrt.d r21, r21
+	jalr r0, r16, 0
+.Lfunc_end0:
+	.size	f, .Lfunc_end0-f
+                                        # -- End function
+	.section	".note.GNU-stack","",@progbits
