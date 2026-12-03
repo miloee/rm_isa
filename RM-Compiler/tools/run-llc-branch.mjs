@@ -26,7 +26,7 @@ let asm = readFileSync(resolve(OUT, "g.s"), "utf8").split(NL)
   .replace(/\.LBB/g, "LBB");
 
 function run(arg) {
-  const drv = ["_start:", "  li    r21, " + arg, "  bl    g", "  sd    r21, 0(r0)", "  ecall"].join(NL);
+  const drv = ["_start:", "  li    r19, 0x80000", "  li    r21, " + arg, "  bl    g", "  sd    r21, 0(r19)", "  ecall"].join(NL);
   const prog = assemble(drv + NL + asm + NL + ".data" + NL + "_out: .zero 64" + NL + "_outlen: .zero 8");
   const mem = Buffer.alloc(0x100000);
   mem.set(Buffer.from(prog.image));
@@ -41,6 +41,8 @@ function run(arg) {
 const outNeg = run("-5");
 const outPos = run("5");
 function r21(o) { const m = o.match(/r21=0x([0-9a-fA-F]+)/); return m ? BigInt("0x" + m[1]) : null; }
+if (r21(outNeg) === null) console.log("RAW neg:", JSON.stringify(outNeg).slice(0, 300));
+if (r21(outPos) === null) console.log("RAW pos:", JSON.stringify(outPos).slice(0, 300));
 const n = r21(outNeg), p = r21(outPos);
 const asI64 = (v) => (v >> 63n) ? v - (1n << 64n) : v;
 console.log("g(-5) ->", n === null ? "null" : asI64(n).toString());

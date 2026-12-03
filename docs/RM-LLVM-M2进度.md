@@ -125,3 +125,10 @@
 - ✅ 分支 ISel：BR_CC→B2、BR→B，MBB 操作数进 MC lowering。
 - ❌ 阻塞：带分支函数在 AsmPrinter 崩溃——分支目标以 MCSymbol 表达式出现，但 MCTargetDesc 没有 fixup/重定位支持（RMFixupKinds 为空、ELFObjectWriter getRelocType 恒 0）。
 - 下一步（同时是 M4 的前置）：实现 B1/B2/J 的 PC 相对 fixup（kinds + 发射器 + AsmBackend.applyFixup + ELF reloc type），再回到 load/store/调用。
+
+## 十三、控制流打通（2026-12-03）
+
+- ✅ 带分支函数（icmp + br + 常量）端到端：llc 生成带标签汇编 → llvm-mc 汇编成 .o → 模拟器执行 `g(-5) = -1`、`g(5) = 1`（tools/run-llc-branch.mjs）。
+- 修复：机器节点 chain 必须放最后（BB 操作数曾被当成 chain）；分支符号表达式解析为 MCExpr；PCRel fixup 标记 + getFixupKindInfo；fixup 数量哨兵；GT/LE 交换操作数转 BLT/BGE；JS 汇编器补 bgt/ble/bgtu/bleu 并支持数字形式 movz 移位。
+- 回归：416/416 编码与往返、rmcc 端到端、data-test、三基准全部通过。
+- 下一步：load/store、调用与栈帧（M2 剩余），然后 M3 浮点。

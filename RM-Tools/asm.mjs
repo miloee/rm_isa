@@ -273,7 +273,7 @@ function encodeLine(line, addr, sym, out) {
     const v = evalExpr(ops[1], sym);
     return [enc.U(t.m, { rd: parseReg(ops[0]), imm19: v })];
   }
-  if (t.f === "MZ") { const sh = (ops[2] || "0").replace(/\D/g, ""); return [enc.MZ(t.m, t.fn, { rd: parseReg(ops[0]), imm16: evalExpr(ops[1], sym), sh: Number(sh) / 16 })]; }
+  if (t.f === "MZ") { const raw = (ops[2] || "0"); const sh = /lsl/i.test(raw) ? Number(raw.replace(/\D/g, "")) / 16 : Number(raw.replace(/\D/g, "")); return [enc.MZ(t.m, t.fn, { rd: parseReg(ops[0]), imm16: evalExpr(ops[1], sym), sh })]; }
   if (t.f === "B2") {
     const rs1 = parseReg(ops[0]), rs2 = parseReg(ops[1]);
     // jirl 的第三操作数是“相对 rs1 的立即偏移（字节）”，不是绝对目标；其它 B2 是分支目标地址
