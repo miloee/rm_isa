@@ -12,7 +12,7 @@ RMSIM=$ROOT/RM-Tools/sim/rmsim
 mkdir -p "$D"
 
 BASE='--target=riscv64-unknown-elf -march=rv64imafd -mabi=lp64d -fno-builtin -ffreestanding -std=gnu89 -w -S -emit-llvm'
-"$CLANG" $BASE -O2 -isystem "$STUBS" -I"$P" -o "$D/linpack.ll" "$P/linpack_rm.c" || { echo 'RESULT: FAIL (clang linpack)'; exit 1; }
+"$CLANG" $BASE -${LP_OPT:-O2} -isystem "$STUBS" -I"$P" -o "$D/linpack.ll" "$P/linpack_rm.c" || { echo 'RESULT: FAIL (clang linpack)'; exit 1; }
 "$CLANG" -O2 -fno-builtin -S -emit-llvm "$ROOT/_tools/m5-bench-runtime.c" -o "$D/rt.ll"
 
 printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  li r28, 93\n  ecall\n' > "$D/start.s"
@@ -20,7 +20,7 @@ printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  li r28, 93
 printf '.text\n.globl rm_write\nrm_write:\n  li r28, 64\n  ecall\n  jalr r0, r16, 0\n' > "$D/sys.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/sys.s" -o "$D/sys.o"
 
-"$BIN/llc" -mtriple=rm -O2 -filetype=obj "$D/linpack.ll" -o "$D/linpack.o" || { echo 'RESULT: FAIL (llc linpack)'; exit 1; }
+"$BIN/llc" -mtriple=rm -${LP_OPT:-O2} -filetype=obj "$D/linpack.ll" -o "$D/linpack.o" || { echo 'RESULT: FAIL (llc linpack)'; exit 1; }
 "$BIN/llc" -mtriple=rm -O2 -filetype=obj "$D/rt.ll" -o "$D/rt.o" || { echo 'RESULT: FAIL (llc runtime)'; exit 1; }
 "$BIN/ld.lld" -m elf64rm -e _start -o "$D/linpack.elf" "$D/start.o" "$D/sys.o" "$D/rt.o" "$D/linpack.o" || { echo 'RESULT: FAIL (lld)'; exit 1; }
 

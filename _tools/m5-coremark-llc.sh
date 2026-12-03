@@ -29,7 +29,10 @@ printf '.text\n.globl rm_write\nrm_write:\n  li r28, 64\n  ecall\n  jalr r0, r16
 # 运行库固定用 -O2 编译（库本身不是被测对象，避免把运行库的 -O0 代码生成差异混入）
 "$CLANG" -O2 -fno-builtin -S -emit-llvm "$ROOT/_tools/m5-bench-runtime.c" -o "$D/rt.ll"
 "$BIN/llc" -mtriple=rm -O2 -filetype=obj "$D/rt.ll" -o "$D/rt.o" || { echo 'RESULT: FAIL (llc runtime)'; exit 1; }
-for OL in O0 O2; do
+LEV=${CM_LEVELS:-"O0 O2"}
+FIRST=""
+LAST=""
+for OL in $LEV; do
   objs="$D/start.o $D/sys.o $D/rt.o"
   for f in core_main core_list_join core_matrix core_state core_util portme; do
     "$BIN/llc" -mtriple=rm -$OL -filetype=obj "$D/$f.ll" -o "$D/$f._$OL.o" || { echo "RESULT: FAIL (llc $f $OL)"; exit 1; }
@@ -42,10 +45,10 @@ for OL in O0 O2; do
   if ! cmp -s "$D/spike_$OL.txt" "$D/rmsim_$OL.txt" || [ "$s" != "0" ]; then echo "RESULT: FAIL ($OL sim mismatch)"; exit 1; fi
   if ! grep -q 'seedcrc.*0x4eaf' "$D/spike_$OL.txt" || ! grep -q 'crcstate.*0xe5a4' "$D/spike_$OL.txt" ||
      ! grep -q 'Correct operation validated' "$D/spike_$OL.txt"; then echo "RESULT: FAIL ($OL CRC)"; exit 1; fi
+  if [ -z "$FIRST" ]; then FIRST="$D/spike_$OL.txt"; else
+    if ! cmp -s "$FIRST" "$D/spike_$OL.txt"; then echo "RESULT: FAIL ($OL output differs from first level)"; exit 1; fi
+  fi
+  LAST="$D/spike_$OL.txt"
 done
-tail -10 "$D/spike_O2.txt"
-if cmp -s "$D/spike_O0.txt" "$D/spike_O2.txt"; then
-  echo 'RESULT: PASS (CoreMark via llc -O0 and -O2: both match rmsim, all CRCs validated, outputs identical)'
-else
-  echo 'RESULT: FAIL (O0/O2 output differs)'; exit 1
-fi
+tail -10 "$LAST"
+echo "RESULT: PASS (CoreMark via llc [$LEV]: each level matches rmsim with all CRCs validated, outputs identical across levels)"

@@ -272,6 +272,26 @@ clang 对 `{i64,i64}` 的按值返回会在 IR 里表示成 `[2 x i64]`（返回
 
 这覆盖了 LLVM 优化管线的不同阶段（含 -O3 的 loop/instcombine 等会引入 freeze 等节点），是后端稳健性的额外证据。
 
+## M5 第十六轮：基准的全优化级别矩阵（2026-12-04 凌晨）
+
+CoreMark 验收脚本支持 `CM_LEVELS`（任意多个级别），LINPACK 支持 `LP_OPT`，一次矩阵结果：
+
+| 基准 | -O0 | -O1 | -O2 | -O3 |
+|---|---|---|---|---|
+| CoreMark（10 iter） | PASS（CRC 全对） | PASS | PASS | PASS |
+| CoreMark 输出 | 各级别与 rmsim 逐字节一致，且四个级别之间输出完全相同 | | | |
+| LINPACK norm | 1.945618 | 1.945618 | 1.945618 | 1.945618 |
+
+指令步数（确定性性能指标，`_tools/bench-steps-matrix.sh`）：
+
+| CoreMark 10 iter | -O0 | -O1 | -O2 | -O3 |
+|---|---|---|---|---|
+| simulated steps | 3,569,115 | **2,524,951** | 2,524,951 | 2,524,951 |
+
+即 -O1 起性能已到平台期（O2/O3 未再减少指令数）。
+
+脚本：`_tools/m5-bench-levels.sh`（跑完 CoreMark 与 LINPACK 的 O0–O3 矩阵）。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；
