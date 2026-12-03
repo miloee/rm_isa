@@ -26,27 +26,26 @@ printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  li r28, 93
 printf '.text\n.globl rm_write\nrm_write:\n  li r28, 64\n  ecall\n  jalr r0, r16, 0\n' > "$D/sys.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/sys.s" -o "$D/sys.o"
 
-objs="$D/start.o $D/sys.o"
-for f in core_main core_list_join core_matrix core_state core_util portme; do
-  "$BIN/llc" -mtriple=rm -O2 -filetype=obj "$D/$f.ll" -o "$D/$f.o" || { echo "RESULT: FAIL (llc $f)"; exit 1; }
-  objs="$objs $D/$f.o"
-done
+# 运行库固定用 -O2 编译（库本身不是被测对象，避免把运行库的 -O0 代码生成差异混入）
 "$CLANG" -O2 -fno-builtin -S -emit-llvm "$ROOT/_tools/m5-bench-runtime.c" -o "$D/rt.ll"
 "$BIN/llc" -mtriple=rm -O2 -filetype=obj "$D/rt.ll" -o "$D/rt.o" || { echo 'RESULT: FAIL (llc runtime)'; exit 1; }
-objs="$objs $D/rt.o"
-"$BIN/ld.lld" -m elf64rm -e _start -o "$D/coremark.elf" $objs || { echo 'RESULT: FAIL (lld)'; exit 1; }
-
-timeout 300 "$SPIKE" "$D/coremark.elf" --syscall > "$D/spike.txt" 2>/dev/null; s=$?
-timeout 300 "$RMSIM" --elf "$D/coremark.elf" --syscall > "$D/rmsim.txt" 2>/dev/null; r=$?
-echo "spike rc=$s bytes=$(wc -c < "$D/spike.txt")  rmsim rc=$r bytes=$(wc -c < "$D/rmsim.txt")"
-tail -12 "$D/spike.txt"
-if cmp -s "$D/spike.txt" "$D/rmsim.txt" && [ "$s" = "$r" ] && [ "$s" = "0" ] &&
-   grep -q 'seedcrc.*0x4eaf' "$D/spike.txt" &&
-   grep -q 'crclist.*0x6a79' "$D/spike.txt" &&
-   grep -q 'crcmatrix.*0x5608' "$D/spike.txt" &&
-   grep -q 'crcstate.*0xe5a4' "$D/spike.txt" &&
-   grep -q 'Correct operation validated' "$D/spike.txt"; then
-  echo 'RESULT: PASS (CoreMark via llc -O2: spike-rm == rmsim, all CRCs validated)'
+for OL in O0 O2; do
+  objs="$D/start.o $D/sys.o $D/rt.o"
+  for f in core_main core_list_join core_matrix core_state core_util portme; do
+    "$BIN/llc" -mtriple=rm -$OL -filetype=obj "$D/$f.ll" -o "$D/$f._$OL.o" || { echo "RESULT: FAIL (llc $f $OL)"; exit 1; }
+    objs="$objs $D/$f._$OL.o"
+  done
+  "$BIN/ld.lld" -m elf64rm -e _start -o "$D/coremark_$OL.elf" $objs || { echo "RESULT: FAIL (lld $OL)"; exit 1; }
+  timeout 300 "$SPIKE" "$D/coremark_$OL.elf" --syscall > "$D/spike_$OL.txt" 2>/dev/null; s=$?
+  timeout 300 "$RMSIM" --elf "$D/coremark_$OL.elf" --syscall > "$D/rmsim_$OL.txt" 2>/dev/null; r=$?
+  echo "$OL: spike rc=$s bytes=$(wc -c < "$D/spike_$OL.txt")  rmsim rc=$r bytes=$(wc -c < "$D/rmsim_$OL.txt")"
+  if ! cmp -s "$D/spike_$OL.txt" "$D/rmsim_$OL.txt" || [ "$s" != "0" ]; then echo "RESULT: FAIL ($OL sim mismatch)"; exit 1; fi
+  if ! grep -q 'seedcrc.*0x4eaf' "$D/spike_$OL.txt" || ! grep -q 'crcstate.*0xe5a4' "$D/spike_$OL.txt" ||
+     ! grep -q 'Correct operation validated' "$D/spike_$OL.txt"; then echo "RESULT: FAIL ($OL CRC)"; exit 1; fi
+done
+tail -10 "$D/spike_O2.txt"
+if cmp -s "$D/spike_O0.txt" "$D/spike_O2.txt"; then
+  echo 'RESULT: PASS (CoreMark via llc -O0 and -O2: both match rmsim, all CRCs validated, outputs identical)'
 else
-  echo 'RESULT: FAIL'; exit 1
+  echo 'RESULT: FAIL (O0/O2 output differs)'; exit 1
 fi

@@ -14,15 +14,40 @@ using namespace llvm;
 static void adjustSP(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
                      const DebugLoc &DL, const RMFrameLowering &TFI,
                      int64_t Amount, const RMInstrInfo &TII) {
-  MachineFunction &MF = *MBB.getParent();
-  if (Amount >= -2048 && Amount <= 2047) {
+  // ADDI 的立即数是 11 位有符号（[-1024, 1023]）；之前错用 [-2048, 2047]，
+  // 1280 之类的帧大小会被截断成 +768，导致 esp 漂移/栈帧错位（CoreMark -O0 触发）。
+  if (Amount >= -1024 && Amount <= 1023) {
     BuildMI(MBB, I, DL, TII.get(RM::ADDI), RM::R18)
         .addReg(RM::R18)
         .addImm(Amount);
     return;
   }
-  // 大偏移：lu12i + add（32 位立即数范围内）
-  BuildMI(MBB, I, DL, TII.get(RM::LU12I), RM::R53).addImm(Amount);
+  // 大偏移：lu12i hi + 若干 addi 块物化常量，再加到 sp 上。
+  // addi 只有 11 位有符号立即数（[-1024, 1023]），残余部分要拆块。
+  int64_t V = Amount;
+  int64_t Q = V >= 0 ? V / 4096 : -((-V + 4095) / 4096);
+  int64_t R = V - Q * 4096;
+  if (R >= 2048) {
+    ++Q;
+    R -= 4096;
+  }
+  BuildMI(MBB, I, DL, TII.get(RM::LU12I), RM::R53).addImm(Q);
+  while (R > 1023) {
+    BuildMI(MBB, I, DL, TII.get(RM::ADDI), RM::R53)
+        .addReg(RM::R53)
+        .addImm(1023);
+    R -= 1023;
+  }
+  while (R < -1024) {
+    BuildMI(MBB, I, DL, TII.get(RM::ADDI), RM::R53)
+        .addReg(RM::R53)
+        .addImm(-1024);
+    R += 1024;
+  }
+  if (R)
+    BuildMI(MBB, I, DL, TII.get(RM::ADDI), RM::R53)
+        .addReg(RM::R53)
+        .addImm(R);
   BuildMI(MBB, I, DL, TII.get(RM::ADD), RM::R18)
       .addReg(RM::R18)
       .addReg(RM::R53);

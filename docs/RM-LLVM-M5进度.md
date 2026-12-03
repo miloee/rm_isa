@@ -161,8 +161,31 @@ CoreMark 最初在 `core_init_matrix` 返回时跳到垃圾地址（`jalr r0, r1
 
 脚本 `_tools/m5-bench-steps.sh`。
 
-**新发现的已知问题**：CoreMark 用 `-O0` 编译时在运行早期崩溃（`lhu` 读到坏指针，pc≈0x12de0），而 `-O2` 完全正确。
-这是 -O0 路径上的潜在后端 bug（与 r16 修复无关），记入待办；生产编译使用 -O2，验收不受影响。
+### 追加修复：大栈帧的 sp 调整立即数（CoreMark -O0 崩溃根因）
+
+CoreMark 用 `-O0` 编译时在 `core_bench_list` 返回后 sp 漂移 +0x380、随后 `lhu` 读到坏指针。根因：
+
+1. `RMFrameLowering` 的 `adjustSP` 误以为 `addi` 立即数是 **12 位**（[-2048,2047]），实际 ISA 是 **11 位有符号**（[-1024,1023]）。
+   帧大小 1280 时 `addi sp, sp, -1280` 被编码成 `+768`（-1280 & 0x7FF = 0x300 = 768 按无符号解释）→ 栈帧错位、返回地址/局部变量互相覆盖。
+2. 大偏移路径 `lu12i + add` 的 lu12i 直接放 Amount（未取 hi）、且残余 lo 可能超出 11 位 → 常量物化错误。
+
+修复：`adjustSP` 的 adDi 范围改为 [-1024,1023]；大偏移用 `lu12i hi + 若干 addi 块（±1023/±1024）` 物化常量再 `add`。
+
+修复后：**CoreMark -O0 也完全正确**（CRC 全部一致，且 -O0 与 -O2 输出逐字节相同）：
+
+```
+spike rc=0 / rmsim rc=0，seedcrc 0x4eaf、crclist 0x6a79、crcmatrix 0x5608、crcstate 0xe5a4
+RESULT: PASS (CoreMark via llc -O0 and -O2: both match rmsim, all CRCs validated, outputs identical)
+```
+
+修正后的基准步数：
+
+| 程序 | -O0 steps | -O2 steps |
+|---|---|---|
+| Dhrystone（300 runs） | 475,802 | **317,027**（-33.4%） |
+| CoreMark（10 iter） | 3,568,678 | **2,524,514**（-29.3%） |
+
+（`-O0` 与 `-O2` 的 CoreMark 数值不同属正常：优化改变了指令数，CRC 结果一致。）
 
 ## 剩余（M5 后续 / M6）
 
