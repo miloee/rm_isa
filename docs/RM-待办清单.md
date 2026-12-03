@@ -47,16 +47,17 @@
 - 模拟器三基准：`node RM-Compiler/tools/run-{dhrystone,coremark,linpack}-sim.mjs`
 
 
-## 编码 v2（bit0 分类）迁移 —— 下一步主线
+## 编码 v1.0（4 位 major）迁移 —— 主线
 
-- [x] 规范 v2.0：bit0=0 标量/1 非标量（奇数 major 全预留）、格式类 major + funct、统一访存（去 FP load/store、去 fmv）、RISC-V 风格跳转命名、伪指令清单
-- [x] 分组细则：53 个偶数 major 的完整分配表 + 字段布局 + 立即数范围
-- [ ] 映射脚本：旧 CSV → v2 CSV（398 条；移除 8 FP 访存 + 6 fmv + 4 bgt 系列，ret 改伪指令）
+> 规范：[RM-编码规范-v1.md](RM-编码规范-v1.md)（4 位 major：bit0 长度 + 3 位 class，8 类：7 用 + 1 预留；payload 28 位）
+
+- [x] 编码规范 v1.0 定稿
+- [ ] 映射脚本：按 v1.0 重新编码全部指令（删除 FP 访存/fmv/movz/movk；bgt/ret/jr/j/call 改伪指令；FP 命名改 RISC-V 风格）
 - [ ] 重新生成 LLVM TableGen，llvm-mc 编码/往返全绿
-- [ ] asm.mjs 改为读取 CSV 生成的 JSON（消除手工表）
-- [ ] C++/JS 模拟器 decode 按新表重写
-- [ ] rmcc：fmv 改 mv、确认无 FP 访存依赖
-- [ ] 回归：三基准、LLVM MC/CodeGen
+- [ ] asm.mjs 改为读取 CSV 生成的 JSON
+- [ ] C++/JS 模拟器 decode 重写
+- [ ] rmcc/LLVM 适配：lu12i+addi 常量、mv 替代 fmv、整数访存替代 FP 访存
+- [ ] 回归：编码/往返、三基准、LLVM MC/CodeGen
 - [ ] ISA 手册编码章节更新
 
 ## 待 review / 待确认
