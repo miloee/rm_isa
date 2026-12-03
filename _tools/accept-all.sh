@@ -33,6 +33,8 @@ echo '--- M1: MC 层（编码/反汇编往返/伪指令）'
 run 'M1 encodings'  python3 _tools/check-encodings-v13.py
 run 'M1 roundtrip'  python3 _tools/check-roundtrip-v13.py
 run 'M1 pseudo'     python3 _tools/check-pseudo-v13.py
+echo '--- M3: 浮点 lowering（统一寄存器模型）'
+run 'M3 FP suite' bash _tools/m3-fp-accept.sh
 echo '--- M4: ELF 重定位 + lld'
 run 'M4 elf-object' python3 _tools/check-elf-v13.py
 run 'M4 link'       bash _tools/check-link-v13.sh
