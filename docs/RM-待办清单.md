@@ -46,3 +46,25 @@
 - 反汇编往返：`python3 _tools/check-roundtrip.py` → 416/416
 - 模拟器三基准：`node RM-Compiler/tools/run-{dhrystone,coremark,linpack}-sim.mjs`
 
+
+## 编码 v2（bit0 分类）迁移 —— 下一步主线
+
+- [x] 规范 v2.0：bit0=0 标量/1 非标量（奇数 major 全预留）、格式类 major + funct、统一访存（去 FP load/store、去 fmv）、RISC-V 风格跳转命名、伪指令清单
+- [x] 分组细则：53 个偶数 major 的完整分配表 + 字段布局 + 立即数范围
+- [ ] 映射脚本：旧 CSV → v2 CSV（398 条；移除 8 FP 访存 + 6 fmv + 4 bgt 系列，ret 改伪指令）
+- [ ] 重新生成 LLVM TableGen，llvm-mc 编码/往返全绿
+- [ ] asm.mjs 改为读取 CSV 生成的 JSON（消除手工表）
+- [ ] C++/JS 模拟器 decode 按新表重写
+- [ ] rmcc：fmv 改 mv、确认无 FP 访存依赖
+- [ ] 回归：三基准、LLVM MC/CodeGen
+- [ ] ISA 手册编码章节更新
+
+## 待 review / 待确认
+
+- [ ] B1 的 off16（±128KB）与 funct3 布局是否接受
+- [ ] load imm9（±256B）、store imm10（±1KB）、ALU imm8（±128B）缩小是否接受（编译器 materialize 兜底）
+- [ ] J 格式无 rd：j/jal 各占一个 major 是否接受（若要 jal rd,off 需改 J 格式为 rd6+off19）
+- [ ] CSR 用 6 个 major（每操作一个）是否接受，或进一步压缩（csr 地址位宽换 funct）
+- [ ] 融合 FP 比较分支：暂不加，0x6A 预留
+- [ ] 非标量 major：全部预留，向量方案后续单独设计
+- [ ] M2 遗留：caller epilogue（ra 恢复）未生成，待修
