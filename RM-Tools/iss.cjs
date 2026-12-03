@@ -150,7 +150,12 @@ function run(words, maxSteps=100000, trace=false, initRegs=null, initMem=null, i
   if (initRegs) for (let i=0;i<64;i++) if (initRegs[i] !== undefined) r[i] = BigInt(initRegs[i]);
   if (initMem) for (const [addr, bytes] of Object.entries(initMem)) for (let i=0;i<bytes.length;i++) mem[Number(addr)+i] = bytes[i];
   if (initImage) mem.set(initImage);
-  const f = new Float64Array(64);
+  // 统一寄存器文件：FP 是 r[] 的位视图（fN 是 rN 的别名）
+  const fbuf = new DataView(new ArrayBuffer(8));
+  const fget64 = (i) => { fbuf.setBigUint64(0, u64(r[i]), true); return fbuf.getFloat64(0, true); };
+  const fset64 = (i, v) => { fbuf.setFloat64(0, v, true); r[i] = fbuf.getBigUint64(0, true); };
+  const fget32 = (i) => { fbuf.setUint32(0, Number(u64(r[i]) & 0xffffffffn), true); return fbuf.getFloat32(0, true); };
+  const fset32 = (i, v) => { fbuf.setFloat32(0, v, true); r[i] = BigInt(fbuf.getUint32(0, true)); };
   const csr = { 0x300: 0n, 0x305: 0n, 0x341: 0n, 0x342: 0n };  // mstatus, mtvec, mepc, mcause
   const dv = new DataView(mem.buffer);
   let pc = 0, steps = 0, halt = false;
@@ -305,7 +310,7 @@ function run(words, maxSteps=100000, trace=false, initRegs=null, initMem=null, i
         const rm = (funct>>4)&7, op = funct & 0xf;
         if (major !== 0x0B && major !== 0x0C) throw new Error("FP format 0x"+major.toString(16)+" not implemented in prototype");
         const is32 = major === 0x0B;
-        const get = (i) => is32 ? Math.fround(f[i]) : f[i];
+        const get = (i) => is32 ? fget32(i) : fget64(i);
         const a = get(rs1), b = get(rs2);
         let r;
         switch (op) {
@@ -321,14 +326,14 @@ function run(words, maxSteps=100000, trace=false, initRegs=null, initMem=null, i
           case 9: r = Math.sqrt(a); break;
           default: throw new Error("FP op "+op);
         }
-        f[rd] = is32 ? Math.fround(r) : r;
+        if (is32) fset32(rd, r); else fset64(rd, r);
         break;
       }
       case 0x16: {
         const fmt = (funct>>4)&7, op = funct & 0xf;
         if (fmt !== 5 && fmt !== 6) throw new Error("FP compare fmt "+fmt+" not implemented");
-        const a = fmt === 5 ? Math.fround(f[rs1]) : f[rs1];
-        const b = fmt === 5 ? Math.fround(f[rs2]) : f[rs2];
+        const a = fmt === 5 ? fget32(rs1) : fget64(rs1);
+        const b = fmt === 5 ? fget32(rs2) : fget64(rs2);
         let r = 0n;
         switch (op) {
           case 0: r = (a === b) ? 1n : 0n; break;
@@ -351,9 +356,9 @@ function run(words, maxSteps=100000, trace=false, initRegs=null, initMem=null, i
           if (itype === 0) v = sx(v, 32); else if (itype === 1) v = v & 0xffffffffn;
           else if (itype === 2) v = sx(v, 64);
           const d = Number(v);
-          f[rd] = is32 ? Math.fround(d) : d;
+          if (is32) fset32(rd, d); else fset64(rd, d);
         } else {
-          const a = is32 ? Math.fround(f[rs1]) : f[rs1];
+          const a = is32 ? fget32(rs1) : fget64(rs1);
           let v = BigInt(Math.trunc(a));
           if (itype === 0) v = sx(v & 0xffffffffn, 32); else if (itype === 1) v = v & 0xffffffffn;
           s(rd, v);
@@ -362,9 +367,8 @@ function run(words, maxSteps=100000, trace=false, initRegs=null, initMem=null, i
       }
       case 0x19: {
         const op = funct & 0x7f;
-        if (op === 0) s(rd, sx(BigInt(new Uint32Array(new Float32Array([Math.fround(f[rs1])]).buffer)[0]), 32));
-        else if (op === 2) { const buf = new DataView(new ArrayBuffer(8)); buf.setFloat64(0, f[rs1], true); s(rd, buf.getBigUint64(0, true)); }
-        else if (op === 3) { const buf = new DataView(new ArrayBuffer(8)); buf.setBigUint64(0, u64(g(rs1)), true); f[rd] = buf.getFloat64(0, true); }
+        if (op === 0 || op === 1) s(rd, u64(g(rs1)) & 0xffffffffn);   // 统一后就是取低 32 位（写零扩展）
+        else if (op === 2 || op === 3) s(rd, g(rs1));                 // fmv.x.d / fmv.d.x 退化为 move
         else throw new Error("FMV op "+op);
         break;
       }

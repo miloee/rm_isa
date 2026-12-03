@@ -75,4 +75,5 @@
 - 已完成：C++ 模拟器按统一语义实现并验证（三基准正确）。
 - 进行中：rmcc 去 fmv 的改造（FP 直接操作统一寄存器）已尝试，但首次实现后 Linpack 结果错误（info=11/norm=1.0），为不破坏基线已用 git 恢复 rmcc 原路径；
   下一步在独立小测试上定位（fadd/fcmp/fcvt/fma 逐条验证）后再合入。
-- 待做：JS oracle 同步统一语义；汇编器 fN 别名说明；LLVM target RegisterClass/ABI；ISA 手册正式改写。
+- JS oracle（iss.cjs）已同步统一语义：FMV 退化为 move、f32 零扩展；三基准复验通过（dhrystone 528,296 / CoreMark 594,986 校验通过 / Linpack check 正确）。
+- 待做：rmcc 去 fmv（首版有 bug，已回滚，下一步用独立小测试定位）；汇编器 fN 别名说明；LLVM target RegisterClass/ABI；ISA 手册正式改写。
