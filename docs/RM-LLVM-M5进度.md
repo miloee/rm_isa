@@ -187,6 +187,21 @@ RESULT: PASS (CoreMark via llc -O0 and -O2: both match rmsim, all CRCs validated
 
 （`-O0` 与 `-O2` 的 CoreMark 数值不同属正常：优化改变了指令数，CRC 结果一致。）
 
+## M5 第十一轮：LINPACK（浮点密集基准）经 llc -O2（2026-12-04 凌晨）
+
+LINPACK（`benchmarks/linpack/port_rm/linpack_rm.c`，double 精度、大量 FP 运算）经 clang 通用 IR → 官方 llc -O2 → lld → 双模拟器：
+
+```
+LINPACK benchmark, Double precision.
+check: info=0 norm=1.945618 b0=1.000000 b1=1.000000 bN=1.000000
+spike rc=0 bytes=366  rmsim rc=0 bytes=366
+RESULT: PASS (LINPACK via llc -O2: spike-rm == rmsim, norm=1.945618)
+```
+
+`norm=1.945618` 与之前 rmcc 黄金结果一致；这是浮点 lowering（统一寄存器 + f64 运算/转换/比较）在真实数值程序上的验证。
+
+顺带修复：选择器缺 `ISD::FREEZE`（LLVM 优化的 freeze 节点）→ 直接透传操作数（对确定性标量运算无额外语义）。运行库 printf 增加 `%.Nf` 精度支持（LINPACK 用 `%.6f`/`%6.2f`/`%9.3f`）。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；

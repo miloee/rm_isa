@@ -511,6 +511,11 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::LIFETIME_END:
     N->setNodeId(-1);
     return;
+  case ISD::FREEZE:
+    // freeze 对确定性的标量运算没有额外语义：直接透传操作数。
+    ReplaceUses(SDValue(N, 0), N->getOperand(0));
+    CurDAG->RemoveDeadNode(N);
+    return;
   case ISD::AssertSext:
   case ISD::AssertZext:
   case ISD::AssertAlign:

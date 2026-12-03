@@ -24,17 +24,21 @@ static void put_num(unsigned long v, int base, int width, int zero, int upper) {
   while (n > 0) putc_(buf[--n]);
 }
 
-static void put_float(double d) {
+static void put_float(double d, int prec) {
   if (d < 0) { putc_('-'); d = -d; }
-  unsigned long ip = (unsigned long)d;
+  unsigned long scale = 1;
+  for (int i = 0; i < prec; i++) scale *= 10;
+  unsigned long total = (unsigned long)(d * (double)scale + 0.5);
+  unsigned long ip = total / scale;
+  unsigned long frac = total % scale;
   put_num(ip, 10, 0, 0, 0);
-  putc_('.');
-  double frac = d - (double)ip;
-  for (int i = 0; i < 6; i++) {
-    frac *= 10.0;
-    int digit = (int)frac;
-    putc_('0' + digit);
-    frac -= (double)digit;
+  if (prec > 0) {
+    putc_('.');
+    unsigned long div = scale / 10;
+    for (int i = 0; i < prec; i++) {
+      putc_('0' + (int)((frac / div) % 10));
+      if (div >= 10) div /= 10;
+    }
   }
 }
 
@@ -42,9 +46,14 @@ static int vprintf_(const char *fmt, va_list ap) {
   while (*fmt) {
     if (*fmt != '%') { putc_(*fmt++); continue; }
     fmt++;
-    int zero = 0, width = 0;
+    int zero = 0, width = 0, prec = -1;
     if (*fmt == '0') { zero = 1; fmt++; }
     while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
+    if (*fmt == '.') {
+      fmt++;
+      prec = 0;
+      while (*fmt >= '0' && *fmt <= '9') { prec = prec * 10 + (*fmt - '0'); fmt++; }
+    }
     if (*fmt == 'l') fmt++;
     char c = *fmt ? *fmt++ : 0;
     switch (c) {
@@ -60,7 +69,7 @@ static int vprintf_(const char *fmt, va_list ap) {
     case 'X': put_num(va_arg(ap, unsigned long), 16, width, zero, 1); break;
     case 's': puts_(va_arg(ap, const char *)); break;
     case 'c': putc_(va_arg(ap, int)); break;
-    case 'f': put_float(va_arg(ap, double)); break;
+    case 'f': put_float(va_arg(ap, double), prec >= 0 ? prec : 6); break;
     case '%': putc_('%'); break;
     default: break;
     }
