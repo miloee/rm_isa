@@ -292,6 +292,21 @@ CoreMark 验收脚本支持 `CM_LEVELS`（任意多个级别），LINPACK 支持
 
 脚本：`_tools/m5-bench-levels.sh`（跑完 CoreMark 与 LINPACK 的 O0–O3 矩阵）。
 
+## M5 第十七轮：C11 atomics lowering（2026-12-04 凌晨）
+
+LLVM 此前对 RM 的 atomic 节点直接报 `cannot select`。本轮接入了标准 IR 展开路线：
+
+1. `RMTargetMachine` 的 IR pass 管线加入 `createAtomicExpandLegacyPass()`（默认管线不会自动加，目标需显式添加）；
+2. `RMTargetLowering` 声明 `setMaxAtomicSizeInBitsSupported(64)`、`setMinCmpXchgSizeInBits(32)`；
+3. 四类 atomic 的展开策略返回 `AtomicExpansionKind::NotAtomic`：
+   - atomic load/store → 普通 load/store（单核）
+   - atomicrmw → load-op-store 序列
+   - cmpxchg → load/cmp/store（含 expected 回写）
+
+验证：`m6/atomictool.c`（fetch_add / load / store / cmpxchg）经 llc -O2 编译后在 rmsim 与 spike-rm 上输出与退出码完全一致（M6 第 17 项）。
+
+注：这是**单核正确**实现；多核应改为 AMO/fence 直接 lowering 或 libatomic 调用（已记入 musl 评估文档）。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；

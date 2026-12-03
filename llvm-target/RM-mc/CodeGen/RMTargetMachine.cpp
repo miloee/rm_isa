@@ -52,6 +52,14 @@ public:
     addPass(createRMISelDag(getTM<RMTargetMachine>(), getOptLevel()));
     return false;
   }
+
+  // 把 C11 atomics 展开成 libatomic 风格调用（见 RMISelLowering.h 的
+  // shouldExpandAtomic*InIR）：RM 是单核模拟器目标，运行库用普通 load/store
+  // 实现 __atomic_load/store/fetch_add/compare_exchange 等。
+  void addIRPasses() override {
+    TargetPassConfig::addIRPasses();
+    addPass(createAtomicExpandLegacyPass());
+  }
 };
 } // namespace
 

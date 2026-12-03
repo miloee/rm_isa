@@ -285,3 +285,18 @@ RESULT: PASS (snprintf formatting: rmsim == spike-rm == expected, exit 39)
 
 - 新增 `errtool.c` 与 `_tools/m6-err.sh`：覆盖 open 不存在的文件（返回负值→退出码 2）、缺参数（退出码 1）、正常短读；两种模拟器输出/退出码一致（M6 汇总 **16/16 PASS**）。
 - 新增文档 **[RM-M6-musl移植评估.md](RM-M6-musl移植评估.md)**：盘点现状与 musl 依赖差距，实测确认 **LLVM 后端尚未选择 C11 atomic 节点**（`AtomicLoadAdd` cannot select），这是 musl 移植的硬阻塞；给出阶段 A（atomics lowering + syscall 扩展）/B（静态 musl）/C（动态链接）路线与工作量估计，以及 tp 寄存器、CAS 语义两个需决策的 ISA/ABI 事项。
+
+## M6 第十四轮：C11 atomics 用户态验证（2026-12-04 凌晨）
+
+llc 现在能编译 C11 atomics（IR 级 NotAtomic 展开，见 M5 第十七轮）。新增 `atomictool.c`：
+
+- `__atomic_fetch_add`（int 与 long）；
+- `__atomic_compare_exchange_n`（成功/失败路径、expected 回写）；
+- `__atomic_load_n`/`__atomic_store_n`。
+
+验收 `_tools/m6-atomic.sh`（M6 汇总 **17/17 PASS**）：
+
+```
+counter=15 / big=123 / counter=99 expected=99 ok=3 / stored=77
+RESULT: PASS (C11 atomics via NotAtomic expansion: rmsim == spike-rm == expected)
+```

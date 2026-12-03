@@ -18,6 +18,25 @@ public:
   RMTargetLowering(const TargetMachine &TM, const RMSubtarget &STI);
 
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
+  // 单核模拟器：把所有 C11 atomics 在 IR 级展开成非原子操作
+  // （AtomicExpand 的 NotAtomic 路径：普通 load/store、load-op-store、
+  // cmpxchg -> load/cmp/store）。多核场景应改为 AMO/fence 或 libatomic 调用，
+  // 见 docs/RM-M6-musl移植评估.md。
+  AtomicExpansionKind shouldExpandAtomicLoadInIR(LoadInst *) const override {
+    return AtomicExpansionKind::NotAtomic;
+  }
+  AtomicExpansionKind shouldExpandAtomicStoreInIR(StoreInst *) const override {
+    return AtomicExpansionKind::NotAtomic;
+  }
+  AtomicExpansionKind
+  shouldExpandAtomicCmpXchgInIR(const AtomicCmpXchgInst *) const override {
+    return AtomicExpansionKind::NotAtomic;
+  }
+  AtomicExpansionKind
+  shouldExpandAtomicRMWInIR(const AtomicRMWInst *) const override {
+    return AtomicExpansionKind::NotAtomic;
+  }
+
   SDValue LowerReturn(SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
                       const SmallVectorImpl<ISD::OutputArg> &Outs,
                       const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,

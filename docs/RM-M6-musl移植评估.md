@@ -19,7 +19,7 @@
 |---|---|---|
 | syscall 层（mmap/mprotect/munmap、futex、rt_sigaction、sigprocmask、set_tid_address、clock_gettime、gettimeofday、getrandom、readv/writev、statx/fstat、exit_group、getpid/uid…） | 模拟器只实现 7 个 | **需扩展宿主 syscall 层**；单线程静态可先砍掉 futex/signal（stub 返回 ENOSYS） |
 | TLS / 线程指针 | ABI 无 tp 寄存器、无 TLS 段 | **需 ISA/ABI 决策**：保留一个 callee-saved 寄存器作 tp（如 r17），或采用固定地址（无线程的简化） |
-| C11 atomics / `__atomic_*` | ISA 有 `amoadd/and/or/xor/min/max/minu/maxu .w/.d`、`amoswap.w/.d`、`fence`；**无 LR/SC、无 CAS**；LLVM 后端**尚未选择任何 atomic 节点**（实测 `AtomicLoadAdd` → cannot select） | **必须先做 llc atomics lowering**：fetch 类映射到 AMO + fence；`cmpxchg` 用运行时 helper（单线程 load-compare-store）或增加 LR/SC 指令 |
+| C11 atomics / `__atomic_*` | ISA 有 AMO 与 fence；**无 LR/SC、无 CAS**。**已修复（单核）**：接入 AtomicExpand pass，load/store/RMW/cmpxchg 在 IR 级展开为 NotAtomic 序列（普通 load/store、load-op-store、load/cmp/store），M6 已用真实 atomic 程序验证 | 单核正确；**多核需**改为 AMO+fence lowering 或 libatomic 调用（下一步） |
 | 动态链接 / PIE | 静态直连；有 PC-relative `auipc+addi` 地址物化 | 第二阶段：GOT/PLT 重定位（R_RM_GOT/PLT）、lld 动态段、PIC codegen |
 | 信号/setjmp/longjmp | 无 | 单线程静态可先不支持（musl 编译选项裁剪） |
 | 线程（pthread） | 无原子/无 TLS | 远期 |
@@ -36,7 +36,9 @@ RM ISel: cannot select node: i64,ch = AtomicLoadAdd<(load store seq_cst (s32) on
 LLVM ERROR: RM ISel: cannot select node
 ```
 
-即：**任何 C11 atomic 代码当前都无法编译**。musl 内部大量使用 atomics（errno 是 TLS、`__libc_lock`、futex 等），这是硬阻塞。
+即：**任何 C11 atomic 代码当前都无法编译**。
+
+> **更新（同轮已修复）**：在 RMTargetMachine 的 IR pass 管线接入 `createAtomicExpandLegacyPass`，并在 RMTargetLowering 中把四类 atomic 展开策略设为 `NotAtomic`、声明最大原子宽度 64 位。单核模拟器下这条路径语义正确；实测 `atomicrmw add`/`cmpxchg`/`atomic load/store` 程序在双模拟器上结果一致（M6 第十七项测试）。多核场景仍建议后续改为 AMO+fence 或 libatomic 调用。
 
 ## 4. 建议路径与工作量估计
 

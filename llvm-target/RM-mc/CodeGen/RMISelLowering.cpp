@@ -58,6 +58,12 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   setBooleanContents(ZeroOrOneBooleanContent);
   setBooleanVectorContents(ZeroOrOneBooleanContent);
 
+  // C11 atomics：ISA 有 AMO/fence，但当前选择走"IR 级展开成 libatomic 调用"
+  // 的路线（见 RMISelLowering.h），因此这里声明支持 64 位以内的原子访问，
+  // 由 AtomicExpand pass 把它们变成 __atomic_* 调用。
+  setMaxAtomicSizeInBitsSupported(64);
+  setMinCmpXchgSizeInBits(32);
+
   setOperationAction(ISD::BR_CC, MVT::i64, Custom);
   // 浮点比较分支：也走自定义下降（先 SETCC 得到 0/1，再做整数 !=0 分支）。
   for (MVT VT : {MVT::f64, MVT::f32, MVT::f16, MVT::bf16})

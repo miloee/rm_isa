@@ -241,3 +241,34 @@ int snprintf(char *out, unsigned long cap, const char *fmt, ...) {
   __builtin_va_end(ap);
   return r;
 }
+
+/* libatomic 风格的单核实现（llc 把 C11 atomics 展开成这些调用） */
+unsigned int __atomic_load_4(const void *p, int mo) { (void)mo; return *(const volatile unsigned int *)p; }
+unsigned long __atomic_load_8(const void *p, int mo) { (void)mo; return *(const volatile unsigned long *)p; }
+void __atomic_store_4(void *p, unsigned int v, int mo) { (void)mo; *(volatile unsigned int *)p = v; }
+void __atomic_store_8(void *p, unsigned long v, int mo) { (void)mo; *(volatile unsigned long *)p = v; }
+unsigned int __atomic_fetch_add_4(void *p, unsigned int v, int mo) {
+  (void)mo; unsigned int old = *(volatile unsigned int *)p; *(volatile unsigned int *)p = old + v; return old;
+}
+unsigned long __atomic_fetch_add_8(void *p, unsigned long v, int mo) {
+  (void)mo; unsigned long old = *(volatile unsigned long *)p; *(volatile unsigned long *)p = old + v; return old;
+}
+unsigned int __atomic_fetch_sub_4(void *p, unsigned int v, int mo) {
+  (void)mo; unsigned int old = *(volatile unsigned int *)p; *(volatile unsigned int *)p = old - v; return old;
+}
+int __atomic_compare_exchange_4(void *p, void *expected, void *desired, int weak, int s, int f) {
+  (void)weak; (void)s; (void)f;
+  unsigned int e = *(unsigned int *)expected;
+  unsigned int cur = *(volatile unsigned int *)p;
+  if (cur == e) { *(volatile unsigned int *)p = *(unsigned int *)desired; return 1; }
+  *(unsigned int *)expected = cur;
+  return 0;
+}
+int __atomic_compare_exchange_8(void *p, void *expected, void *desired, int weak, int s, int f) {
+  (void)weak; (void)s; (void)f;
+  unsigned long e = *(unsigned long *)expected;
+  unsigned long cur = *(volatile unsigned long *)p;
+  if (cur == e) { *(volatile unsigned long *)p = *(unsigned long *)desired; return 1; }
+  *(unsigned long *)expected = cur;
+  return 0;
+}
