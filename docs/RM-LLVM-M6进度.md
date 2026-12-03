@@ -234,3 +234,20 @@ apple / banana / cherry / pear
 lines=7 uniq=4
 RESULT: PASS (line sort/uniq: rmsim == spike-rm == expected)
 ```
+
+## M6 第十轮：子串搜索工具（grep 雏形，2026-12-04 凌晨）
+
+新增 `greptool.c`：`openat`/`read` 读文件 → 按行切分 → libc `strstr` 子串匹配 → 输出 `行号: 匹配行` 与匹配数。
+libc 增加 `strstr`。
+
+验收 `_tools/m6-grep.sh`（M6 汇总 **12/12 PASS**）：
+
+```
+1: the quick brown fox
+2: jumps over the lazy dog
+3: the end
+matches=3
+RESULT: PASS (grep substring: rmsim == spike-rm == expected)
+```
+
+（`--args` 是一个以空格分隔的字符串，多参数测试写成 `--args "file pat"`。）

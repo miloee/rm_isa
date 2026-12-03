@@ -142,3 +142,13 @@ void qsort(void *base, unsigned long n, unsigned long sz, int (*cmp)(const void 
     }
   }
 }
+
+char *strstr(const char *hay, const char *needle) {
+  unsigned long i, j;
+  if (!*needle) return (char *)hay;
+  for (i = 0; hay[i]; i++) {
+    for (j = 0; needle[j] && hay[i + j] == needle[j]; j++) {}
+    if (!needle[j]) return (char *)(hay + i);
+  }
+  return (char *)0;
+}
