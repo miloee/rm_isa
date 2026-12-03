@@ -36,12 +36,12 @@ void Processor::reset(uint64_t entry) {
 
 bool Processor::load_mem(uint64_t addr, unsigned len, uint8_t* dst) {
   if (!sim_) return false;
-  return sim_->mmio_load(addr, len, dst);
+  return sim_->mmio_load(addr + mem_offset_, len, dst);
 }
 
 bool Processor::store_mem(uint64_t addr, unsigned len, const uint8_t* src) {
   if (!sim_) return false;
-  if (!sim_->mmio_store(addr, len, src)) return false;
+  if (!sim_->mmio_store(addr + mem_offset_, len, src)) return false;
   if (store_observer_) {
     uint64_t value = 0;
     const unsigned n = (len > 8) ? 8 : len;

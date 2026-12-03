@@ -53,8 +53,8 @@ struct Options {
   uint64_t trace_from = 0;
   uint64_t trace_to = ~0ull;
   bool syscall = false;
-  uint64_t mem_base = 0;
-  uint64_t mem_size = 0x100000;
+  uint64_t mem_base = rm::Sim::kFlatMemBase;
+  uint64_t mem_size = 0x1000000;  // 16MB（rmsim 平面镜像只有 1MB，这里给足余量）
   uint64_t tohost = 0;
   bool tohost_set = false;
   uint64_t elf_base = 0;
@@ -192,8 +192,10 @@ int main(int argc, char** argv) {
   for (const auto& m : cfg.mem_layout) mems.emplace_back(m.get_base(), new mem_t(m.get_size()));
 
   // HTIF 参数：ELF 路径交给 htif_t::start() 做标准 ELF 加载/符号解析。
+  // 平面镜像模式传 "none"（htif_t 不接受空目标参数，且 "none" 表示不加载程序）。
   std::vector<std::string> htif_args;
   if (!opt.elf.empty()) htif_args.push_back(opt.elf);
+  else htif_args.push_back("none");
 
   debug_module_config_t dm_config;
   rm::Sim sim(&cfg, mems, htif_args, dm_config);
@@ -214,12 +216,15 @@ int main(int argc, char** argv) {
                    static_cast<unsigned long long>(opt.mem_size));
       return 1;
     }
-    sim.load_flat_image(std::move(image), opt.mem_base, opt.entry_set ? opt.entry : 0);
+    // 平面镜像的程序地址空间固定为 0 基（与 rmsim/asm.mjs 一致）；物理落点由
+    // --mem-base 决定，rm_sim 内部做平移。
+    sim.load_flat_image(std::move(image), /*load_addr=*/0, opt.entry_set ? opt.entry : 0);
   } else {
     sim.set_elf_path(opt.elf, opt.elf_base);
     if (opt.entry_set) sim.set_entry_override(opt.entry);
   }
   if (opt.tohost_set) sim.set_tohost_override(opt.tohost);
+  sim.set_flat_mem_base(opt.mem_base);
 
   // ---- 运行 --------------------------------------------------------------
   const auto t0 = std::chrono::steady_clock::now();

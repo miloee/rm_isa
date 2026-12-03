@@ -51,6 +51,11 @@ class Processor {
   }
 
   // ---- 访存（经 spike 内存/MMIO 总线；无对齐限制，与 oracle 的 memcpy 语义一致）
+  // RM 程序地址空间 -> Spike 物理地址空间的平移量。RM 程序按 0 基地址链接
+  // （与 rmsim/asm.mjs 一致），而 Spike 的 0 地址被调试模块占用，因此低地址
+  // 镜像放在高物理地址段，访问时统一加 mem_offset_。
+  void set_mem_offset(uint64_t offset) { mem_offset_ = offset; }
+  uint64_t mem_offset() const { return mem_offset_; }
   bool load_mem(uint64_t addr, unsigned len, uint8_t* dst);
   bool store_mem(uint64_t addr, unsigned len, const uint8_t* src);
   uint8_t load_u8(uint64_t addr);
@@ -107,6 +112,7 @@ class Processor {
   bool trace_ = false;
   uint64_t trace_from_ = 0;
   uint64_t trace_to_ = ~0ull;
+  uint64_t mem_offset_ = 0;
   StoreObserver store_observer_;
 };
 

@@ -4,6 +4,8 @@
 #include <elf.h>
 #include <sys/stat.h>
 
+#include <algorithm>
+#include <cassert>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -93,14 +95,14 @@ void Sim::set_elf_path(std::string path, reg_t elf_base) {
 }
 
 void Sim::write_target(const uint8_t* data, size_t len, reg_t addr) {
-  // 逐 8 字节（sim_t 的 chunk 粒度）写入目标内存/总线。
+  // 逐 8 字节（sim_t 的 chunk 粒度）写入目标内存/总线（程序地址 + 平移）。
   simif_t* iface = static_cast<simif_t*>(this);
   size_t pos = 0;
   while (pos < len) {
     uint8_t chunk[8] = {0, 0, 0, 0, 0, 0, 0, 0};
     const size_t n = (len - pos < sizeof(chunk)) ? (len - pos) : sizeof(chunk);
     std::memcpy(chunk, data + pos, n);
-    if (!iface->mmio_store(addr + pos, 8, chunk)) {
+    if (!iface->mmio_store(addr + pos + mem_offset_, 8, chunk)) {
       std::fprintf(stderr, "rm-spike: 写镜像失败 addr=0x%llx\n",
                    static_cast<unsigned long long>(addr + pos));
       break;
@@ -109,9 +111,49 @@ void Sim::write_target(const uint8_t* data, size_t len, reg_t addr) {
   }
 }
 
+void Sim::read_chunk(addr_t taddr, size_t len, void* dst) {
+  // HTIF/fesvr 的 8 字节 chunk 读（ELF 符号、tohost 轮询），带 RM 地址平移。
+  assert(len == 8);
+  uint8_t bytes[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+  if (!static_cast<simif_t*>(this)->mmio_load(taddr + mem_offset_, 8, bytes))
+    throw std::runtime_error("rm-spike: HTIF 读目标内存失败");
+  std::memcpy(dst, bytes, 8);
+}
+
+void Sim::write_chunk(addr_t taddr, size_t len, const void* src) {
+  assert(len == 8);
+  if (!static_cast<simif_t*>(this)->mmio_store(taddr + mem_offset_, 8,
+                                               static_cast<const uint8_t*>(src)))
+    throw std::runtime_error("rm-spike: HTIF 写目标内存失败");
+}
+
+uint64_t Sim::elf_lowest_load_addr(const std::string& path) const {
+  std::vector<uint8_t> buf;
+  if (!read_file(path, &buf) || buf.size() < sizeof(Elf32_Ehdr)) return DRAM_BASE;
+  const bool is64 = buf[EI_CLASS] == ELFCLASS64;
+  uint64_t lowest = ~0ull;
+  if (is64) {
+    const Elf64_Ehdr* eh = reinterpret_cast<const Elf64_Ehdr*>(buf.data());
+    const Elf64_Phdr* ph = reinterpret_cast<const Elf64_Phdr*>(buf.data() + eh->e_phoff);
+    for (unsigned i = 0; i < eh->e_phnum; ++i)
+      if (ph[i].p_type == PT_LOAD && ph[i].p_memsz)
+        lowest = std::min(lowest, static_cast<uint64_t>(ph[i].p_paddr));
+  } else {
+    const Elf32_Ehdr* eh = reinterpret_cast<const Elf32_Ehdr*>(buf.data());
+    const Elf32_Phdr* ph = reinterpret_cast<const Elf32_Phdr*>(buf.data() + eh->e_phoff);
+    for (unsigned i = 0; i < eh->e_phnum; ++i)
+      if (ph[i].p_type == PT_LOAD && ph[i].p_memsz)
+        lowest = std::min(lowest, static_cast<uint64_t>(ph[i].p_paddr));
+  }
+  return (lowest == ~0ull) ? DRAM_BASE : lowest;
+}
+
 void Sim::start() {
   if (has_flat_image_) {
-    // 平面镜像：与 rmsim --image 完全一致（加载到 0，入口默认 0）。
+    // 平面镜像：程序地址空间与 rmsim --image 完全一致（0 基地址，入口默认 0），
+    // 只把物理落点平移到 kFlatMemBase（避开 Spike 的调试模块）。
+    mem_offset_ = flat_mem_base_ - flat_load_addr_;
+    proc_->set_mem_offset(mem_offset_);
     write_target(flat_image_.data(), flat_image_.size(), flat_load_addr_);
     entry_ = entry_override_.value_or(entry_);
     proc_->reset(entry_);
@@ -120,12 +162,16 @@ void Sim::start() {
 
   // ET_REL 单目标文件：lld 就绪前的过渡路径（不做重定位，仅装载 SHF_ALLOC 段）。
   if (maybe_load_relocatable_elf()) {
+    proc_->set_mem_offset(mem_offset_);
     entry_ = entry_override_.value_or(entry_);
     proc_->reset(entry_);
     return;
   }
 
   // ET_EXEC/ET_DYN：走 Spike 的 HTIF/ELF 装载（含符号表 -> tohost/fromhost）。
+  // 链接到低地址（< DRAM_BASE）的镜像同样平移到 kFlatMemBase。
+  mem_offset_ = (elf_lowest_load_addr(elf_path_) < DRAM_BASE) ? flat_mem_base_ : 0;
+  proc_->set_mem_offset(mem_offset_);
   htif_t::start();
   entry_ = entry_override_.value_or(get_entry_point());
   proc_->reset(entry_);
@@ -140,6 +186,8 @@ bool Sim::maybe_load_relocatable_elf() {
   std::memcpy(&eh64, buf.data(), sizeof(eh64));
   if (eh64.e_type != ET_REL) return false;
 
+  // ET_REL 的段通常 sh_addr=0：装载到 kFlatMemBase（程序地址 0 起）。
+  mem_offset_ = (elf_base_ == 0) ? flat_mem_base_ : elf_base_;
   uint64_t first_func = 0;
   uint64_t start = find_start_symbol(buf, is64, &first_func);
 

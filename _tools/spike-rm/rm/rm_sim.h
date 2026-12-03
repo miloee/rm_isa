@@ -27,6 +27,10 @@ namespace rm {
 
 class Sim : public sim_t {
  public:
+  // RM 程序地址 0 在 Spike 物理地址空间里的落点。Spike 的 0 地址被调试模块
+  // 占用（DEBUG_START=0），所以低地址 RM 镜像放到这个高物理地址段。
+  static constexpr reg_t kFlatMemBase = 0x20000000ull;
+
   Sim(const cfg_t* cfg, const std::vector<std::pair<reg_t, abstract_mem_t*>>& mems,
       const std::vector<std::string>& htif_args,
       const debug_module_config_t& dm_config);
@@ -39,6 +43,8 @@ class Sim : public sim_t {
 
   void set_processor(Processor* proc) { proc_ = proc; }
   void set_entry_override(uint64_t entry) { entry_override_ = entry; }
+  // RM 低地址镜像的物理落点（默认 kFlatMemBase；仅供 --mem-base 调优）。
+  void set_flat_mem_base(reg_t base) { flat_mem_base_ = base; }
   // ELF 没带 tohost 符号时，用 --tohost 显式指定（HTIF 协议地址）。
   void set_tohost_override(uint64_t addr) { tohost_override_ = addr; }
 
@@ -50,11 +56,15 @@ class Sim : public sim_t {
  protected:
   void start() override;   // 加载镜像/ELF + 复位核心
   void idle() override;    // HTIF 的 idle 回调：推进 RM 核心
+  // HTIF 的 chunked memif：把 RM 程序地址平移成 Spike 物理地址。
+  void read_chunk(addr_t taddr, size_t len, void* dst) override;
+  void write_chunk(addr_t taddr, size_t len, const void* src) override;
 
  private:
   void write_target(const uint8_t* data, size_t len, reg_t addr);
   bool maybe_load_relocatable_elf();
-  uint64_t resolve_entry_from_elf(const std::string& path, bool* ok) const;
+  // 读 ELF 的最小 PT_LOAD 物理地址，决定是否需要低地址平移。
+  uint64_t elf_lowest_load_addr(const std::string& path) const;
 
   Processor* proc_ = nullptr;
   std::vector<uint8_t> flat_image_;
@@ -62,6 +72,8 @@ class Sim : public sim_t {
   reg_t flat_load_addr_ = 0;
   std::string elf_path_;
   reg_t elf_base_ = 0;
+  reg_t mem_offset_ = 0;      // RM 程序地址 -> Spike 物理地址的平移
+  reg_t flat_mem_base_ = kFlatMemBase;
   uint64_t entry_ = 0;
   std::optional<uint64_t> entry_override_;
   std::optional<uint64_t> tohost_override_;
