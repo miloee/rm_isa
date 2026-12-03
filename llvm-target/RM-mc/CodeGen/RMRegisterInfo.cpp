@@ -29,6 +29,10 @@ const uint32_t *RMRegisterInfo::getCallPreservedMask(const MachineFunction &MF,
 BitVector RMRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   BitVector Reserved(getNumRegs());
   Reserved.set(RM::R18);  // sp
+  // r16 是链接/返回地址寄存器：若让寄存器分配器把它当普通可分配寄存器，
+  // 无调用的叶子函数不会保存 ra，任何用到 r16 的虚拟寄存器都会覆盖返回地址，
+  // 函数返回时跳到垃圾地址（CoreMark 的 core_init_matrix 暴露了这一点）。
+  Reserved.set(RM::R16);  // ra
   return Reserved;
 }
 

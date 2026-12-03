@@ -38,9 +38,7 @@ static void put_float(double d) {
   }
 }
 
-int printf(const char *fmt, ...) {
-  va_list ap;
-  va_start(ap, fmt);
+static int vprintf_(const char *fmt, va_list ap) {
   while (*fmt) {
     if (*fmt != '%') { putc_(*fmt++); continue; }
     fmt++;
@@ -67,8 +65,23 @@ int printf(const char *fmt, ...) {
     default: break;
     }
   }
-  va_end(ap);
   return 0;
+}
+
+int printf(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vprintf_(fmt, ap);
+  va_end(ap);
+  return r;
+}
+
+int ee_printf(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vprintf_(fmt, ap);
+  va_end(ap);
+  return r;
 }
 
 int scanf(const char *fmt, ...) {

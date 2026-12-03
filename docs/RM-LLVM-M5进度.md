@@ -125,6 +125,31 @@ bash _tools/m5-cfi-accept.sh
 
 这验证了 llc -O2 在约 10KB 的真实 C 程序（结构体赋值、指针、字符串、浮点、函数调用）上生成正确代码。
 
+## M5 第八轮：CoreMark 经 llc -O2 + **r16 保留 bug 修复**（2026-12-04 凌晨）
+
+CoreMark（5 个 core_*.c + port_me，clang 通用 IR → 官方 llc -O2 → lld → 双模拟器）跑出：
+
+```
+seedcrc          : 0x4eaf
+[0]crclist       : 0x6a79
+[0]crcmatrix     : 0x5608
+[0]crcstate      : 0xe5a4
+Correct operation validated.
+spike rc=0 bytes=547  rmsim rc=0 bytes=547   # 输出逐字节一致
+```
+
+### 过程中发现并修复的严重后端 bug
+
+CoreMark 最初在 `core_init_matrix` 返回时跳到垃圾地址（`jalr r0, r16, 0` 时 r16=0x62）。根因：
+
+- **r16 = ra 没有从可分配寄存器里排除**。只有“有调用”的函数才会在序言保存 ra；叶子函数不保存，
+  但寄存器分配器仍可把任意虚拟寄存器分配到 r16 当临时寄存器 → **覆盖函数返回地址**，返回时跳飞。
+- 修复：`RMRegisterInfo::getReservedRegs` 同时保留 `R16`（ra）与 `R18`（sp）。
+  这样 r16 只作为链接/返回地址寄存器，函数内的跨调用保存仍由 frame lowering 负责。
+
+该 bug 在之前的小测试里不易触发（叶子函数恰好没用到 r16），CoreMark 的 `core_init_matrix` 触发。
+修复后：C 差分 13/13×2、M6 8/8、M1/M4/DWARF/CFI/跳转表/Dhrystone 全部保持通过。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；
