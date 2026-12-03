@@ -110,6 +110,21 @@ bash _tools/m5-cfi-accept.sh
 
 （过程中还修正了 `RMInstrFormats.td` 里 `let isCall/Defs ... in` 的作用域：新增 CALLR 时误让 BL 落在作用域外，调用破坏列表失效。）
 
+## M5 第七轮：真实基准 Dhrystone 经 llc -O2（2026-12-04 凌晨）
+
+把 Dhrystone（`benchmarks/dhrystone` 的 dhry_pack_1/2 通用 IR）用官方 llc -O2 编译，链接最小运行库后在两个模拟器上运行：
+
+- 运行库 `_tools/m5-bench-runtime.c`：变参 `printf`（%d/%u/%x/%s/%c/%f/宽度/补零）、`scanf` 桩（固定 300 runs 使输出确定）、memcpy/memset/strcpy/strcmp/malloc/times/clock/exit，输出走 `rm_write` 系统调用；
+- 验收 `_tools/m5-dhrystone-llc.sh`：
+  ```
+  spike rc=0 bytes=1722  rmsim rc=0 bytes=1722   # 输出逐字节一致
+  Dhrystone Benchmark, Version 2.0 (Language: C)
+  Int_Glob:            5 / should be:   5
+  RESULT: PASS (Dhrystone through llc -O2, spike-rm == rmsim, self-checks ok)
+  ```
+
+这验证了 llc -O2 在约 10KB 的真实 C 程序（结构体赋值、指针、字符串、浮点、函数调用）上生成正确代码。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；
