@@ -3,15 +3,16 @@
 #
 #   bash _tools/spike-rm/run-diff-all.sh [图片目录...]
 #
-# 默认对比：手写测试 tests/*.img、逐指令差分 tests/insn/*.img、
-#          llc 端到端 tests/llc/*.img、以及 RM-Compiler 既有 llc 镜像。
+# 默认对比：手写测试 tests/*.img、逐指令差分 tests/insn/*.img、llc 端到端 tests/llc/*.img。
+# 说明：RM-Compiler/build-llc 里的旧镜像可显式传入（21/23 通过；fpcall/fpmem 的旧 driver
+# 未初始化 sp，rmsim 因地址回绕越界写 UB 而“通过”，spike-rm 正确报非法访存）。
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 WS=$(cd "$HERE/../.." && pwd)
 if [ "$#" -gt 0 ]; then
   DIRS=("$@")
 else
-  DIRS=("$HERE/tests" "$HERE/tests/insn" "$HERE/tests/llc" "$WS/RM-Compiler/build-llc")
+  DIRS=("$HERE/tests" "$HERE/tests/insn" "$HERE/tests/llc")
 fi
 pass=0; fail=0
 failed=()

@@ -143,6 +143,7 @@ wsl -e bash -lc 'cd /mnt/d/dsh_workspace && bash _tools/spike-rm/check-elf-link.
 | RM-Compiler 既有 llc 镜像（21 个可运行） | ✓ 21/21 PASS；fpcall/fpmem 两个旧镜像的 driver 未初始化 sp，rmsim 因地址回绕越界写（UB）而“通过”，spike-rm 正确报非法访存 —— 属上游 driver 缺陷，用正确 driver 重生成后 16/16 PASS |
 | ELF/lld 链路 A：llvm-mc 目标文件 → ld.lld -m elf64rm → ET_EXEC(EM_RM) → spike-rm | ✓ 输出 "KO"，退出码 0，与 rmsim 扁平镜像运行寄存器完全一致 |
 | ELF/lld 链路 B：llc -filetype=obj(llc-add.ll) → ld.lld → spike-rm | ✓ 执行 f(3,4)，退出码 7 |
+| 全量差分回归 | ✓ **305/305 PASS**（5 个手写镜像 + 284 个逐指令镜像 + 16 个 llc 端到端镜像；逐寄存器 + 退出码一致） |
 | 预留编码陷阱 | ✓ 与 rmsim 同文本/同退出码 3 |
 | 性能（3000 万步循环） | 22.8 Msteps/s（rmsim 55.3 Msteps/s；每步经 spike 总线取指+译码分发） |
 
