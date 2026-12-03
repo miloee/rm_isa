@@ -60,9 +60,7 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   // 浮点比较分支：也走自定义下降（先 SETCC 得到 0/1，再做整数 !=0 分支）。
   for (MVT VT : {MVT::f64, MVT::f32, MVT::f16, MVT::bf16})
     setOperationAction(ISD::BR_CC, VT, Custom);
-  // 跳转表（switch）暂未实现：提高最小表项阈值，让前端只用比较分支，
-  // 避免生成 BR_JT/JumpTable 节点（待以后实现 .rodata 跳转表 + 间接跳转）。
-  setMinimumJumpTableEntries(std::numeric_limits<unsigned>::max());
+  // 跳转表已实现（.rodata 8 字节绝对地址表 + BR_JT/BRIND），使用默认阈值。
   // 条件选择：自定义下降。SELECT_CC -> SETCC + SELECT；SELECT 用无分支的
   // 位掩码序列（统一寄存器文件下整数和浮点位型都适用）：
   //   mask = 0 - cond ; result = fv ^ ((tv ^ fv) & mask)
@@ -431,6 +429,10 @@ SDValue RMTargetLowering::LowerVAARG(SDValue Op, SelectionDAG &DAG) const {
   if (LoadVT != VT)
     Val = DAG.getNode(ISD::TRUNCATE, DL, VT, Val);
   return DAG.getMergeValues({Val, Chain}, DL);
+}
+
+unsigned RMTargetLowering::getJumpTableEncoding() const {
+  return MachineJumpTableInfo::EK_LabelDifference32;
 }
 
 bool RMTargetLowering::isFPImmLegal(const APFloat &Imm, EVT VT,

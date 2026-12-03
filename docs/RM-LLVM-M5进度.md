@@ -52,7 +52,11 @@ M5 之前只在 `-O0`（FastRA）验证；本轮补齐 `-O2` 并修复一批真�
 6. **条件选择**：`SELECT/SELECT_CC` 自定义下降为无分支位掩码序列（`mask=0-cond; fv^((tv^fv)&mask)`），整数比较 SETCC 用 slt/sltu/seqz/snez；FP 比较/分支补齐无序条件；这样 switch/?: 等常见 C 结构在 -O2 可用。
 7. **TargetFrameIndex**：它只能作为机器指令的 frameindex 操作数（0 个操作数），选择器应标记跳过而不是读操作数（此前 -O2 直接段错误）。
 8. **截断存储**：i8/i16 截断存储此前被静默丢弃，sb/sh 天然截断即可。
-9. 跳转表暂未实现：提高最小表项阈值，switch 只用比较分支（后续实现 .rodata 跳转表 + 间接跳转）。
+9. **跳转表（switch）**：为 `BR_JT`/`ISD::JumpTable` 实现选择器下降（表地址 LA_CG、索引 ×4、`lw` 符号扩展相对偏移、`jalr r0, r0, 0` 间接跳转），并在函数所在代码段发出 4 字节“相对表基址”的标签差表项（`.word .LBB - .LJTI`，同段标签差由汇编器折叠为常量，无需跨段重定位）；`ISD::JumpTable` 选择时强制发出各目标块的标签（`setLabelMustBeEmitted`）。
+
+```
+bash _tools/m5-jumpswitch.sh   # t9_switch：-O2 生成 BR_JT（lw + jalr + .LJTI），rmsim 结果 == 原生 gcc
+```
 
 ### 验收
 

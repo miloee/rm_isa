@@ -4,6 +4,7 @@
 
 #include "RMRegisterInfo.h"
 #include "llvm/CodeGen/SelectionDAG.h"
+#include "llvm/CodeGen/MachineJumpTableInfo.h"
 #include "llvm/CodeGen/TargetLowering.h"
 
 #define GET_SDNODE_ENUM
@@ -28,6 +29,10 @@ public:
                                SmallVectorImpl<SDValue> &InVals) const override;
   SDValue LowerCall(TargetLowering::CallLoweringInfo &CLI,
                     SmallVectorImpl<SDValue> &InVals) const override;
+  // 跳转表用 "相对表基址的 32 位标签差"：表与基本块同段，避免跨段临时符号
+  // 重定位问题（绝对地址表需要 .rodata 里引用 .text 的 .LBB 临时符号）。
+  unsigned getJumpTableEncoding() const override;
+
   bool isFPImmLegal(const APFloat &Imm, EVT VT,
                     bool ForCodeSize) const override;
 

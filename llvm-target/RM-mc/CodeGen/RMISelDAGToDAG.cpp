@@ -571,6 +571,45 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, ResTys, Ops));
     return;
   }
+  case ISD::JumpTable: {
+    // 跳转表地址值：用 LA_CG（auipc + 3 x addi）物化表符号地址。
+    // 同时强制发出各目标块的标签：表项是 .LBB - .LJTI 的同段标签差，
+    // 汇编器需要块符号已定义才能折叠成常量（否则会产生不支持的数据重定位）。
+    auto *JN = cast<JumpTableSDNode>(N);
+    if (MachineJumpTableInfo *MJTI = CurDAG->getMachineFunction().getJumpTableInfo())
+      for (MachineBasicBlock *MBB : MJTI->getJumpTables()[JN->getIndex()].MBBs)
+        MBB->setLabelMustBeEmitted();
+    SDValue Tgt = CurDAG->getTargetJumpTable(JN->getIndex(), MVT::i64);
+    ReplaceNode(N, CurDAG->getMachineNode(RM::LA_CG, DL, MVT::i64, Tgt));
+    return;
+  }
+  case ISD::BR_JT: {
+    // BR_JT(chain, jt, index)：table = &jumptable; target = ld(table + index*8); jr target
+    SDValue Chain = N->getOperand(0);
+    SDValue JT = N->getOperand(1);
+    SDValue Idx = N->getOperand(2);
+    auto TC = [&](int64_t v) {
+      return CurDAG->getTargetConstant(v, DL, MVT::i64);
+    };
+    // Op1 是已选好的跳转表地址（ISD::JumpTable -> LA_CG）。
+    SDValue Table = JT;
+    // 表项是 4 字节“相对表基址”的标签差
+    SDValue Shift = SDValue(CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64,
+                                                   {Idx, TC(2)}), 0);
+    SDValue Addr = SDValue(CurDAG->getMachineNode(RM::ADD, DL, MVT::i64,
+                                                  {Table, Shift}), 0);
+    EVT ResTys[] = {MVT::i64, MVT::Other};
+    // lw：符号扩展的 32 位相对偏移（表在函数体之后，表项为负）
+    SDValue Ld = SDValue(
+        CurDAG->getMachineNode(RM::LW, DL, ResTys, {TC(0), Addr, Chain}), 0);
+    SDValue Off = Ld.getValue(0);
+    SDValue LdChain = Ld.getValue(1);
+    SDValue Target = SDValue(
+        CurDAG->getMachineNode(RM::ADD, DL, MVT::i64, {Table, Off}), 0);
+    SDValue Ops[] = {Target, LdChain};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::BRIND, DL, MVT::Other, Ops));
+    return;
+  }
   case ISD::BRIND: {
     SDValue Ops[] = {N->getOperand(1), N->getOperand(0)};
     ReplaceNode(N, CurDAG->getMachineNode(RM::BRIND, DL, MVT::Other, Ops));

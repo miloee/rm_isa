@@ -5,7 +5,11 @@
 #include "RMMCInstLower.h"
 #include <string>
 #include "TargetInfo/RMTargetInfo.h"
+#include "llvm/CodeGen/MachineBasicBlock.h"
 #include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/MachineJumpTableInfo.h"
+#include "llvm/MC/MCSection.h"
+#include "llvm/Target/TargetLoweringObjectFile.h"
 #include "llvm/IR/GlobalValue.h"
 #include "llvm/MC/MCContext.h"
 #include "llvm/MC/MCExpr.h"
@@ -43,6 +47,10 @@ void RMAsmPrinter::emitAddressMaterialization(const MachineInstr *MI) {
     AddrExpr = MCSymbolRefExpr::create(
         GetExternalSymbolSymbol(MO.getSymbolName()), OutContext);
     break;
+  case MachineOperand::MO_JumpTableIndex:
+    // 跳转表地址：符号由 emitJumpTableInfo 定义。
+    AddrExpr = MCSymbolRefExpr::create(GetJTISymbol(MO.getIndex()), OutContext);
+    break;
   default:
     llvm_unreachable("unsupported LA_CG operand");
   }
@@ -63,6 +71,38 @@ void RMAsmPrinter::emitAddressMaterialization(const MachineInstr *MI) {
     Addi.addOperand(MCOperand::createImm(0));
     EmitToStreamer(*OutStreamer, Addi);
   }
+}
+
+void RMAsmPrinter::emitJumpTableInfo() {
+  const MachineJumpTableInfo *MJTI = MF->getJumpTableInfo();
+  if (!MJTI)
+    return;
+  const std::vector<MachineJumpTableEntry> &JTs = MJTI->getJumpTables();
+  if (JTs.empty())
+    return;
+  // 表放进当前函数所在的 section：表项是 .LBB - .LJTI 的同段标签差，
+  // 汇编器可直接折叠为常量，不产生重定位（跨段则必须是 PC-relative 数据
+  // 重定位，ELF/RM 目前不支持）。
+  MCSection *FnSection = MF->getSection();
+  MCSection *CurSection = OutStreamer->getCurrentSectionOnly();
+  OutStreamer->pushSection();
+  OutStreamer->switchSection(FnSection);
+  OutStreamer->emitValueToAlignment(Align(4));
+  for (unsigned JTI = 0, E = JTs.size(); JTI != E; ++JTI) {
+    if (JTs[JTI].MBBs.empty())
+      continue;
+    MCSymbol *TableSym = GetJTISymbol(JTI);
+    OutStreamer->emitLabel(TableSym);
+    for (MachineBasicBlock *MBB : JTs[JTI].MBBs) {
+      const MCExpr *Off = MCBinaryExpr::createSub(
+          MCSymbolRefExpr::create(MBB->getSymbol(), OutContext),
+          MCSymbolRefExpr::create(TableSym, OutContext), OutContext);
+      OutStreamer->emitValue(Off, 4);
+    }
+  }
+  OutStreamer->popSection();
+  if (CurSection)
+    OutStreamer->switchSection(CurSection);
 }
 
 void RMAsmPrinter::emitInstruction(const MachineInstr *MI) {

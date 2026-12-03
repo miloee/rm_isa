@@ -17,6 +17,10 @@ public:
 
 
   void emitInstruction(const MachineInstr *MI) override;
+  // 跳转表：在函数所在的代码段内发出 4 字节“相对表基址”的标签差表项，
+  // 同段标签差由汇编器本地消解，不需要跨段重定位。
+  void emitJumpTableInfo() override;
+  // 跳转表（switch）：在 .rodata 里发出 8 字节绝对块地址表。
 
 private:
   // Expands the LA_CG pseudo into auipc + 3 x addi.
