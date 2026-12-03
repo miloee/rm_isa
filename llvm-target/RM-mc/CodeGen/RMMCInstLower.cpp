@@ -1,0 +1,33 @@
+//===- RMMCInstLower.cpp - Lower MachineInstr to MCInst ---*- C++ -*-===//
+#include "RMMCInstLower.h"
+#include "llvm/CodeGen/AsmPrinter.h"
+#include "llvm/IR/GlobalValue.h"
+#include "llvm/MC/MCExpr.h"
+#include "llvm/MC/MCInst.h"
+#include "llvm/MC/MCContext.h"
+#include "llvm/MC/MCSymbol.h"
+
+using namespace llvm;
+
+void RMMCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
+  OutMI.setOpcode(MI->getOpcode());
+  for (unsigned i = 0, e = MI->getNumOperands(); i != e; ++i) {
+    const MachineOperand &MO = MI->getOperand(i);
+    MCOperand MCOp;
+    switch (MO.getType()) {
+    case MachineOperand::MO_Register:
+      if (MO.isImplicit())
+        continue;
+      MCOp = MCOperand::createReg(MO.getReg());
+      break;
+    case MachineOperand::MO_Immediate:
+      MCOp = MCOperand::createImm(MO.getImm());
+      break;
+    case MachineOperand::MO_FrameIndex:
+      llvm_unreachable("FrameIndex should be eliminated before MC lowering");
+    default:
+      llvm_unreachable("Unsupported machine operand in MC lowering");
+    }
+    OutMI.addOperand(MCOp);
+  }
+}

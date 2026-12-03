@@ -70,3 +70,20 @@
 
 - 新增 WIP 文件（仍未接入 CMake）：`RMFrameLowering.h/.cpp`（目前只支持无栈帧叶子函数，栈帧 TODO）、`RMTargetTransformInfo.h`（BasicTTIImplBase 最小实现）。
 - 剩余：`RMISelLowering`、`RMISelDAGToDAG`、`RMAsmPrinter`、`RMMCInstLower`、`RMTargetObjectFile`、`RMTargetMachine`、`CodeGen/CMakeLists.txt`，然后构建 `llc`。
+
+## 八、第五轮进展与阻塞点（2026-12-03）
+
+- 补齐了 CodeGen 剩余源文件（WIP）：`RMISelLowering`、`RMISelDAGToDAG`、`RMAsmPrinter`、`RMMCInstLower`、`RMTargetObjectFile`、`RMTargetMachine`、`CodeGen/CMakeLists.txt`。
+- 首次尝试把 CodeGen 接入 CMake 并编译 `llc`，发现**这个 LLVM 版本的 CodeGen API 与传统模板不同**，需要专门适配：
+  1. `AsmPrinter` 构造函数变成了 `AsmPrinter(TargetMachine&, std::unique_ptr<MCStreamer>, char &ID)`（不再是 MAI），注册/创建方式也要跟着改；
+  2. `RegisterInfo` 生成文件拆成 Enums/MCDesc/Header/TargetDesc 四个 `.inc`；
+  3. `GenInstrInfo` 构造函数是 `(STI, TRI, CFSetup, CFDestroy, CatchRet, Return)`；
+  4. `GenSubtargetInfo(Triple, CPU, TuneCPU, FS)`。
+- 为避免把已全绿的 M1 拖坏，本轮先把 CodeGen 从 CMake 摘除（`rm -rf .../RM/CodeGen` 的构建目录副本），重新验证：**llvm-mc 构建通过**。
+
+### 下一轮要做的适配
+
+1. 按本版本 `AsmPrinter` 的新构造签名改写 `RMAsmPrinter` 与注册方式（参考同版本其它 target 的 AsmPrinter 接入）；
+2. 让 `RMGenDAGISel.inc`（`-gen-dag-isel`）与手写 Select 共存；
+3. 重新接入 CMake，构建 `llc`，逐个修编译错误；
+4. 验收 `llc -mtriple=rm -O0` 的输出能被 `llvm-mc -triple=rm` 汇编。

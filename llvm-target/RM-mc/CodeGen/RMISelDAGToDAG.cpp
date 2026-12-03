@@ -1,0 +1,77 @@
+//===- RMISelDAGToDAG.cpp - RM DAG->DAG pattern selection --*- C++ -*-===//
+#include "RMISelLowering.h"
+#include "RMSubtarget.h"
+#include "llvm/CodeGen/SelectionDAGISel.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/IR/Intrinsics.h"
+#include "llvm/Support/Debug.h"
+
+using namespace llvm;
+
+namespace {
+class RMDAGToDAGISel : public SelectionDAGISel {
+public:
+  RMDAGToDAGISel(RMTargetMachine &TM, CodeGenOptLevel OptLevel)
+      : SelectionDAGISel(TM, OptLevel) {}
+
+  StringRef getPassName() const override { return "RM DAG->DAG Pattern Instruction Selection"; }
+
+  void Select(SDNode *N) override;
+
+#include "RMGenDAGISel.inc"
+};
+} // namespace
+
+void RMDAGToDAGISel::Select(SDNode *N) {
+  SDLoc DL(N);
+  if (N->isMachineOpcode()) {
+    N->setNodeId(-1);
+    return;
+  }
+  switch (N->getOpcode()) {
+  case ISD::Constant: {
+    auto *C = cast<ConstantSDNode>(N);
+    uint64_t V = C->getZExtValue();
+    SDValue Result = CurDAG->getMachineNode(RM::MOVZ, DL, MVT::i64,
+        CurDAG->getTargetConstant(V & 0xffff, DL, MVT::i64),
+        CurDAG->getTargetConstant(0, DL, MVT::i64));
+    for (unsigned Sh = 1; Sh < 4; ++Sh) {
+      uint64_t Part = (V >> (16 * Sh)) & 0xffff;
+      if (!Part) continue;
+      Result = CurDAG->getMachineNode(RM::MOVK, DL, MVT::i64, Result,
+          CurDAG->getTargetConstant(Part, DL, MVT::i64),
+          CurDAG->getTargetConstant(Sh, DL, MVT::i64));
+    }
+    ReplaceNode(N, Result.getNode());
+    return;
+  }
+  case ISD::ADD: case ISD::SUB: case ISD::AND: case ISD::OR: case ISD::XOR:
+  case ISD::MUL: case ISD::SHL: case ISD::SRA: case ISD::SRL: {
+    unsigned Opc = 0;
+    switch (N->getOpcode()) {
+    case ISD::ADD: Opc = RM::ADD; break;
+    case ISD::SUB: Opc = RM::SUB; break;
+    case ISD::AND: Opc = RM::AND; break;
+    case ISD::OR:  Opc = RM::OR; break;
+    case ISD::XOR: Opc = RM::XOR; break;
+    case ISD::MUL: Opc = RM::MUL; break;
+    case ISD::SHL: Opc = RM::SLL; break;
+    case ISD::SRA: Opc = RM::SRA; break;
+    case ISD::SRL: Opc = RM::SRL; break;
+    }
+    SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::i64, Ops));
+    return;
+  }
+  case RMISD::RET: {
+    ReplaceNode(N, CurDAG->getMachineNode(RM::RET, DL, MVT::Other, N->getOperand(0)));
+    return;
+  }
+  default:
+    llvm_unreachable("Cannot select node");
+  }
+}
+
+FunctionPass *llvm::createRMISelDag(RMTargetMachine &TM) {
+  return new RMDAGToDAGISel(TM, TM.getOptLevel());
+}

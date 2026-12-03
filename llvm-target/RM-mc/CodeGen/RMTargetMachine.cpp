@@ -1,0 +1,51 @@
+//===- RMTargetMachine.cpp - RM Target Machine -------------*- C++ -*-===//
+#include "RMTargetMachine.h"
+#include "RMAsmPrinter.h"
+#include "RM.h"
+#include "RMTargetObjectFile.h"
+#include "RMTargetTransformInfo.h"
+#include "TargetInfo/RMTargetInfo.h"
+#include "llvm/CodeGen/Passes.h"
+#include "llvm/CodeGen/TargetPassConfig.h"
+#include "llvm/MC/TargetRegistry.h"
+#include "llvm/Support/Compiler.h"
+
+using namespace llvm;
+
+extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRMTarget() {
+  RegisterTargetMachine<RMTargetMachine> X(getTheRMTarget());
+}
+
+RMTargetMachine::RMTargetMachine(const Target &T, const Triple &TT,
+                                 StringRef CPU, StringRef FS,
+                                 const TargetOptions &Options,
+                                 std::optional<Reloc::Model> RM,
+                                 std::optional<CodeModel::Model> CM,
+                                 CodeGenOptLevel OL, bool JIT)
+    : CodeGenTargetMachineImpl(T, TT, CPU, FS, Options, RM, CM, OL),
+      Subtarget(TT, CPU, FS, *this) {
+  initAsmInfo();
+  TLOF = std::make_unique<RMTargetObjectFile>();
+}
+
+TargetTransformInfo
+RMTargetMachine::getTargetTransformInfo(const Function &F) const {
+  return TargetTransformInfo(std::make_unique<RMTTIImpl>(this, F));
+}
+
+namespace {
+class RMPassConfig : public TargetPassConfig {
+public:
+  RMPassConfig(RMTargetMachine &TM, PassManagerBase &PM)
+      : TargetPassConfig(TM, PM) {}
+
+  bool addInstSelector() override {
+    addPass(createRMISelDag(getTM<RMTargetMachine>()));
+    return false;
+  }
+};
+} // namespace
+
+TargetPassConfig *RMTargetMachine::createPassConfig(PassManagerBase &PM) {
+  return new RMPassConfig(*this, PM);
+}

@@ -1,0 +1,59 @@
+//===- RMISelLowering.cpp - RM DAG Lowering ---------------*- C++ -*-===//
+#include "RMISelLowering.h"
+#include "RMSubtarget.h"
+#include "llvm/CodeGen/MachineFrameInfo.h"
+#include "llvm/CodeGen/MachineFunction.h"
+#include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/CallingConvLower.h"
+
+using namespace llvm;
+
+#define GET_SDNODE_INFO
+#include "RMGenSDNodeInfo.inc"
+
+RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
+                                   const RMSubtarget &STI)
+    : TargetLowering(TM) {
+  addRegisterClass(MVT::i64, &RM::GPRRegClass);
+
+  // 基础 ALU 合法
+  for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::AND, ISD::OR, ISD::XOR,
+                      ISD::MUL, ISD::SHL, ISD::SRA, ISD::SRL})
+    setOperationAction(Op, MVT::i64, Legal);
+
+  setBooleanContents(ZeroOrOneBooleanContent);
+  setBooleanVectorContents(ZeroOrOneBooleanContent);
+
+  computeRegisterProperties(STI.getRegisterInfo());
+}
+
+SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
+  return SDValue();
+}
+
+SDValue RMTargetLowering::LowerReturn(
+    SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
+    const SmallVectorImpl<ISD::OutputArg> &Outs,
+    const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,
+    SelectionDAG &DAG) const {
+  if (Outs.size() > 1)
+    return SDValue();
+  SDValue Glue;
+  if (!Outs.empty())
+    Chain = DAG.getCopyToReg(Chain, DL, RM::R21, OutVals[0], Glue);
+  if (Glue.getNode())
+    return DAG.getNode(RMISD::RET, DL, MVT::Other, Chain, Glue);
+  return DAG.getNode(RMISD::RET, DL, MVT::Other, Chain);
+}
+
+SDValue RMTargetLowering::LowerFormalArguments(
+    SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
+    const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
+    SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
+  return Chain;
+}
+
+SDValue RMTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
+                                    SmallVectorImpl<SDValue> &InVals) const {
+  return SDValue();
+}
