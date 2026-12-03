@@ -339,3 +339,26 @@ atomictool 加入 `__atomic_thread_fence(__ATOMIC_SEQ_CST)` 与 `__atomic_signal
 mmap-ok / writev-ok / ts=0,0 / rnd=11 48 85 122 / pid=1, exit 7
 RESULT: PASS (mmap/writev/clock_gettime/getrandom/getpid/exit_group identical on both simulators)
 ```
+
+## M6 第十八轮：musl 启动相关 syscall（2026-12-04 凌晨）
+
+rmsim 与 spike-rm 继续同步实现 musl 启动会用到的系统调用：
+
+| 号 | 调用 | 行为 |
+|---|---|---|
+| 96 | set_tid_address | 返回 tid=1 |
+| 98 | futex | 单线程直接返回 0 |
+| 134/135/139 | rt_sigaction / rt_sigprocmask / rt_sigreturn | 返回 0 |
+| 80 | fstat | 写 128 字节零，返回 0 |
+| 291 | statx | 写 256 字节零，返回 0 |
+| 174-177 | getuid/euid/gid/egid | 0 |
+| 124 | sched_yield | 0 |
+| 115 | clock_nanosleep | 0 |
+| 216 | mremap | -ENOSYS（让 musl 走回退路径） |
+
+验收 `_tools/m6-sys2.sh`（M6 汇总 **19/19 PASS**）：
+
+```
+tid=1 uid=0 futex=0 sig=0 yield=0 nsleep=0 fstat=0:0 statx=0:0 mremap=-38
+RESULT: PASS (musl startup syscalls identical on both simulators)
+```

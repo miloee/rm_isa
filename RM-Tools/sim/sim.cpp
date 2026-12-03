@@ -1203,6 +1203,40 @@ static bool execute(Sim &s) {
           s.r[21] = 0;
         } else if (nr == 172) {  // getpid
           s.r[21] = 1;
+        } else if (nr == 96) {  // set_tid_address(ptr) -> tid
+          s.r[21] = 1;
+        } else if (nr == 98) {  // futex(uaddr,op,val,timeout,...)：单线程，直接成功
+          s.r[21] = 0;
+        } else if (nr == 134) {  // rt_sigaction
+          s.r[21] = 0;
+        } else if (nr == 135) {  // rt_sigprocmask
+          s.r[21] = 0;
+        } else if (nr == 139) {  // rt_sigreturn
+          s.r[21] = 0;
+        } else if (nr == 80) {  // fstat(fd, statbuf)：写零
+          const uint64_t buf = s.r[22];
+          if (buf + 128 > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-14);
+          } else {
+            std::memset(s.mem.data() + buf, 0, 128);
+            s.r[21] = 0;
+          }
+        } else if (nr == 291) {  // statx(dirfd,path,flags,buf)：写零
+          const uint64_t buf = s.r[24];
+          if (buf + 256 > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-14);
+          } else {
+            std::memset(s.mem.data() + buf, 0, 256);
+            s.r[21] = 0;
+          }
+        } else if (nr == 174 || nr == 175 || nr == 176 || nr == 177) {  // getuid/euid/gid/egid
+          s.r[21] = 0;
+        } else if (nr == 124) {  // sched_yield
+          s.r[21] = 0;
+        } else if (nr == 115) {  // clock_nanosleep
+          s.r[21] = 0;
+        } else if (nr == 216) {  // mremap：不支持，返回 -ENOSYS 让 musl 走回退路径
+          s.r[21] = static_cast<uint64_t>(-38);
         } else if (nr == 113) {  // clock_gettime(clk, ts)
           const uint64_t ts = s.r[22];
           if (ts + 16 > kMemSize) {

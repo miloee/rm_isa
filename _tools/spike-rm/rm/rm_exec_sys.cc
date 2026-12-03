@@ -174,6 +174,34 @@ bool exec_sys(Processor& proc, const Insn& d) {
           proc.set_reg(21, 0);
         } else if (nr == 172) {  // getpid
           proc.set_reg(21, 1);
+        } else if (nr == 96) {  // set_tid_address(ptr) -> tid
+          proc.set_reg(21, 1);
+        } else if (nr == 98) {  // futex：单线程直接成功
+          proc.set_reg(21, 0);
+        } else if (nr == 134) {  // rt_sigaction
+          proc.set_reg(21, 0);
+        } else if (nr == 135) {  // rt_sigprocmask
+          proc.set_reg(21, 0);
+        } else if (nr == 139) {  // rt_sigreturn
+          proc.set_reg(21, 0);
+        } else if (nr == 80) {  // fstat：写零
+          uint8_t z[128] = {};
+          proc.set_reg(21, proc.store_mem(proc.reg(22), sizeof(z), z)
+                               ? 0
+                               : static_cast<uint64_t>(-14));
+        } else if (nr == 291) {  // statx：写零
+          uint8_t z[256] = {};
+          proc.set_reg(21, proc.store_mem(proc.reg(24), sizeof(z), z)
+                               ? 0
+                               : static_cast<uint64_t>(-14));
+        } else if (nr == 174 || nr == 175 || nr == 176 || nr == 177) {
+          proc.set_reg(21, 0);
+        } else if (nr == 124) {  // sched_yield
+          proc.set_reg(21, 0);
+        } else if (nr == 115) {  // clock_nanosleep
+          proc.set_reg(21, 0);
+        } else if (nr == 216) {  // mremap：-ENOSYS 让 musl 回退
+          proc.set_reg(21, static_cast<uint64_t>(-38));
         } else if (nr == 113) {  // clock_gettime(clk, ts)
           const uint64_t ts = proc.reg(22);
           uint8_t z[16] = {};
