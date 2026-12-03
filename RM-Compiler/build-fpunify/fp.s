@@ -44,11 +44,8 @@ f32_mul:
   ld    r30, 0(r29)
   sd    r30, 64(sp)
   ld    r29, 56(sp)
-  fmv.d.x f1, r29
   ld    r30, 64(sp)
-  fmv.d.x f2, r30
-  fmul.d f3, f1, f2
-  fmv.x.d r31, f3
+  fmul.d f31, f29, f30
   sd    r31, 72(sp)
   ld    r21, 72(sp)
   b     .Lf32_mul_epi
@@ -77,11 +74,8 @@ f64_mul:
   ld    r30, 0(r29)
   sd    r30, 64(sp)
   ld    r29, 56(sp)
-  fmv.d.x f1, r29
   ld    r30, 64(sp)
-  fmv.d.x f2, r30
-  fmul.d f3, f1, f2
-  fmv.x.d r31, f3
+  fmul.d f31, f29, f30
   sd    r31, 72(sp)
   ld    r21, 72(sp)
   b     .Lf64_mul_epi
@@ -119,14 +113,10 @@ f64_fma:
   ld    r30, 0(r29)
   sd    r30, 96(sp)
   ld    r29, 80(sp)
-  fmv.d.x f1, r29
   ld    r30, 88(sp)
-  fmv.d.x f2, r30
   ld    r31, 96(sp)
-  fmv.d.x f3, r31
-  fmul.d f4, f1, f2
-  fadd.d f5, f4, f3
-  fmv.x.d r31, f5
+  fmul.d f63, f29, f30
+  fadd.d f31, f63, f31
   sd    r31, 104(sp)
   ld    r21, 104(sp)
   b     .Lf64_fma_epi
@@ -168,9 +158,7 @@ f64_abs:
   ld    r30, 0(r29)
   sd    r30, 32(sp)
   ld    r29, 32(sp)
-  fmv.d.x f1, r29
-  fsgnjx.d f2, f1, f1
-  fmv.x.d r31, f2
+  fsgnjx.d f31, f29, f29
   sd    r31, 40(sp)
   ld    r21, 40(sp)
   b     .Lf64_abs_epi
@@ -199,10 +187,8 @@ f64_gt:
   ld    r30, 0(r29)
   sd    r30, 64(sp)
   ld    r29, 56(sp)
-  fmv.d.x f1, r29
   ld    r30, 64(sp)
-  fmv.d.x f2, r30
-  flt.d r31, f2, f1
+  flt.d r31, f30, f29
   sd    r31, 72(sp)
   ld    r29, 72(sp)
   addi  r28, r0, 63
@@ -236,10 +222,8 @@ f64_lt:
   ld    r30, 0(r29)
   sd    r30, 64(sp)
   ld    r29, 56(sp)
-  fmv.d.x f1, r29
   ld    r30, 64(sp)
-  fmv.d.x f2, r30
-  flt.d r31, f1, f2
+  flt.d r31, f29, f30
   sd    r31, 72(sp)
   ld    r29, 72(sp)
   addi  r28, r0, 63
@@ -273,10 +257,8 @@ f64_ord:
   ld    r30, 0(r29)
   sd    r30, 72(sp)
   ld    r29, 64(sp)
-  fmv.d.x f1, r29
   ld    r30, 72(sp)
-  fmv.d.x f2, r30
-  feq.d r31, f1, f2
+  feq.d r31, f29, f30
   sd    r31, 80(sp)
   ld    r29, 80(sp)
   bnez  r29, .Lf64_ord_eentry_8
@@ -295,10 +277,8 @@ f64_ord:
   ld    r30, 0(r29)
   sd    r30, 96(sp)
   ld    r29, 88(sp)
-  fmv.d.x f1, r29
   ld    r30, 96(sp)
-  fmv.d.x f2, r30
-  feq.d r31, f1, f2
+  feq.d r31, f29, f30
   sd    r31, 104(sp)
   ld    r29, 104(sp)
   sd    r29, 16(sp)
@@ -329,8 +309,7 @@ d2l:
   ld    r30, 0(r29)
   sd    r30, 32(sp)
   ld    r29, 32(sp)
-  fmv.d.x f1, r29
-  fcvt.l.d r31, f1
+  fcvt.l.d r31, f29
   sd    r31, 40(sp)
   ld    r21, 40(sp)
   b     .Ld2l_epi
@@ -350,8 +329,7 @@ l2d:
   ld    r30, 0(r29)
   sd    r30, 32(sp)
   ld    r29, 32(sp)
-  fcvt.d.l f1, r29
-  fmv.x.d r31, f1
+  fcvt.d.l f31, r29
   sd    r31, 40(sp)
   ld    r21, 40(sp)
   b     .Ll2d_epi
@@ -374,11 +352,9 @@ main:
   bl    f32_mul
   sd    r21, 24(sp)
   ld    r29, 24(sp)
-  fmv.d.x f1, r29
   movz  r30, 0, lsl0
   movk  r30, 16392, lsl48
-  fmv.d.x f2, r30
-  fne.d r31, f1, f2
+  fne.d r31, f29, f30
   sd    r31, 32(sp)
   ld    r29, 32(sp)
   bnez  r29, .Lmain_eentry_4
@@ -411,11 +387,9 @@ main:
   bl    f64_mul
   sd    r21, 64(sp)
   ld    r29, 64(sp)
-  fmv.d.x f1, r29
   movz  r30, 0, lsl0
   movk  r30, 16424, lsl48
-  fmv.d.x f2, r30
-  fne.d r31, f1, f2
+  fne.d r31, f29, f30
   sd    r31, 72(sp)
   ld    r29, 72(sp)
   bnez  r29, .Lmain_e8_11
@@ -450,11 +424,9 @@ main:
   bl    f64_fma
   sd    r21, 104(sp)
   ld    r29, 104(sp)
-  fmv.d.x f1, r29
   movz  r30, 0, lsl0
   movk  r30, 16412, lsl48
-  fmv.d.x f2, r30
-  fne.d r31, f1, f2
+  fne.d r31, f29, f30
   sd    r31, 112(sp)
   ld    r29, 112(sp)
   bnez  r29, .Lmain_e15_18
@@ -485,11 +457,9 @@ main:
   bl    f64_sqrt
   sd    r21, 144(sp)
   ld    r29, 144(sp)
-  fmv.d.x f1, r29
   movz  r30, 0, lsl0
   movk  r30, 16392, lsl48
-  fmv.d.x f2, r30
-  fne.d r31, f1, f2
+  fne.d r31, f29, f30
   sd    r31, 152(sp)
   ld    r29, 152(sp)
   bnez  r29, .Lmain_e22_25
@@ -520,11 +490,9 @@ main:
   bl    f64_abs
   sd    r21, 184(sp)
   ld    r29, 184(sp)
-  fmv.d.x f1, r29
   movz  r30, 0, lsl0
   movk  r30, 16406, lsl48
-  fmv.d.x f2, r30
-  fne.d r31, f1, f2
+  fne.d r31, f29, f30
   sd    r31, 192(sp)
   ld    r29, 192(sp)
   bnez  r29, .Lmain_e29_32
@@ -692,11 +660,9 @@ main:
   bl    l2d
   sd    r21, 384(sp)
   ld    r29, 384(sp)
-  fmv.d.x f1, r29
   movz  r30, 0, lsl0
   movk  r30, 16453, lsl48
-  fmv.d.x f2, r30
-  fne.d r31, f1, f2
+  fne.d r31, f29, f30
   sd    r31, 392(sp)
   ld    r29, 392(sp)
   bnez  r29, .Lmain_e64_67

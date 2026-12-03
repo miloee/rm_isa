@@ -372,9 +372,10 @@ export function codegen(func, mod) {
     const b = new DataView(new ArrayBuffer(8)); b.setFloat64(0, Number(v), true); return b.getBigUint64(0, true);
   };
   const isFPLit = (v) => { const s = String(v).trim(); return isHexFPLit(s) || (/^-?(?:\d+\.\d*|\.\d+|\d+)(?:[eE][-+]?\d+)?$/.test(s) && /[.eE]/.test(s)); };
-  const loadFP = (freg, ireg, v) => {
+  // 统一寄存器文件：FP 操作数就是整数寄存器的位视图（fN 是 rN 的别名）
+  const F = (ireg) => "f" + ireg.slice(1);
+  const loadFP = (_freg, ireg, v) => {
     if (isFPLit(v)) loadImm64(ireg, fpBits(v)); else loadOp(ireg, v);
-    E("fmv.d.x " + freg + ", " + ireg);
   };
   // i8/i16/i32 结果符号扩展（寄存器是 64 位）
   // 注意：ISA 的 slli/srai 是 32 位 W 形式，64 位归一化必须用寄存器移位
@@ -508,13 +509,12 @@ export function codegen(func, mod) {
             loadOp(T0, ins.a);
             const src64 = /i64|ptr/.test(ins.srcTy || "");
             const op = k === "sitofp" ? (src64 ? "fcvt.d.l " : "fcvt.d.w ") : (src64 ? "fcvt.d.l " : "fcvt.d.wu ");
-            E(op + "f1, " + T0);
-            E("fmv.x.d " + T2 + ", f1"); storeVal(T2, ins.dst);
+            E(op + F(T2) + ", " + T0); storeVal(T2, ins.dst);
           } else if (k === "fptosi" || k === "fptoui") {
             loadFP("f1", T0, ins.a);
             const dst64 = /i64/.test(ins.ty || "");
             const op = k === "fptosi" ? (dst64 ? "fcvt.l.d " : "fcvt.w.d ") : (dst64 ? "fcvt.l.d " : "fcvt.wu.d ");
-            E(op + T2 + ", f1"); storeVal(T2, ins.dst);
+            E(op + T2 + ", " + F(T0)); storeVal(T2, ins.dst);
           } else if (k === "fpext" || k === "fptrunc") {
             // 所有浮点统一按 double 表示，宽度转换是恒等
             loadOp(T0, ins.a); storeVal(T0, ins.dst);
@@ -527,29 +527,29 @@ export function codegen(func, mod) {
         case "fp2": {
           loadFP("f1", T0, ins.a); loadFP("f2", T1, ins.b);
           const m = { fadd:"fadd.d", fsub:"fsub.d", fmul:"fmul.d", fdiv:"fdiv.d" }[ins.k];
-          E((m || "fdiv.d") + " f3, f1, f2");
-          E("fmv.x.d " + T2 + ", f3"); storeVal(T2, ins.dst); break;
+          E((m || "fdiv.d") + " " + F(T2) + ", " + F(T0) + ", " + F(T1));
+          storeVal(T2, ins.dst); break;
         }
         case "fpcmp": {
           loadFP("f1", T0, ins.a); loadFP("f2", T1, ins.b);
           const c = ins.cond;
-          const uno = () => { E("fne.d " + T0 + ", f1, f1"); E("fne.d " + T1 + ", f2, f2"); E("or    " + T2 + ", " + T0 + ", " + T1); };
+          const uno = () => { E("fne.d " + T0 + ", " + F(T0) + ", " + F(T0)); E("fne.d " + T1 + ", " + F(T1) + ", " + F(T1)); E("or    " + T2 + ", " + T0 + ", " + T1); };
           const withUno = (body) => { body(); E("mv    r63, " + T2); uno(); E("or    " + T2 + ", " + T2 + ", r63"); };
           if (c === "true") E("addi  " + T2 + ", r0, 1");
           else if (c === "false") E("addi  " + T2 + ", r0, 0");
           else if (c === "uno") uno();
           else if (c === "ord") { uno(); E("xori  " + T2 + ", " + T2 + ", 1"); }
-          else if (c === "oeq") E("feq.d " + T2 + ", f1, f2");
-          else if (c === "ueq") withUno(() => E("feq.d " + T2 + ", f1, f2"));
-          else if (c === "one" || c === "une") E("fne.d " + T2 + ", f1, f2");
-          else if (c === "olt") E("flt.d " + T2 + ", f1, f2");
-          else if (c === "ult") withUno(() => E("flt.d " + T2 + ", f1, f2"));
-          else if (c === "ole") E("fle.d " + T2 + ", f1, f2");
-          else if (c === "ule") withUno(() => E("fle.d " + T2 + ", f1, f2"));
-          else if (c === "ogt") E("flt.d " + T2 + ", f2, f1");
-          else if (c === "ugt") withUno(() => E("flt.d " + T2 + ", f2, f1"));
-          else if (c === "oge") E("fle.d " + T2 + ", f2, f1");
-          else if (c === "uge") withUno(() => E("fle.d " + T2 + ", f2, f1"));
+          else if (c === "oeq") E("feq.d " + T2 + ", " + F(T0) + ", " + F(T1));
+          else if (c === "ueq") withUno(() => E("feq.d " + T2 + ", " + F(T0) + ", " + F(T1)));
+          else if (c === "one" || c === "une") E("fne.d " + T2 + ", " + F(T0) + ", " + F(T1));
+          else if (c === "olt") E("flt.d " + T2 + ", " + F(T0) + ", " + F(T1));
+          else if (c === "ult") withUno(() => E("flt.d " + T2 + ", " + F(T0) + ", " + F(T1)));
+          else if (c === "ole") E("fle.d " + T2 + ", " + F(T0) + ", " + F(T1));
+          else if (c === "ule") withUno(() => E("fle.d " + T2 + ", " + F(T0) + ", " + F(T1)));
+          else if (c === "ogt") E("flt.d " + T2 + ", " + F(T1) + ", " + F(T0));
+          else if (c === "ugt") withUno(() => E("flt.d " + T2 + ", " + F(T1) + ", " + F(T0)));
+          else if (c === "oge") E("fle.d " + T2 + ", " + F(T1) + ", " + F(T0));
+          else if (c === "uge") withUno(() => E("fle.d " + T2 + ", " + F(T1) + ", " + F(T0)));
           else E("addi  " + T2 + ", r0, 0");
           storeVal(T2, ins.dst); break;
         }
@@ -585,13 +585,13 @@ export function codegen(func, mod) {
               else { E(cmp + "   r1, " + T1 + ", " + T0); E("csel  " + T2 + ", " + T0 + ", " + T1 + ", c1"); }
               storeVal(T2, ins.dst);
             } else if (nm.startsWith("llvm.fabs")) {
-              loadFP("f1", T0, a0); E("fsgnjx.d f2, f1, f1"); E("fmv.x.d " + T2 + ", f2"); storeVal(T2, ins.dst);
+              loadFP("f1", T0, a0); E("fsgnjx.d " + F(T2) + ", " + F(T0) + ", " + F(T0)); storeVal(T2, ins.dst);
             } else if (nm.startsWith("llvm.fma") || nm.startsWith("llvm.fmuladd")) {
               const a2 = ins.args[2] ? ins.args[2].v : "0";
               loadFP("f1", T0, a0); loadFP("f2", T1, a1); loadFP("f3", T2, a2);
-              E("fmul.d f4, f1, f2"); E("fadd.d f5, f4, f3"); E("fmv.x.d " + T2 + ", f5"); storeVal(T2, ins.dst);
+              E("fmul.d f63, " + F(T0) + ", " + F(T1)); E("fadd.d " + F(T2) + ", f63, " + F(T2)); storeVal(T2, ins.dst);
             } else if (nm.startsWith("llvm.sqrt")) {
-              loadFP("f1", T0, a0); E("fsqrt.d f2, f1"); E("fmv.x.d " + T2 + ", f2"); storeVal(T2, ins.dst);
+              loadFP("f1", T0, a0); E("fsqrt.d " + F(T2) + ", " + F(T0)); storeVal(T2, ins.dst);
             } else if (nm.startsWith("llvm.ctlz")) { loadOp(T0, a0); E("clz   " + T2 + ", " + T0); storeVal(T2, ins.dst); }
             else if (nm.startsWith("llvm.cttz")) { loadOp(T0, a0); E("ctz   " + T2 + ", " + T0); storeVal(T2, ins.dst); }
             else if (nm.startsWith("llvm.ctpop")) { loadOp(T0, a0); E("cpop  " + T2 + ", " + T0); storeVal(T2, ins.dst); }
