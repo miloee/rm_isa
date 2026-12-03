@@ -327,6 +327,20 @@ LLVM 此前对 RM 的 atomic 节点直接报 `cannot select`。本轮接入了�
 
 验证：fence 测试程序反汇编中可见 `fence` 指令；atomictool 加入 `__atomic_thread_fence`/`__atomic_signal_fence` 后双模拟器输出仍一致。
 
+## M5 第二十轮：全阶段一键验收入口（2026-12-04 凌晨）
+
+新增 `_tools/accept-all.sh`：一条命令串起 M1–M6 的全部可复现验收（每个套件打印 PASS/FAIL 与耗时），
+
+```
+bash _tools/accept-all.sh          # 默认：M1 + M4 + M5 核心差分/调试信息/基准 + M6，约 18 秒
+bash _tools/accept-all.sh --full   # 追加：C 套件全优化级别、随机差分多种子、基准多级别矩阵，约 47 秒
+
+ACCEPTANCE: PASS=19 FAIL=0  elapsed=47s
+ALL STAGES PASS
+```
+
+其中 M1 使用 v1.3.1 规范的 300 条向量（416 条旧向量集对应重做编码前的规范，已废弃）。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；
