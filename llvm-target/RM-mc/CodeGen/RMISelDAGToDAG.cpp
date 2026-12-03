@@ -45,15 +45,21 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::Constant: {
     auto *C = cast<ConstantSDNode>(N);
     uint64_t V = C->getZExtValue();
-    SDValue Result = SDValue(CurDAG->getMachineNode(RM::MOVZ, DL, MVT::i64,
-        CurDAG->getTargetConstant(V & 0xffff, DL, MVT::i64),
-        CurDAG->getTargetConstant(0, DL, MVT::i64)), 0);
+    // 用 MOVZ(imm16, lslN) + OR 拼 64 位常量（暂不用 MOVK，它的读-改-写建模待补）
+    SDValue Result = SDValue(
+        CurDAG->getMachineNode(RM::MOVZ, DL, MVT::i64,
+            CurDAG->getTargetConstant(V & 0xffff, DL, MVT::i64),
+            CurDAG->getTargetConstant(0, DL, MVT::i64)), 0);
     for (unsigned Sh = 1; Sh < 4; ++Sh) {
       uint64_t Part = (V >> (16 * Sh)) & 0xffff;
-      if (!Part) continue;
-      Result = SDValue(CurDAG->getMachineNode(RM::MOVK, DL, MVT::i64, Result,
-          CurDAG->getTargetConstant(Part, DL, MVT::i64),
-          CurDAG->getTargetConstant(Sh, DL, MVT::i64)), 0);
+      if (!Part)
+        continue;
+      SDValue T = SDValue(
+          CurDAG->getMachineNode(RM::MOVZ, DL, MVT::i64,
+              CurDAG->getTargetConstant(Part, DL, MVT::i64),
+              CurDAG->getTargetConstant(Sh, DL, MVT::i64)), 0);
+      SDValue Ops[] = {Result, T};
+      Result = SDValue(CurDAG->getMachineNode(RM::OR, DL, MVT::i64, Ops), 0);
     }
     ReplaceNode(N, Result.getNode());
     return;
