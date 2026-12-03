@@ -32,7 +32,10 @@ struct Sim {
   uint64_t r[64] = {};
   double f[64] = {};  // FP 数值（与 JS ISS 同模型：32 位运算用 float 往返）
   std::vector<uint8_t> mem;
-  uint64_t csr[4096] = {};
+  uint64_t csr[4096] = {};   // 0x300 mstatus, 0x305 mtvec, 0x341 mepc, 0x342 mcause
+  bool syscallMode = false;
+  uint64_t brk = 0x80000;
+  int trapCount = 0;
   uint64_t pc = 0;
   uint64_t steps = 0;
   bool halt = false;
@@ -40,32 +43,51 @@ struct Sim {
 
   Sim() : mem(kMemSize, 0) {}
 
+  inline void checkMem(uint64_t addr, unsigned n) const {
+    if (addr + n > kMemSize) {
+      std::fprintf(stderr, "rmsim: bad memory access addr=0x%llx size=%u\n",
+                   (unsigned long long)addr, n);
+      std::exit(3);
+    }
+  }
   inline uint64_t load64(uint64_t addr) const {
+    checkMem(addr, 8);
     uint64_t v;
     std::memcpy(&v, mem.data() + addr, 8);
     return v;
   }
   inline void store64(uint64_t addr, uint64_t v) {
+    checkMem(addr, 8);
     std::memcpy(mem.data() + addr, &v, 8);
   }
   inline uint32_t load32(uint64_t addr) const {
+    checkMem(addr, 4);
     uint32_t v;
     std::memcpy(&v, mem.data() + addr, 4);
     return v;
   }
   inline void store32(uint64_t addr, uint32_t v) {
+    checkMem(addr, 4);
     std::memcpy(mem.data() + addr, &v, 4);
   }
   inline uint16_t load16(uint64_t addr) const {
+    checkMem(addr, 2);
     uint16_t v;
     std::memcpy(&v, mem.data() + addr, 2);
     return v;
   }
   inline void store16(uint64_t addr, uint16_t v) {
+    checkMem(addr, 2);
     std::memcpy(mem.data() + addr, &v, 2);
   }
-  inline uint8_t load8(uint64_t addr) const { return mem[addr]; }
-  inline void store8(uint64_t addr, uint8_t v) { mem[addr] = v; }
+  inline uint8_t load8(uint64_t addr) const {
+    checkMem(addr, 1);
+    return mem[addr];
+  }
+  inline void store8(uint64_t addr, uint8_t v) {
+    checkMem(addr, 1);
+    mem[addr] = v;
+  }
 };
 
 inline int64_t sext(uint64_t v, unsigned bits) {
@@ -73,10 +95,26 @@ inline int64_t sext(uint64_t v, unsigned bits) {
   return static_cast<int64_t>(v << shift) >> shift;
 }
 
+void trap(Sim &s, uint64_t pc, uint64_t cause);   // 前置声明
+
 [[noreturn]] void fatal(const char *msg, uint64_t pc) {
   std::fprintf(stderr, "rmsim: %s (pc=0x%llx)\n", msg,
                static_cast<unsigned long long>(pc));
   std::exit(2);
+}
+
+// 进入 trap：写 mepc/mcause；若设置了 mtvec 则跳过去，否则报错退出。
+void trap(Sim &s, uint64_t pc, uint64_t cause) {
+  s.csr[0x341] = pc;
+  s.csr[0x342] = cause;
+  if (s.csr[0x305] != 0) {
+    s.pc = s.csr[0x305];
+    ++s.trapCount;
+    return;
+  }
+  std::fprintf(stderr, "rmsim: trap cause=%llu at pc=0x%llx (no mtvec)\n",
+               (unsigned long long)cause, (unsigned long long)pc);
+  std::exit(3);
 }
 
 // 执行一条指令；返回 false 表示停机。
@@ -440,6 +478,25 @@ bool execute(Sim &s) {
     break;
   }
   case 0x04: {
+    if (funct == 0 && s.syscallMode) {
+      const uint64_t nr = s.r[28];
+      if (nr == 64) {  // write(fd, buf, len)
+        const uint64_t fd = s.r[21], buf = s.r[22], len = s.r[23];
+        if (buf + len > kMemSize) { s.r[21] = static_cast<uint64_t>(-14); break; }
+        if (fd == 1) std::fwrite(s.mem.data() + buf, 1, len, stdout);
+        else if (fd == 2) std::fwrite(s.mem.data() + buf, 1, len, stderr);
+        s.r[21] = len;
+      } else if (nr == 93) {  // exit(code)
+        s.halt = true;
+        s.exitCode = static_cast<int>(s.r[21] & 0xff);
+      } else if (nr == 214) {  // brk(addr)
+        if (s.r[21] != 0) s.brk = s.r[21];
+        s.r[21] = s.brk;
+      } else {
+        s.r[21] = static_cast<uint64_t>(-38);  // -ENOSYS
+      }
+      break;
+    }
     if (funct == 0) { s.halt = true; s.exitCode = static_cast<int>(s.r[21] & 0xff); }
     else if (funct == 9) { s.pc = s.csr[0x341]; }  // mret
     else if (funct == 0x0a) { s.halt = true; }     // exit
@@ -473,7 +530,7 @@ int main(int argc, char **argv) {
   const char *outAddrStr = nullptr;
   const char *entryStr = nullptr;
   long maxSteps = kMaxStepsDefault;
-  bool trace = false, stats = false, dumpRegs = false;
+  bool trace = false, stats = false, dumpRegs = false, syscallMode = false;
   long traceFrom = 0, traceTo = 64;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -485,13 +542,15 @@ int main(int argc, char **argv) {
     else if (a == "--trace-from" && i + 1 < argc) traceFrom = std::atol(argv[++i]);
     else if (a == "--trace-to" && i + 1 < argc) traceTo = std::atol(argv[++i]);
     else if (a == "--stats") stats = true;
+    else if (a == "--syscall") syscallMode = true;
     else if (a == "--dump-regs") dumpRegs = true;
     else { std::fprintf(stderr, "rmsim: unknown arg %s\n", argv[i]); return 1; }
   }
-  if (!image) { std::fprintf(stderr, "usage: rmsim --image prog.bin [--out-addr HEX] [--max-steps N] [--entry HEX] [--trace] [--stats]\n"); return 1; }
+  if (!image) { std::fprintf(stderr, "usage: rmsim --image prog.bin [--out-addr HEX] [--max-steps N] [--entry HEX] [--trace] [--stats] [--syscall]\n"); return 1; }
   Sim s;
   if (!loadImage(s, image)) { std::fprintf(stderr, "rmsim: cannot load image %s\n", image); return 1; }
   if (entryStr) s.pc = std::strtoull(entryStr, nullptr, 16);
+  s.syscallMode = syscallMode;
   const auto t0 = std::chrono::steady_clock::now();
   while (!s.halt && static_cast<long>(s.steps) < maxSteps) {
     if (!execute(s)) break;
