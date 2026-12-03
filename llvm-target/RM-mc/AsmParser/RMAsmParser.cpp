@@ -71,13 +71,14 @@ public:
 
   void addImmOperands(MCInst &Inst, unsigned N) const {
     assert(N == 1 && "Invalid operand count");
-    if (Imm) {
-      const MCConstantExpr *CE = dyn_cast<MCConstantExpr>(Imm);
-      assert(CE && "Expected constant expression");
-      Inst.addOperand(MCOperand::createImm(CE->getValue()));
-    } else {
+    if (!Imm) {
       Inst.addOperand(MCOperand::createImm(0));
+      return;
     }
+    if (const MCConstantExpr *CE = dyn_cast<MCConstantExpr>(Imm))
+      Inst.addOperand(MCOperand::createImm(CE->getValue()));
+    else
+      Inst.addOperand(MCOperand::createExpr(Imm));  // 符号地址（分支目标等）
   }
 
   static std::unique_ptr<RMOperand> createToken(StringRef Str, SMLoc S) {
@@ -180,7 +181,16 @@ bool RMAsmParser::parseOperand(OperandVector &Operands) {
       Operands.push_back(RMOperand::createReg(Reg, S, E));
       return false;
     }
-    return Error(Tok.getLoc(), "unexpected identifier in operand");
+    // 分支目标等符号表达式（例如 .LBB0_1）
+    {
+      const MCExpr *Expr = nullptr;
+      SMLoc S = Tok.getLoc();
+      SMLoc E2 = Tok.getEndLoc();
+      if (Parser.parseExpression(Expr, E2))
+        return true;
+      Operands.push_back(RMOperand::createImm(Expr, S, E2));
+      return false;
+    }
   }
   if (Tok.is(AsmToken::Integer) || Tok.is(AsmToken::Minus) ||
       Tok.is(AsmToken::Plus) || Tok.is(AsmToken::LParen) ||

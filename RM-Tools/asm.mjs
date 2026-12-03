@@ -57,7 +57,7 @@ const T = {
   addi:{f:"I",m:0x2E}, andi:{f:"I",m:0x2F}, ori:{f:"I",m:0x30}, xori:{f:"I",m:0x31}, slti:{f:"I",m:0x32}, sltiu:{f:"I",m:0x33},
   lb:{f:"I",m:0x35}, lbu:{f:"I",m:0x36}, lh:{f:"I",m:0x37}, lhu:{f:"I",m:0x38}, lw:{f:"I",m:0x39}, lwu:{f:"I",m:0x3A}, ld:{f:"I",m:0x3B},
   sb:{f:"I",m:0x3C}, sh:{f:"I",m:0x3D}, sw:{f:"I",m:0x3E}, sd:{f:"I",m:0x3F},
-  beq:{f:"B2",m:0x58}, bne:{f:"B2",m:0x59}, blt:{f:"B2",m:0x5A}, bge:{f:"B2",m:0x5B}, bltu:{f:"B2",m:0x5C}, bgeu:{f:"B2",m:0x5D},
+  beq:{f:"B2",m:0x58}, bne:{f:"B2",m:0x59}, blt:{f:"B2",m:0x5A}, bge:{f:"B2",m:0x5B}, bltu:{f:"B2",m:0x5C}, bgeu:{f:"B2",m:0x5D}, bgt:{f:"B2",m:0x5E}, ble:{f:"B2",m:0x5F}, bgtu:{f:"B2",m:0x60}, bleu:{f:"B2",m:0x61},
   beqz:{f:"B1",m:0x62}, bnez:{f:"B1",m:0x63}, bltz:{f:"B1",m:0x64}, bgez:{f:"B1",m:0x65}, blez:{f:"B1",m:0x66}, bgtz:{f:"B1",m:0x67},
   b:{f:"J",m:0x68}, bl:{f:"J",m:0x69}, jirl:{f:"B2",m:0x6A}, jr:{f:"B1",m:0x6B},
   tbz:{f:"BT",m:0x6C}, tbnz:{f:"BT",m:0x6D},

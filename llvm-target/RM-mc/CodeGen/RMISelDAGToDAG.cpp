@@ -101,13 +101,15 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     CurDAG->RemoveDeadNode(N);
     return;
   case ISD::BR: {
+    // 机器节点的 chain 必须放在操作数列表最后
     ReplaceNode(N, CurDAG->getMachineNode(RM::B, DL, MVT::Other,
-                                          N->getOperand(0), N->getOperand(1)));
+                                          N->getOperand(1), N->getOperand(0)));
     return;
   }
   case RMISD::BR_CC: {
     ISD::CondCode CC = (ISD::CondCode)cast<ConstantSDNode>(N->getOperand(3))->getZExtValue();
     unsigned Opc = 0;
+    bool Swap = false;
     switch (CC) {
     case ISD::SETEQ: Opc = RM::BEQ; break;
     case ISD::SETNE: Opc = RM::BNE; break;
@@ -115,14 +117,17 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     case ISD::SETGE: Opc = RM::BGE; break;
     case ISD::SETULT: Opc = RM::BLTU; break;
     case ISD::SETUGE: Opc = RM::BGEU; break;
-    case ISD::SETGT:
-    case ISD::SETLE: Opc = RM::BLE; break;
-    case ISD::SETUGT:
-    case ISD::SETULE: Opc = RM::BLEU; break;
+    // 左大于/小于等于：交换操作数后用 BLT/BGE，避免依赖 ISA 的 BGT/BLE 别名语义
+    case ISD::SETGT: Opc = RM::BLT; Swap = true; break;
+    case ISD::SETLE: Opc = RM::BGE; Swap = true; break;
+    case ISD::SETUGT: Opc = RM::BLTU; Swap = true; break;
+    case ISD::SETULE: Opc = RM::BGEU; Swap = true; break;
     default: llvm_unreachable("unsupported branch cc");
     }
-    SDValue Ops[] = {N->getOperand(0), N->getOperand(1), N->getOperand(2),
-                     N->getOperand(4)};
+    SDValue L = N->getOperand(1), R = N->getOperand(2);
+    if (Swap)
+      std::swap(L, R);
+    SDValue Ops[] = {L, R, N->getOperand(4), N->getOperand(0)};  // chain 最后
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::Other, Ops));
     return;
   }

@@ -82,8 +82,9 @@ unsigned RMMCCodeEmitter::getImmScale4(const MCInst &MI, unsigned OpNo,
       Kind = RM::fixup_rm_pcrel_25;
     else if (NumOps == 2)
       Kind = RM::fixup_rm_pcrel_19;
-    Fixups.push_back(
-        MCFixup::create(0, MO.getExpr(), MCFixupKind(Kind)));
+    MCFixup FX = MCFixup::create(0, MO.getExpr(), MCFixupKind(Kind));
+    FX.setPCRel();
+    Fixups.push_back(FX);
     return 0;
   }
   return getMachineOpValue(MI, MO, Fixups, STI) >> 2;

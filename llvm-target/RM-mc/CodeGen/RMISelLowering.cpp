@@ -53,11 +53,8 @@ SDValue RMTargetLowering::LowerReturn(
     SelectionDAG &DAG) const {
   if (Outs.size() > 1)
     return SDValue();
-  SDValue Glue;
   if (!Outs.empty())
-    Chain = DAG.getCopyToReg(Chain, DL, RM::R21, OutVals[0], Glue);
-  if (Glue.getNode())
-    return DAG.getNode(RMISD::RET, DL, MVT::Other, Chain, Glue);
+    Chain = DAG.getCopyToReg(Chain, DL, RM::R21, OutVals[0]);
   return DAG.getNode(RMISD::RET, DL, MVT::Other, Chain);
 }
 

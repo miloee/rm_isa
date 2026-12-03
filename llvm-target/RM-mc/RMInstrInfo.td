@@ -6,9 +6,9 @@ include "RMInstrFormats.td"
 def simm12 : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let DecoderMethod = "DecodeSImm<12>"; }
 def uimm19 : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let DecoderMethod = "DecodeUImm<19>"; }
 def imm8   : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let DecoderMethod = "DecodeUImm<8>"; }
-def off13br : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale4"; let DecoderMethod = "DecodeSImmScaled<13,2>"; }
-def off19br : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale4"; let DecoderMethod = "DecodeSImmScaled<19,2>"; }
-def off25br : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale4"; let DecoderMethod = "DecodeSImmScaled<25,2>"; }
+def off13br : Operand<iPTR> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale4"; let DecoderMethod = "DecodeSImmScaled<13,2>"; }
+def off19br : Operand<iPTR> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale4"; let DecoderMethod = "DecodeSImmScaled<19,2>"; }
+def off25br : Operand<iPTR> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale4"; let DecoderMethod = "DecodeSImmScaled<25,2>"; }
 def off13p  : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale8"; }
 
 class RM_SYS<string asmstr, bits<7> funct> : InstRM<0x04, (outs), (ins), asmstr> {

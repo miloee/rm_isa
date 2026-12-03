@@ -49,6 +49,17 @@ public:
     support::endian::write32le(Data, Inst);
   }
 
+  MCFixupKindInfo getFixupKindInfo(MCFixupKind Kind) const override {
+    static const MCFixupKindInfo Infos[RM::NumTargetFixupKinds] = {
+        {"fixup_rm_pcrel_13", 0, 32, 0},
+        {"fixup_rm_pcrel_19", 0, 32, 0},
+        {"fixup_rm_pcrel_25", 0, 32, 0},
+    };
+    if (Kind < FirstTargetFixupKind)
+      return MCAsmBackend::getFixupKindInfo(Kind);
+    return Infos[Kind - FirstTargetFixupKind];
+  }
+
   bool writeNopData(raw_ostream &OS, uint64_t Count,
                     const MCSubtargetInfo * /*STI*/) const override {
     // 用 `addi r0, r0, 0`（0x00000000? 实际编码 = major 0x2E + imm 0 -> 0x2E）

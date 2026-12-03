@@ -12,7 +12,8 @@ enum Fixups {
   fixup_rm_pcrel_13 = FirstTargetFixupKind, // B2/BT/JIRL: off13 << 2，位 19:7
   fixup_rm_pcrel_19,                        // B1: off19 << 2，位 25:7
   fixup_rm_pcrel_25,                        // B/BL: off25 << 2，位 31:7
-  NumTargetFixupKinds = fixup_rm_pcrel_25 - FirstTargetFixupKind
+  fixup_rm_invalid,                         // 哨兵（不是有效 fixup）
+  NumTargetFixupKinds = fixup_rm_invalid - FirstTargetFixupKind
 };
 } // namespace RM
 } // namespace llvm
