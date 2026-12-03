@@ -15,7 +15,6 @@ public:
   RMAsmPrinter(TargetMachine &TM, std::unique_ptr<MCStreamer> Streamer)
       : AsmPrinter(TM, std::move(Streamer)) {}
 
-  StringRef getPassName() const override { return "RM Assembly Printer"; }
 
   void emitInstruction(const MachineInstr *MI) override;
 };

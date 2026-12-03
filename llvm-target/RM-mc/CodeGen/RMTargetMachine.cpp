@@ -1,5 +1,7 @@
 //===- RMTargetMachine.cpp - RM Target Machine -------------*- C++ -*-===//
 #include "RMTargetMachine.h"
+#include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
+#include "llvm/Target/TargetMachine.h"
 #include "RM.h"
 #include "RMTargetObjectFile.h"
 #include "RMTargetTransformInfo.h"
