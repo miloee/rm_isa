@@ -451,10 +451,9 @@ void RMAsmParser::emitLi(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc) {
     Out.emitInstruction(Tmp, getSTI());
   };
 
-  if (V >= -1024 && V <= 1023) {
-    Emit(RM::ADDI, Rd, MCRegister(RM::R0), V);
-    return;
-  }
+  // 注意：r0 不是硬连线的零寄存器（统一 64 寄存器模型，r0 可写），
+  // 所以 li 不能用 "addi rd, r0, imm" 作为捷径——即使很小的常量也必须
+  // 先 lu12i rd, 0 建立零基址，否则 rd 会把 r0 的旧值加进来。
 
   // hi = round-to-nearest(V / 4096), residual in [-2048, 2047].
   int64_t Q = V >= 0 ? V / 4096 : -((-V + 4095) / 4096); // floor(V / 4096)

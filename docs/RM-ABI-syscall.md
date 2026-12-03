@@ -20,7 +20,7 @@
 | 64 | write | `long write(int fd, const void *buf, long len)` | fd=1 stdout、2 stderr |
 | 93 | exit | `void exit(int code)` | 停机，进程退出码 = code & 0xff |
 | 214 | brk | `long brk(long addr)` | addr=0 查询当前 brk；否则设置并返回 |
-| 63 | read | `long read(int fd, void *buf, long len)` | 预留（实现待补） |
+| 63 | read | `long read(int fd, void *buf, long len)` | 目前 fd=0（stdin）；两模拟器均已实现 |
 
 未实现调用返回 `-ENOSYS`（r21 = -38）。
 

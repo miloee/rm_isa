@@ -39,6 +39,11 @@
 - rmsim 与 spike-rm 均支持 `--args "a b c"` 构建初始栈（spike-rm 侧用逐字节写，修复 8 字节块写覆盖相邻字符串的问题）；
 - `_tools/m6-argv.sh`：C 程序 `main(argc, argv)` 打印 argv[1]、返回 argc，两个模拟器输出 `alpha`、退出码 3，**完全一致 PASS**。
 
+## 第四轮：read(63) + MC li 伪指令 bug 修复
+
+- 两个模拟器实现 `read(63)`（fd=0 stdin）：C 程序读 stdin 并 echo；`_tools/m6-read.sh` 中 rmsim 与 spike-rm **输出与退出码一致 PASS**。
+- **修复 MC 层真实 bug**：`li rd, imm` 对小常量走捷径 `addi rd, r0, imm`，但 RM 的 r0 不是硬连线零（统一 64 寄存器模型，r0 可写），r0 被程序使用后 li 得到错误值（表现为 ecall 系统调用号错乱、-ENOSYS 死循环）。现在 li 始终用 `lu12i rd, 0` 建立零基址再 addi；M1 伪指令检查仍 31/31。
+
 ## 后续(更新)
 
 1. read/open/close/fstat/argv 等系统调用；rmsim 增加 ELF 加载；
@@ -48,3 +53,6 @@
 - [x] rmsim ELF 加载（`--elf`），hello ELF 双模拟器差分 PASS（`_tools/m6-hello-elf.sh`）
 
 - [x] argv/envp 初始栈（`--args`），rmsim/spike-rm 差分 PASS（`_tools/m6-argv.sh`）
+
+- [x] read(63) 系统调用（stdin），rmsim/spike-rm 差分 PASS（`_tools/m6-read.sh`）
+- [x] 修复 li 伪指令使用 r0 当零寄存器的问题

@@ -1116,6 +1116,16 @@ static bool execute(Sim &s) {
         } else if (nr == 93) {  // exit(code)
           s.halt = true;
           s.exitCode = static_cast<int>(s.r[21] & 0xff);
+        } else if (nr == 63) {  // read(fd, buf, len)
+          const uint64_t fd = s.r[21], buf = s.r[22], len = s.r[23];
+          if (fd != 0) {
+            s.r[21] = static_cast<uint64_t>(-9);  // -EBADF
+          } else if (buf + len > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-14);  // -EFAULT
+          } else {
+            const size_t got = std::fread(s.mem.data() + buf, 1, len, stdin);
+            s.r[21] = got;
+          }
         } else if (nr == 214) {  // brk(addr)
           if (s.r[21] != 0) s.brk = s.r[21];
           s.r[21] = s.brk;

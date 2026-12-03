@@ -16,6 +16,7 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 #include "rm_processor.h"
 
@@ -73,6 +74,20 @@ bool exec_sys(Processor& proc, const Insn& d) {
             done += n;
           }
           proc.set_reg(21, len);
+        } else if (nr == 63) {  // read(fd, buf, len)
+          const uint64_t fd = proc.reg(21), buf = proc.reg(22), len = proc.reg(23);
+          if (fd != 0) {
+            proc.set_reg(21, static_cast<uint64_t>(-9));  // -EBADF
+          } else if (len > (1u << 20)) {
+            proc.set_reg(21, static_cast<uint64_t>(-14));  // -EFAULT
+          } else {
+            std::vector<uint8_t> tmp(static_cast<size_t>(len));
+            const size_t got = std::fread(tmp.data(), 1, tmp.size(), stdin);
+            if (got && !proc.store_mem(buf, static_cast<unsigned>(got), tmp.data()))
+              proc.set_reg(21, static_cast<uint64_t>(-14));
+            else
+              proc.set_reg(21, got);
+          }
         } else if (nr == 93) {  // exit(code)
           proc.halt(static_cast<int>(proc.reg(21) & 0xff));
         } else if (nr == 214) {  // brk(addr)
