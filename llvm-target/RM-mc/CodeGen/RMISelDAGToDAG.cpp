@@ -74,6 +74,43 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     }
     return Rd;
   };
+  auto FpBin = [&](int Kind, MVT VT) -> unsigned {
+    bool D = VT == MVT::f64, H = VT == MVT::f16, BF = VT == MVT::bf16;
+    switch (Kind) {
+    case 0: return D ? RM::FADD_D : H ? RM::FADD_H : BF ? RM::FADD_BF : RM::FADD_S;
+    case 1: return D ? RM::FSUB_D : H ? RM::FSUB_H : BF ? RM::FSUB_BF : RM::FSUB_S;
+    case 2: return D ? RM::FMUL_D : H ? RM::FMUL_H : BF ? RM::FMUL_BF : RM::FMUL_S;
+    case 3: return D ? RM::FDIV_D : H ? RM::FDIV_H : BF ? RM::FDIV_BF : RM::FDIV_S;
+    case 4: return D ? RM::FMIN_D : H ? RM::FMIN_H : BF ? RM::FMIN_BF : RM::FMIN_S;
+    default: return D ? RM::FMAX_D : H ? RM::FMAX_H : BF ? RM::FMAX_BF : RM::FMAX_S;
+    }
+  };
+  auto FpUn = [&](int Kind, MVT VT) -> unsigned {
+    bool D = VT == MVT::f64, H = VT == MVT::f16, BF = VT == MVT::bf16;
+    switch (Kind) {
+    case 0: return D ? RM::FSQRT_D : H ? RM::FSQRT_H : BF ? RM::FSQRT_BF : RM::FSQRT_S;
+    case 1: return D ? RM::FSGNJX_D : H ? RM::FSGNJX_H : BF ? RM::FSGNJX_BF : RM::FSGNJX_S;
+    default: return D ? RM::FSGNJN_D : H ? RM::FSGNJN_H : BF ? RM::FSGNJN_BF : RM::FSGNJN_S;
+    }
+  };
+  auto FpCmp = [&](int Kind, MVT VT) -> unsigned {
+    bool D = VT == MVT::f64, H = VT == MVT::f16, BF = VT == MVT::bf16;
+    switch (Kind) {
+    case 0: return D ? RM::FEQ_D : H ? RM::FEQ_H : BF ? RM::FEQ_BF : RM::FEQ_S;
+    case 1: return D ? RM::FLT_D : H ? RM::FLT_H : BF ? RM::FLT_BF : RM::FLT_S;
+    default: return D ? RM::FLE_D : H ? RM::FLE_H : BF ? RM::FLE_BF : RM::FLE_S;
+    }
+  };
+  auto FpExtOpc = [&](MVT Src, MVT Dst) -> unsigned {
+    bool SH = Src == MVT::f16, SB = Src == MVT::bf16, SD = Src == MVT::f32;
+    if (Dst == MVT::f64) return SH ? RM::FCVT_D_H : SB ? RM::FCVT_D_BF : RM::FCVT_D_S;
+    return SH ? RM::FCVT_S_H : SB ? RM::FCVT_S_BF : 0;
+  };
+  auto FpRoundOpc = [&](MVT Src, MVT Dst) -> unsigned {
+    bool DH = Dst == MVT::f16, DB = Dst == MVT::bf16;
+    if (Src == MVT::f64) return DH ? RM::FCVT_H_D : DB ? RM::FCVT_BF_D : RM::FCVT_S_D;
+    return DH ? RM::FCVT_H_S : DB ? RM::FCVT_BF_S : 0;
+  };
   switch (N->getOpcode()) {
   case ISD::Constant: {
     auto *C = cast<ConstantSDNode>(N);
@@ -106,33 +143,28 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::FADD: case ISD::FSUB: case ISD::FMUL: case ISD::FDIV:
   case ISD::FMINNUM: case ISD::FMAXNUM: {
     MVT VT = N->getSimpleValueType(0);
-    bool D = VT == MVT::f64;
-    unsigned Opc;
+    int Kind;
     switch (N->getOpcode()) {
-    case ISD::FADD: Opc = D ? RM::FADD_D : RM::FADD_S; break;
-    case ISD::FSUB: Opc = D ? RM::FSUB_D : RM::FSUB_S; break;
-    case ISD::FMUL: Opc = D ? RM::FMUL_D : RM::FMUL_S; break;
-    case ISD::FDIV: Opc = D ? RM::FDIV_D : RM::FDIV_S; break;
-    case ISD::FMINNUM: Opc = D ? RM::FMIN_D : RM::FMIN_S; break;
-    default: Opc = D ? RM::FMAX_D : RM::FMAX_S; break;
+    case ISD::FADD: Kind = 0; break;
+    case ISD::FSUB: Kind = 1; break;
+    case ISD::FMUL: Kind = 2; break;
+    case ISD::FDIV: Kind = 3; break;
+    case ISD::FMINNUM: Kind = 4; break;
+    default: Kind = 5; break;
     }
     SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
-    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
+    ReplaceNode(N, CurDAG->getMachineNode(FpBin(Kind, VT), DL, VT, Ops));
     return;
   }
   case ISD::FSQRT: {
     MVT VT = N->getSimpleValueType(0);
-    unsigned Opc = VT == MVT::f64 ? RM::FSQRT_D : RM::FSQRT_S;
     SDValue Ops[] = {N->getOperand(0)};
-    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
+    ReplaceNode(N, CurDAG->getMachineNode(FpUn(0, VT), DL, VT, Ops));
     return;
   }
   case ISD::FABS: case ISD::FNEG: {
     MVT VT = N->getSimpleValueType(0);
-    bool D = VT == MVT::f64;
-    unsigned Opc = N->getOpcode() == ISD::FABS
-                       ? (D ? RM::FSGNJX_D : RM::FSGNJX_S)
-                       : (D ? RM::FSGNJN_D : RM::FSGNJN_S);
+    unsigned Opc = FpUn(N->getOpcode() == ISD::FABS ? 1 : 2, VT);
     SDValue R = N->getOperand(0);
     SDValue Ops[] = {R, R};
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
@@ -178,30 +210,38 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     return;
   }
   case ISD::FP_EXTEND: {
+    MVT Src = N->getOperand(0).getSimpleValueType();
+    MVT Dst = N->getSimpleValueType(0);
+    unsigned Opc = FpExtOpc(Src, Dst);
+    if (!Opc) break;
     SDValue Ops[] = {N->getOperand(0)};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::FCVT_D_S, DL, MVT::f64, Ops));
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, Dst, Ops));
     return;
   }
   case ISD::FP_ROUND: {
+    MVT Src = N->getOperand(0).getSimpleValueType();
+    MVT Dst = N->getSimpleValueType(0);
+    unsigned Opc = FpRoundOpc(Src, Dst);
+    if (!Opc) break;
     SDValue Ops[] = {N->getOperand(0)};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::FCVT_S_D, DL, MVT::f32, Ops));
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, Dst, Ops));
     return;
   }
   case ISD::SETCC: {
     MVT VT = N->getOperand(0).getSimpleValueType();
-    if (VT != MVT::f64 && VT != MVT::f32) break;
-    bool D = VT == MVT::f64;
+    if (VT != MVT::f64 && VT != MVT::f32 && VT != MVT::f16 && VT != MVT::bf16)
+      break;
     ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(2))->get();
     SDValue A = N->getOperand(0), B = N->getOperand(1);
     unsigned Opc;
     bool Swap = false, Invert = false;
     switch (CC) {
-    case ISD::SETEQ: case ISD::SETOEQ: Opc = D ? RM::FEQ_D : RM::FEQ_S; break;
-    case ISD::SETNE: case ISD::SETONE: Opc = D ? RM::FEQ_D : RM::FEQ_S; Invert = true; break;
-    case ISD::SETLT: case ISD::SETOLT: Opc = D ? RM::FLT_D : RM::FLT_S; break;
-    case ISD::SETLE: case ISD::SETOLE: Opc = D ? RM::FLE_D : RM::FLE_S; break;
-    case ISD::SETGT: case ISD::SETOGT: Opc = D ? RM::FLT_D : RM::FLT_S; Swap = true; break;
-    case ISD::SETGE: case ISD::SETOGE: Opc = D ? RM::FLE_D : RM::FLE_S; Swap = true; break;
+    case ISD::SETEQ: case ISD::SETOEQ: Opc = FpCmp(0, VT); break;
+    case ISD::SETNE: case ISD::SETONE: Opc = FpCmp(0, VT); Invert = true; break;
+    case ISD::SETLT: case ISD::SETOLT: Opc = FpCmp(1, VT); break;
+    case ISD::SETLE: case ISD::SETOLE: Opc = FpCmp(2, VT); break;
+    case ISD::SETGT: case ISD::SETOGT: Opc = FpCmp(1, VT); Swap = true; break;
+    case ISD::SETGE: case ISD::SETOGE: Opc = FpCmp(2, VT); Swap = true; break;
     default: llvm_unreachable("unsupported FP setcc");
     }
     SDValue L = Swap ? B : A, R2 = Swap ? A : B;

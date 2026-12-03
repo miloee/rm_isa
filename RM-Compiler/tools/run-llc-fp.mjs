@@ -50,6 +50,7 @@ const tests = [
   ["f32mul", "llc-f32mul.ll", [...li("r21", f32(1.5))], BigInt("0x" + f32(0.75).slice(2))],
   ["fpmem", "llc-fpmem.ll", [...li("r21", f64(a))], BigInt(f64(a))],
   ["fpcall", "llc-fpcall.ll", [...li("r21", f64(a)), ...li("r22", f64(b))], BigInt(f64(a + b))],
+  ["fmuladd", "llc-fmuladd.ll", [...li("r21", f64(a)), ...li("r22", f64(b)), ...li("r23", f64(0.5))], BigInt(f64(a * b + 0.5))],
 ];
 let pass = 0;
 for (const [n, ll, drv, exp] of tests) { try { if (run(n, ll, drv, exp)) pass++; } catch (e) { console.log("ERR  " + n + " " + e.message.slice(0, 200)); } }

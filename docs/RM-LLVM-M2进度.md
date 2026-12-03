@@ -156,8 +156,7 @@
 - fpmix（fmul/fdiv/fadd，f64）、fpcmp（fcmp olt + zext）、fpcvt（sitofp/fptosi，i64↔f64）、fpsqrt（llvm.sqrt.f64）、fpmin（llvm.minnum.f64）、fpabs（llvm.fabs.f64）、f32add、f32mul（含 FP 常量）、fpmem（alloca/store/load f64）、fpcall（跨函数 f64 参数/返回值）。
 `node RM-Compiler/tools/run-llc-fpadd.mjs` → PASS（1.5+2.25=3.75）。
 
-### M3 尚未覆盖
-- f16/bf16 lowering（类型合法化 + 指令选择）；
+### M3 第二轮：f16/bf16 + fmuladd（2026-12-03 夜）
 - FMA（当前 ISD::FMA → Expand/libcall，ISA fmadd 的 rd 累加语义需要读改写定义）；
 - FP 常量 > lu12i+addi 路径已走通用物化，但大常量序列较长（后续可优化为常量池或短序列）；
 - NaN/无序比较（目前只做 ordered 语义）、fcsr 舍入模式。

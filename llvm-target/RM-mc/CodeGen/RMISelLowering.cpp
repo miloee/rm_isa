@@ -20,6 +20,8 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   addRegisterClass(MVT::i64, &RM::GPRRegClass);
   addRegisterClass(MVT::f64, &RM::GPRRegClass);
   addRegisterClass(MVT::f32, &RM::GPRRegClass);
+  addRegisterClass(MVT::f16, &RM::GPRRegClass);
+  addRegisterClass(MVT::bf16, &RM::GPRRegClass);
 
   // 基础 ALU 合法
   for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::AND, ISD::OR, ISD::XOR,
@@ -27,16 +29,20 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
     setOperationAction(Op, MVT::i64, Legal);
 
   // M3: FP ops legal on the unified GPR register class (f64/f32 legal types).
-  for (MVT VT : {MVT::f64, MVT::f32}) {
+  for (MVT VT : {MVT::f64, MVT::f32, MVT::f16, MVT::bf16}) {
     for (unsigned Op : {ISD::FADD, ISD::FSUB, ISD::FMUL, ISD::FDIV, ISD::FSQRT,
                         ISD::FMINNUM, ISD::FMAXNUM, ISD::FABS, ISD::FNEG,
                         ISD::FCOPYSIGN, ISD::SETCC})
       setOperationAction(Op, VT, Legal);
   }
-  setOperationAction(ISD::FMA, MVT::f64, Expand);
-  setOperationAction(ISD::FMA, MVT::f32, Expand);
-  setOperationAction(ISD::FP_EXTEND, MVT::f64, Legal);
-  setOperationAction(ISD::FP_ROUND, MVT::f32, Legal);
+  for (MVT VT : {MVT::f64, MVT::f32, MVT::f16, MVT::bf16}) {
+    setOperationAction(ISD::FMA, VT, Expand);
+    setOperationAction(ISD::FMULADD, VT, Expand);
+  }
+  for (MVT VT : {MVT::f32, MVT::f64})
+    setOperationAction(ISD::FP_EXTEND, VT, Legal);
+  for (MVT VT : {MVT::f32, MVT::f64})
+    setOperationAction(ISD::FP_ROUND, VT, Legal);
   setBooleanContents(ZeroOrOneBooleanContent);
   setBooleanVectorContents(ZeroOrOneBooleanContent);
 
