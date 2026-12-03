@@ -40,6 +40,31 @@ clang 通用 IR → 官方 LLVM 23.1.7 `llc -mtriple=rm -filetype=obj` → `ld.l
 3. **取局部变量地址（FrameIndex 作为值）未选择**：`int *p = &x` 需要把 FrameIndex 物化成地址。
    修复：`ADDI rd, R18, targetframeindex`。
 
+## M5 第三轮：-O1/-O2 生产化（2026-12-04 凌晨）
+
+M5 之前只在 `-O0`（FastRA）验证；本轮补齐 `-O2` 并修复一批真实缺陷：
+
+1. **BL 调用不是终止指令**：伪指令误标 `isTerminator/isBarrier`，-O2 下调用后的返回值 COPY、恢复栈等被排到终止符之后，RA/调度破坏。
+2. **调用破坏寄存器**：`jal r16` 会写链接寄存器，r16 必须视为调用破坏（BL Defs 加上 R16；CSR 只保留 sp）；此前 RA 把跨调用值留在 r16，fib 递归返回的就是返回地址。
+3. **SP/RA 别名重复寄存器**：`SP`/`RA` 与 `R18`/`R16` 是不同寄存器 ID，却被放进 GPR 可分配类且 `getReservedRegs` 只管 R18 → -O2 把 sp 当普通值写（`mv sp, ...`）。GPR 只保留唯一规范寄存器 R0–R63。
+4. **live-in 缺失**：入口参数/ra/sp 没有 live-in 定义，-O2 机器码校验报 undefined physical register；改为参数用 live-in 虚拟寄存器，prologue 里给入口块加 R18/R16 live-in。
+5. **RET 必须 use r21**：否则返回值的物理寄存器 COPY 被当死代码删掉（-O2 返回值丢失）。
+6. **条件选择**：`SELECT/SELECT_CC` 自定义下降为无分支位掩码序列（`mask=0-cond; fv^((tv^fv)&mask)`），整数比较 SETCC 用 slt/sltu/seqz/snez；FP 比较/分支补齐无序条件；这样 switch/?: 等常见 C 结构在 -O2 可用。
+7. **TargetFrameIndex**：它只能作为机器指令的 frameindex 操作数（0 个操作数），选择器应标记跳过而不是读操作数（此前 -O2 直接段错误）。
+8. **截断存储**：i8/i16 截断存储此前被静默丢弃，sb/sh 天然截断即可。
+9. 跳转表暂未实现：提高最小表项阈值，switch 只用比较分支（后续实现 .rodata 跳转表 + 间接跳转）。
+
+### 验收
+
+```
+bash _tools/m5-c-suite-opt.sh     # C 差分套件 -O2: PASS=8 FAIL=0（含 select/FP select）
+bash _tools/m5-c-suite.sh         # -O0 同样 PASS=8
+```
+
+-O2 下也跑了 `-verify-machineinstrs`；M1–M4、M6 全部回归通过。
+
+已知缺口：varargs 测试在 -O2 下 `mix_vararg` 结果为 1145（期望 1157，差 12），双模拟器一致——说明是 -O2 的 va_list/栈参数代码生成问题，待查；跳转表未实现。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；

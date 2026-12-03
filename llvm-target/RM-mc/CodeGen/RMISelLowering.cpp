@@ -57,6 +57,22 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   setBooleanVectorContents(ZeroOrOneBooleanContent);
 
   setOperationAction(ISD::BR_CC, MVT::i64, Custom);
+  // 浮点比较分支：也走自定义下降（先 SETCC 得到 0/1，再做整数 !=0 分支）。
+  for (MVT VT : {MVT::f64, MVT::f32, MVT::f16, MVT::bf16})
+    setOperationAction(ISD::BR_CC, VT, Custom);
+  // 跳转表（switch）暂未实现：提高最小表项阈值，让前端只用比较分支，
+  // 避免生成 BR_JT/JumpTable 节点（待以后实现 .rodata 跳转表 + 间接跳转）。
+  setMinimumJumpTableEntries(std::numeric_limits<unsigned>::max());
+  // 条件选择：自定义下降。SELECT_CC -> SETCC + SELECT；SELECT 用无分支的
+  // 位掩码序列（统一寄存器文件下整数和浮点位型都适用）：
+  //   mask = 0 - cond ; result = fv ^ ((tv ^ fv) & mask)
+  // 不用 CSEL（其条件寄存器只有 r0-r15，寄存器分配约束复杂）。
+  setOperationAction(ISD::SELECT, MVT::i64, Custom);
+  setOperationAction(ISD::SELECT_CC, MVT::i64, Custom);
+  for (MVT VT : {MVT::f64, MVT::f32, MVT::f16, MVT::bf16}) {
+    setOperationAction(ISD::SELECT, VT, Custom);
+    setOperationAction(ISD::SELECT_CC, VT, Custom);
+  }
   // C 的 && / || / 布尔值分支会生成 BRCOND（条件为 i1 值）；
   // 统一改写成 "cond != 0" 的 BR_CC。
   setOperationAction(ISD::BRCOND, MVT::Other, Custom);
@@ -81,6 +97,34 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
 SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   SDLoc DL(Op);
   switch (Op.getOpcode()) {
+  case ISD::SELECT_CC: {
+    SDValue LHS = Op.getOperand(0), RHS = Op.getOperand(1);
+    SDValue TV = Op.getOperand(2), FV = Op.getOperand(3);
+    ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(4))->get();
+    SDValue Cmp = DAG.getSetCC(DL, MVT::i64, LHS, RHS, CC);
+    return DAG.getNode(ISD::SELECT, DL, Op.getValueType(), Cmp, TV, FV);
+  }
+  case ISD::SELECT: {
+    SDValue Cond = Op.getOperand(0);
+    EVT VT = Op.getValueType();
+    if (Cond.getValueType() != MVT::i64)
+      Cond = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i64, Cond);
+    SDValue TV = Op.getOperand(1), FV = Op.getOperand(2);
+    EVT OpVT = MVT::i64;
+    if (VT.isFloatingPoint()) {
+      TV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, TV);
+      FV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, FV);
+    }
+    SDValue Zero = DAG.getConstant(0, DL, MVT::i64);
+    SDValue Mask = DAG.getNode(ISD::SUB, DL, MVT::i64, Zero, Cond);
+    SDValue Diff = DAG.getNode(ISD::XOR, DL, MVT::i64, TV, FV);
+    SDValue Sel = DAG.getNode(ISD::XOR, DL, MVT::i64, FV,
+                              DAG.getNode(ISD::AND, DL, MVT::i64, Diff, Mask));
+    (void)OpVT;
+    if (VT.isFloatingPoint())
+      Sel = DAG.getNode(ISD::BITCAST, DL, VT, Sel);
+    return Sel;
+  }
   case ISD::BRCOND: {
     SDValue Chain = Op.getOperand(0);
     SDValue Cond = Op.getOperand(1);
@@ -92,6 +136,18 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
                        DAG.getTargetConstant(ISD::SETNE, DL, MVT::i64), BB);
   }
   case ISD::BR_CC: {
+    EVT CmpVT = Op.getOperand(2).getValueType();
+    if (CmpVT.isFloatingPoint()) {
+      // br_cc(chain, lhs, rhs, cc, bb) 的布局与整数相同：condcode 在 Op(1)
+      SDValue Chain = Op.getOperand(0);
+      SDValue LHS = Op.getOperand(2), RHS = Op.getOperand(3);
+      SDValue BB = Op.getOperand(4);
+      ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
+      SDValue Cmp = DAG.getSetCC(DL, MVT::i64, LHS, RHS, CC);
+      SDValue Zero = DAG.getConstant(0, DL, MVT::i64);
+      return DAG.getNode(RMISD::BR_CC, DL, MVT::Other, Chain, Cmp, Zero,
+                         DAG.getTargetConstant(ISD::SETNE, DL, MVT::i64), BB);
+    }
     ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
     return DAG.getNode(RMISD::BR_CC, DL, MVT::Other, Op.getOperand(0),
                        Op.getOperand(2), Op.getOperand(3),
@@ -136,14 +192,20 @@ SDValue RMTargetLowering::LowerFormalArguments(
   RMMachineFunctionInfo *FuncInfo = MF.getInfo<RMMachineFunctionInfo>();
   EVT PtrVT = getPointerTy(DAG.getDataLayout());
 
+  const TargetRegisterClass *GPRRC = getRegClassFor(MVT::i64);
+
   SmallVector<CCValAssign, 16> ArgLocs;
   CCState CCInfo(CallConv, IsVarArg, MF, ArgLocs, *DAG.getContext());
   CCInfo.AnalyzeFormalArguments(Ins, CC_RM);
 
   for (auto &VA : ArgLocs) {
     if (VA.isRegLoc()) {
-      InVals.push_back(
-          DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), VA.getLocVT()));
+      // 标准做法：为物理寄存器参数建立 live-in 虚拟寄存器，既让 -O2 的
+      // 机器码校验知道入口值有定义，也让寄存器分配器可以自由选择目标寄存器。
+      const TargetRegisterClass *RC = getRegClassFor(VA.getLocVT());
+      Register VReg = RegInfo.createVirtualRegister(RC ? RC : GPRRC);
+      RegInfo.addLiveIn(VA.getLocReg(), VReg);
+      InVals.push_back(DAG.getCopyFromReg(Chain, DL, VReg, VA.getLocVT()));
       continue;
     }
     assert(VA.isMemLoc() && "CC_RM 只产生寄存器或栈位置");

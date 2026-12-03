@@ -16,7 +16,6 @@ f:                                      # @f
 	addi r18, r18, -8
 	sd r16, 0(r18)
 	jal r16, g
-	mv r21, r21
 	ld r16, 0(r18)
 	addi r18, r18, 8
 	jalr r0, r16, 0

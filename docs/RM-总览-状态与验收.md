@@ -22,7 +22,7 @@
 | 正式 LLVM 23.1.7 | ✅ | `/home/milo/rvv-alt/llvm-official/build-official`（llc/llvm-mc/llvm-readobj/llvm-objdump/llvm-objcopy/ld.lld）；M1 300/300、M2 5/5、M3 11/11+4/4、M4 检查全过 |
 | Spike(RM) 模拟器 | ✅ | 模块化 `rm/`（12 文件，复用 Spike sim_t/HTIF/ELF）；差分 **305/305 PASS**；ELF 链路 A/B 通过；22.8 Msteps/s |
 | M5 DWARF | ✅ 首轮 | `_tools/m5-dwarf-accept.sh`：DWARF5 CU/行表/子程序/变量；`dwarfdump --verify` No errors；C 源码经通用 IR → RM 对象 → lld → spike-rm 执行 main=6 |
-| M5 差分/生产化 | ✅ 首轮 | C 级差分套件 **7/7 PASS**（算术/循环/数组/指针/递归 fib/switch/FP，与原生 gcc 结果一致）；修复调用破坏、div/rem、FrameIndex 取址三类缺陷 |
+| M5 差分/生产化 | ✅ 第二轮 | C 差分套件 **-O0 8/8、-O2 8/8**（含 select/FP select）；修复 BL 终止符误标、r16 调用破坏、SP/RA 别名寄存器、live-in、RET use、SELECT 下降、TargetFrameIndex、截断存储等；-O2 加 `-verify-machineinstrs` |
 | M6 Linux 用户态 | 🔄 第四轮 | 系统调用 ABI（write/exit/brk/read）、hello/libc-lite/ELF/argv/read stdin 全部双模拟器差分通过；详见 docs/RM-LLVM-M6进度.md |
 
 ## 可复现验收命令

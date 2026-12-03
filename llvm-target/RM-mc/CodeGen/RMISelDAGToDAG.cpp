@@ -37,10 +37,26 @@ INITIALIZE_PASS(RMDAGToDAGISelLegacy, "rm-isel", "RM Instruction Selection",
 
 void RMDAGToDAGISel::Select(SDNode *N) {
   SDLoc DL(N);
+  // 调试用：RM_ISEL_TRACE=1 时打印每个被选择的节点（定位 -O2 崩溃/未选择节点）。
+  if (getenv("RM_ISEL_TRACE")) {
+    const unsigned Op = N->getOpcode();
+    errs() << "SELECT op=" << Op;
+    if (Op < ISD::BUILTIN_OP_END)
+      errs() << " name=" << N->getOperationName(nullptr);
+    else
+      errs() << " TARGET";
+    errs() << " nops=" << N->getNumOperands() << "\n";
+  }
   if (N->isMachineOpcode() || N->getOpcode() == ISD::Register) {
     N->setNodeId(-1);
     return;
   }
+  auto Fail = [&](const char *msg) {
+    errs() << "RM ISel: cannot select node (" << msg << "): ";
+    N->print(errs(), CurDAG);
+    errs() << "\n";
+    report_fatal_error("RM ISel: cannot select node");
+  };
   auto MaterializeConst = [&](uint64_t Bits, MVT VT) -> SDValue {
     int64_t V = (int64_t)Bits;
     int64_t Q = V >= 0 ? V / 4096 : -((-V + 4095) / 4096);
@@ -258,8 +274,40 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   }
   case ISD::SETCC: {
     MVT VT = N->getOperand(0).getSimpleValueType();
-    if (VT != MVT::f64 && VT != MVT::f32 && VT != MVT::f16 && VT != MVT::bf16)
-      break;
+    if (!VT.isFloatingPoint()) {
+      // 整数比较 -> 0/1：slt/sltu 直接给出；等于/不等用 xor + seqz/snez；
+      // 大于/大于等于交换操作数；小于等于/大于等于再取反（seqz）。
+      ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(2))->get();
+      SDValue A = N->getOperand(0), B = N->getOperand(1);
+      unsigned CmpOpc = 0;
+      bool Swap = false, Invert = false;
+      switch (CC) {
+      case ISD::SETEQ: case ISD::SETUEQ: CmpOpc = 0; break;  // xor + seqz
+      case ISD::SETNE: case ISD::SETUNE: CmpOpc = 1; break;  // xor + snez
+      case ISD::SETLT: CmpOpc = RM::SLT; break;
+      case ISD::SETGT: CmpOpc = RM::SLT; Swap = true; break;
+      case ISD::SETLE: CmpOpc = RM::SLT; Swap = true; Invert = true; break;
+      case ISD::SETGE: CmpOpc = RM::SLT; Invert = true; break;
+      case ISD::SETULT: CmpOpc = RM::SLTU; break;
+      case ISD::SETUGT: CmpOpc = RM::SLTU; Swap = true; break;
+      case ISD::SETULE: CmpOpc = RM::SLTU; Swap = true; Invert = true; break;
+      case ISD::SETUGE: CmpOpc = RM::SLTU; Invert = true; break;
+      default: Fail("integer SETCC cond");
+      }
+      SDValue L = Swap ? B : A, R = Swap ? A : B;
+      SDValue Cmp;
+      if (CmpOpc == 0 || CmpOpc == 1) {
+        SDValue X = SDValue(CurDAG->getMachineNode(RM::XOR, DL, MVT::i64, {L, R}), 0);
+        unsigned Opc = CmpOpc == 0 ? RM::SEQZ : RM::SNEZ;
+        Cmp = SDValue(CurDAG->getMachineNode(Opc, DL, MVT::i64, {X}), 0);
+      } else {
+        Cmp = SDValue(CurDAG->getMachineNode(CmpOpc, DL, MVT::i64, {L, R}), 0);
+      }
+      if (Invert)
+        Cmp = SDValue(CurDAG->getMachineNode(RM::SEQZ, DL, MVT::i64, {Cmp}), 0);
+      ReplaceNode(N, Cmp.getNode());
+      return;
+    }
     ISD::CondCode CC = cast<CondCodeSDNode>(N->getOperand(2))->get();
     SDValue A = N->getOperand(0), B = N->getOperand(1);
     unsigned Opc;
@@ -271,7 +319,13 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     case ISD::SETLE: case ISD::SETOLE: Opc = FpCmp(2, VT); break;
     case ISD::SETGT: case ISD::SETOGT: Opc = FpCmp(1, VT); Swap = true; break;
     case ISD::SETGE: case ISD::SETOGE: Opc = FpCmp(2, VT); Swap = true; break;
-    default: llvm_unreachable("unsupported FP setcc");
+    // 无序比较：C 默认语义下 NaN 走 false 分支，用有序比较取反实现。
+    case ISD::SETULT: Opc = FpCmp(2, VT); Swap = true; Invert = true; break;
+    case ISD::SETULE: Opc = FpCmp(1, VT); Swap = true; Invert = true; break;
+    case ISD::SETUGT: Opc = FpCmp(2, VT); Swap = true; break;
+    case ISD::SETUGE: Opc = FpCmp(1, VT); Swap = true; break;
+    case ISD::SETUNE: Opc = FpCmp(0, VT); Invert = true; break;
+    default: Fail("unsupported FP setcc");
     }
     SDValue L = Swap ? B : A, R2 = Swap ? A : B;
     SDValue Cmp = SDValue(CurDAG->getMachineNode(Opc, DL, MVT::i64,
@@ -282,6 +336,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     return;
   }
   // 取局部变量地址：FrameIndex 作为值出现 -> ADDI rd, R18, targetframeindex
+  case ISD::TargetFrameIndex:
+    // TargetFrameIndex 不是可执行指令：它只作为机器指令的 frameindex 操作数
+    // 存在（InstrEmitter 会把它变成 MO_FrameIndex，PEI 再消除）。不要试图
+    // 再读它的操作数（该类节点 0 个操作数，索引存在节点自身）。
+    N->setNodeId(-1);
+    return;
   case ISD::FrameIndex: {
     int FI = cast<FrameIndexSDNode>(N)->getIndex();
     SDValue Base = CurDAG->getRegister(RM::R18, MVT::i64);
@@ -306,10 +366,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   // 统一寄存器模型下 i8/i16/i32 值以 i64 承载，扩展 = 左移再算术/逻辑右移。
   case ISD::SIGN_EXTEND_INREG: {
     MVT ResVT = N->getSimpleValueType(0);
-    EVT FromVT = cast<VTSDNode>(N->getOperand(1))->getVT();
-    unsigned Bits = FromVT.getSizeInBits();
-    if (Bits >= 64 || ResVT != MVT::i64)
-      break;
+    auto *VTSD = dyn_cast<VTSDNode>(N->getOperand(1));
+    if (!VTSD || ResVT != MVT::i64)
+      Fail("SIGN_EXTEND_INREG shape");
+    unsigned Bits = VTSD->getVT().getSizeInBits();
+    if (Bits >= 64)
+      Fail("SIGN_EXTEND_INREG bits");
     unsigned Sh = 64 - Bits;
     bool Signed = true;
     SDValue Src = N->getOperand(0);
@@ -325,11 +387,11 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   // 显式截断（C 的 (int)/(short)/(char) 转换）：保留低 Bits 位并零扩展。
   case ISD::TRUNCATE: {
     MVT ResVT = N->getSimpleValueType(0);
-    if (!ResVT.isInteger())
-      break;
+    if (!ResVT.isInteger() || ResVT != MVT::i64)
+      Fail("TRUNCATE result type");
     unsigned Bits = ResVT.getSizeInBits();
     if (Bits >= 64)
-      break;
+      Fail("TRUNCATE bits");
     unsigned Sh = 64 - Bits;
     SDValue Src = N->getOperand(0);
     SDValue S1[] = {Src, CurDAG->getTargetConstant(Sh, DL, MVT::i64)};
@@ -465,6 +527,11 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     SDValue Ops[] = {Off, Base, N->getOperand(1), N->getOperand(0)};
     EVT ResTys[] = {MVT::Other};
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, ResTys, Ops));
+    return;
+  }
+  case ISD::BRIND: {
+    SDValue Ops[] = {N->getOperand(1), N->getOperand(0)};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::BRIND, DL, MVT::Other, Ops));
     return;
   }
   case ISD::BR: {

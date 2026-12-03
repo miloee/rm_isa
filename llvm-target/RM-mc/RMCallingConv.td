@@ -11,5 +11,7 @@ def CC_RM : CallingConv<[
   CCIfType<[i64, f64, f32, f16, bf16], CCAssignToStack<8, 8>>
 ]>;
 
-// 被调用者保存寄存器：ra(r16)、sp(r18)；浮点没有单独的保存集合
-def CSR_RM : CalleeSavedRegs<(add R16, R18)>;
+// 被调用者保存寄存器：只有 sp(r18)。注意 ra(r16) 不是调用间保留寄存器——
+// 调用指令 jal r16 会写入链接地址；每个函数在序言把自己的返回地址存栈、
+// 尾声恢复（见 RMFrameLowering），因此 r16 对调用者而言是破坏寄存器。
+def CSR_RM : CalleeSavedRegs<(add R18)>;

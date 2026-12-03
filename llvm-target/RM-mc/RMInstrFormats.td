@@ -300,17 +300,25 @@ def B : RM_Pseudo<(outs), (ins off21cg:$off21), []> {
   let isBarrier = 1;
 }
 let isCall = 1,
-    // 调用破坏除 ra(r16)/sp(r18) 之外的所有寄存器；没有 regmask 时用 Defs
-    // 列表让寄存器分配器知道跨调用活跃的值必须溢出/保存。
-    Defs = [R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R17, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28, R29, R30, R31, R32, R33, R34, R35, R36, R37, R38, R39, R40, R41, R42, R43, R44, R45, R46, R47, R48, R49, R50, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R63] in
+    // 调用破坏除 sp(r18) 之外的所有寄存器。注意 ra(r16) 也是调用破坏的：
+    // 调用用 jal r16 写入链接地址，所以 r16 不能在调用间保存值；callee
+    // 的返回地址由序言保存到栈槽、尾声恢复。
+    Defs = [R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28, R29, R30, R31, R32, R33, R34, R35, R36, R37, R38, R39, R40, R41, R42, R43, R44, R45, R46, R47, R48, R49, R50, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R63] in
 def BL : RM_Pseudo<(outs), (ins off21cg:$off21), []> {
-  let isBranch = 1;
-  let isTerminator = 1;
-  let isBarrier = 1;
+  // 调用不是终止指令：它返回后继续执行。之前误标 isTerminator/isBarrier，
+  // -O2 下会让调用后的 COPY(返回值)/恢复栈等指令落在"终止符之后"，被
+  // 寄存器分配/调度破坏。
 }
+
+// brind rs：间接跳转（jalr r0, rs, 0），用于跳转表/switch（BR_JT 展开后的 BRIND）。
+let isBranch = 1, isTerminator = 1, isBarrier = 1 in
+def BRIND : RM_Pseudo<(outs), (ins GPR:$rs1), []>;
 
 // ret = jalr r0, ra, 0 (expanded in RMMCInstLower)
 def RET : RM_Pseudo<(outs), (ins), []> {
+  // 返回指令不读任何操作数，但返回寄存器 r21 必须在 RET 处仍被使用，
+  // 否则 RA/死代码消除会把 "$r21 = COPY 返回值" 当成死拷贝删掉（-O2 暴露）。
+  let Uses = [R21];
   let isReturn = 1;
   let isTerminator = 1;
   let isBarrier = 1;

@@ -23,7 +23,11 @@ def RA : RMReg<16, "ra">, DwarfRegAlias<R16>;
 
 // ADR-001：统一寄存器类。GPR 同时承载整数与全部标量浮点类型（f64/f32/f16/bf16/fp8）。
 // 编码上 FP 指令的 6 位字段与整数寄存器共用同一编号空间。
+// 注意：SP/RA 是 r18/r16 的“汇编别名”，与 R18/R16 是同一物理寄存器的重复定义。
+// 它们绝不能放进可分配寄存器类，否则寄存器分配器会选中别名（$sp/$ra）——这些
+// 别名与 R18/R16 是不同寄存器 ID，getReservedRegs 也管不到，-O2 会把 sp 当普通
+// 值写掉（t5 fib 的 sp 被 MV 覆写）。类的成员只保留唯一规范寄存器 R0..R63。
 def GPR : RegisterClass<"RM", [i64, f64, f32, f16, bf16], 64,
-                        (add (sequence "R%u", 0, 63), SP, RA)>;
+                        (add (sequence "R%u", 0, 63))>;
 def FPR : RegisterClass<"RM", [f64], 64, (sequence "F%u", 0, 63)>;
 def CReg : RegisterClass<"RM", [i1], 16, (sequence "C%u", 0, 15)>;

@@ -47,6 +47,11 @@ void RMFrameLowering::emitPrologue(MachineFunction &MF,
   uint64_t StackSize = MFI.getStackSize();
   if (!StackSize)
     return;
+  // 入口块直接读 sp（以及有调用时读 ra 保存返回地址），必须声明为 live-in，
+  // 否则 -O2 的机器码校验会报 "Using an undefined physical register"。
+  MBB.addLiveIn(RM::R18);
+  if (MFI.hasCalls())
+    MBB.addLiveIn(RM::R16);
   adjustSP(MBB, MBBI, DL, *this, -(int64_t)StackSize, TII);
   // 有调用时保存 ra 到专用栈槽
   const auto *FI = MF.getInfo<RMMachineFunctionInfo>();
