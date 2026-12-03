@@ -65,6 +65,16 @@ F="$LLVM_SRC/llvm/lib/Target/RM/MCTargetDesc/RMELFObjectWriter.cpp"
 grep -q 'ADT/Twine.h' "$F" || sed -i \
   's|#include "llvm/MC/MCValue.h"|#include "llvm/ADT/Twine.h"\n#include "llvm/MC/MCValue.h"|' "$F"
 
+
+# ---------------------------------------------------------------------------
+# 3b) release-tree port fix: TableGen 23.1.7 gates the calling-convention
+#     implementation behind GET_CALLING_CONV_IMPL (23.0.0git emitted it
+#     unconditionally).  Define both macros so the RM source builds on either.
+# ---------------------------------------------------------------------------
+F="$LLVM_SRC/llvm/lib/Target/RM/CodeGen/RMISelLowering.cpp"
+grep -q 'GET_CALLING_CONV_IMPL' "$F" || sed -i \
+  's|#define GET_CALLING_CONV|#define GET_CALLING_CONV\n#define GET_CALLING_CONV_IMPL|' "$F"
+
 # ---------------------------------------------------------------------------
 # 4) configure: X86 + experimental RM, no other projects, Release, no asserts
 # ---------------------------------------------------------------------------

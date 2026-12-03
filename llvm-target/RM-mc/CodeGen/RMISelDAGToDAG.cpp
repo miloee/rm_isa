@@ -331,9 +331,11 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   }
   case ISD::STORE: {
     auto *SN = cast<StoreSDNode>(N);
-    if (SN->isTruncatingStore())
-      break;
     MVT MemVT = SN->getMemoryVT().getSimpleVT();
+    // i32/f32 的合法化会产生“截断存储”（值被提升为 i64）；SW 正好写寄存器低 32 位，
+    // 等价于截断存储，无需额外处理。i16/i8 等更窄的以后再支持。
+    if (SN->isTruncatingStore() && MemVT != MVT::i32 && MemVT != MVT::f32)
+      break;
     unsigned Opc;
     if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::SD;
     else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::SW;

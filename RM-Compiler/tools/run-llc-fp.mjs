@@ -22,7 +22,7 @@ function run(name, ll, drvLines, expect) {
     if (t.startsWith(".") && !t.startsWith(".text") && !t.startsWith(".data")) return false;
     return true;
   }).join("\n");
-  const prog = assemble(["_start:", ...drvLines, "  bl f", "  ecall"].join(NL) + NL + asm + NL + ".data" + NL + "_out: .zero 64" + NL + "_outlen: .zero 8");
+  const prog = assemble(["_start:", "  li r18, 0x80000", ...drvLines, "  bl f", "  ecall"].join(NL) + NL + asm + NL + ".data" + NL + "_out: .zero 64" + NL + "_outlen: .zero 8");
   const mem = Buffer.alloc(0x100000);
   mem.set(Buffer.from(prog.image));
   for (let i = 0; i < prog.words.length; i++) mem.writeUInt32LE(Number(prog.words[i]) >>> 0, i * 4);

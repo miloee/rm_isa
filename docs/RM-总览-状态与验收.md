@@ -15,7 +15,7 @@
 | 阶段 | 状态 | 证据 |
 |---|---|---|
 | M1 MC | ✅ | llvm-mc 编码 **300/300**、反汇编往返 **300/300**、伪指令 31/31 |
-| M2 CodeGen（整数） | ✅ | `run-llc-{add,branch,mem,loop,call}` **5/5 PASS** |
+| M2 CodeGen（整数） | ✅ | `run-llc-{add,branch,mem,loop,call}` **5/5**、`run-llc-global`（全局变量 store/load → lld → spike-rm）**PASS** |
 | M3 浮点 lowering | ✅ 首轮 | `run-llc-fp` **11/11**、`run-llc-fp16` **4/4**（f32/f64/f16/bf16，统一寄存器；fmuladd=fmul+fadd） |
 | rmcc + 基准 | ✅ | dhrystone（should-be 全对）、CoreMark（**Correct operation validated**，CRC 匹配）、Linpack（**info=0 norm=1.945618**） |
 | M4 ELF + lld | ✅（基本链路） | `llc/llvm-mc -filetype=obj → ld.lld -m elf64rm → EM_RM ELF → spike-rm` 已跑通（exit/寄存器正确；全局地址 AUIPC+addi×3 重定位已工作） |
@@ -52,6 +52,7 @@ node RM-Tools/utils/test-asm-v13.cjs   # 338/338
 ## 已知差距/风险
 
 - 分支范围 ±8KB：rmcc 无长分支展开（当前基准均在范围内）；LLVM 侧松弛未实现；
+- 已修复 M2 遗留：i32 全局 store 被丢失（类型合法化产生 truncating store，选择器直接 break）→ 现在允许 i32/f32 截断存储映射到 SW，`run-llc-global` 验证 42 往返；
 - `llvm.fma` 仍走 libcall（`llvm.fmuladd` 已展开为 fmul+fadd）；NaN/无序比较与 fcsr 舍入未细化；
 - M4 的符号地址物化采用 AUIPC+addi×3 固定 4 指令序列，需 lld 协同打补丁；
 - 旧编码资产（旧 `.s/.img`、`iss.cjs` 基准）仅存档，不作为验收依据。
