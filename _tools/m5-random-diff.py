@@ -25,9 +25,9 @@ def gen_program(rng):
     # 结构性覆盖：结构体传值/返回、10 参数（栈参数）、数组指针、double 混合
     lines += [
         "struct pair { unsigned long a, b; };",
-        "static void mkpair(unsigned long x, struct pair *out) { out->a = x * 13 + 7; out->b = x ^ 0x55; }",
-        "static unsigned long addpairs(const struct pair *p, const struct pair *q, unsigned long k) {",
-        "  return p->a + p->b * 2 + q->a * 3 + q->b * 5 + k;",
+        "static struct pair mkpair(unsigned long x) { struct pair p; p.a = x * 13 + 7; p.b = x ^ 0x55; return p; }",
+        "static unsigned long addpairs(struct pair p, struct pair q, unsigned long k) {",
+        "  return p.a + p.b * 2 + q.a * 3 + q.b * 5 + k;",
         "}",
         "static unsigned long sum10(unsigned long a, unsigned long b, unsigned long c, unsigned long d,",
         "                           unsigned long e, unsigned long f, unsigned long g, unsigned long h,",
@@ -81,7 +81,7 @@ def gen_program(rng):
         lines.append("  { double d = 0.0; for (i = 0; i < 5; i++) d += (double)(h & 0xffff) * 1.5 + i; h += (unsigned long)d; }")
     if rng.random() < 0.5:
         lines.append("  { unsigned long s = 0; int m = 0; while (m < n) { s += arr[m %% %d]; m += 2; } h ^= s; }" % asize)
-    lines.append("  { struct pair p, q; mkpair(h, &p); mkpair(h + %dUL, &q); h += addpairs(&p, &q, %dUL); }" % (rng.randint(1, 500), rng.randint(1, 100)))
+    lines.append("  { struct pair p = mkpair(h), q = mkpair(h + %dUL); h += addpairs(p, q, %dUL); }" % (rng.randint(1, 500), rng.randint(1, 100)))
     lines.append("  h ^= sum10(h, %dUL, %dUL, %dUL, %dUL, %dUL, %dUL, %dUL, %dUL, %dUL);" % tuple(rng.randint(0, 999) for _ in range(9)))
     lines.append("  h += parr(arr, %d);" % rng.randint(2, min(6, asize)))
     if rng.random() < 0.7:

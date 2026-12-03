@@ -20,6 +20,8 @@ using namespace llvm;
 #include "RMGenSDNodeInfo.inc"
 
 // CC_RM 的参数寄存器 r21..r28（顺序与 RMCallingConv.td 一致）。
+// 返回/参数寄存器个数（r21..r28）。
+static const unsigned NumReturnRegs = 8;
 static const MCPhysReg RMArgRegs[] = {RM::R21, RM::R22, RM::R23, RM::R24,
                                       RM::R25, RM::R26, RM::R27, RM::R28};
 static constexpr unsigned NumRMArgRegs = 8;
@@ -173,10 +175,18 @@ SDValue RMTargetLowering::LowerReturn(
     const SmallVectorImpl<ISD::OutputArg> &Outs,
     const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,
     SelectionDAG &DAG) const {
-  if (Outs.size() > 1)
-    return SDValue();
-  if (!Outs.empty())
-    Chain = DAG.getCopyToReg(Chain, DL, RM::R21, OutVals[0]);
+  // 多返回值（例如 {i64,i64} 结构体按值返回）：按 RetCC_RM 的分配顺序写进
+  // r21, r22, ...（与参数寄存器同一序列）。
+  SmallVector<CCValAssign, 4> RVLocs;
+  CCState CCInfo(CallConv, IsVarArg, DAG.getMachineFunction(), RVLocs,
+                 *DAG.getContext());
+  CCInfo.AnalyzeReturn(Outs, RetCC_RM);
+  for (auto &VA : RVLocs) {
+    if (!VA.isRegLoc())
+      report_fatal_error("RM: 返回值走栈暂不支持");
+    Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(),
+                             OutVals[VA.getValNo()]);
+  }
   return DAG.getNode(RMISD::RET, DL, MVT::Other, Chain);
 }
 
@@ -360,14 +370,27 @@ SDValue RMTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                                           CallGlue, DL);
   Chain = CallSeqEnd.getValue(0);
 
-  // 返回值：统一寄存器模型下返回值固定放 r21。
+  // 返回值：按 CC_RM/AnalyzeReturn 分配的顺序从 r21, r22, ... 取回。
+  // 单个返回值是最常见的路径；结构体按值返回会拆成多个标量部分。
   if (CLI.Ins.empty())
     return Chain;
-  EVT RetVT = CLI.Ins[0].VT;  // 合法化后的返回类型（i64 / f64 / f32 / f16 / bf16）
-  SDValue Ret =
-      DAG.getCopyFromReg(Chain, DL, RM::R21, RetVT, CallSeqEnd.getValue(1));
-  InVals.push_back(Ret);
-  return Ret.getValue(1);
+  SmallVector<CCValAssign, 4> RVLocs;
+  CCState RetCCInfo(CLI.CallConv, CLI.IsVarArg, MF, RVLocs,
+                    *DAG.getContext());
+  RetCCInfo.AnalyzeCallResult(CLI.Ins, RetCC_RM);
+  SDValue Glue = CallSeqEnd.getValue(1);
+  for (auto &VA : RVLocs) {
+    if (!VA.isRegLoc())
+      report_fatal_error("RM: 返回值走栈暂不支持");
+    EVT RetVT = VA.getLocVT();
+    // 第一个返回值消费 CALLSEQ_END 的 glue，后续按 chain 顺序读取即可。
+    SDValue Ret = InVals.empty() && VA.getValNo() == RVLocs.front().getValNo()
+                      ? DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), RetVT, Glue)
+                      : DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), RetVT);
+    InVals.push_back(Ret.getValue(0));
+    Chain = Ret.getValue(1);
+  }
+  return Chain;
 }
 
 //===----------------------------------------------------------------------===//

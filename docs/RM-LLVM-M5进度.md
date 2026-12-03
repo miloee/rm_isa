@@ -240,6 +240,22 @@ bash _tools/m5-random-diff-multi.sh            → 4 seeds × 30 = PASS=120 FAIL
 
 结构体**按值传递/返回**（含 sret 隐藏返回指针）目前不支持：llc 会在 `TargetLowering::LowerCallTo` 崩溃。当前 libc/基准只用结构体指针，不受影响；记为待办（需要为 CC_RM 增加按值聚合的拆分/内存传递规则）。
 
+## M5 第十四轮：结构体按值传递/返回（sret）ABI（2026-12-04 凌晨）
+
+上一轮记录的 ABI 缺口（结构体按值传递/返回会崩溃）已修复：
+
+- 新增 **`RetCC_RM`**：返回值与参数同一组寄存器，按顺序使用 **r21, r22, …**；
+- `LowerReturn`：用 `CCState::AnalyzeReturn` 得到每个返回部分的寄存器，依次 `CopyToReg`（支持 {i64,i64} / {f64,f64} 等多值返回）；
+- `LowerCall`：用 `AnalyzeCallResult` 按同样顺序从 r21, r22, … `CopyFromReg` 取回多个返回值。
+
+clang 对 `{i64,i64}` 的按值返回会在 IR 里表示成 `[2 x i64]`（返回值 2 个标量），超过 16 字节的结构体则走 **sret 隐藏指针**——两种路径都已支持。
+
+新增 `t17_structabi.c`：结构体按值传参、按值返回（2×i64）、3×u64（sret）、2×double（{f64,f64} 返回）混合，C 差分套件 **17/17**（-O0/-O2）。
+
+随机生成器也重新启用结构体按值传递/返回，扩展后的随机程序 **160/160** 依旧全部与原生 gcc 一致。
+
+（t17 首版曾因 `(unsigned long)负double` 的 UB 导致 gcc -O2 结果不同，已改为保证非负的转换。）
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；

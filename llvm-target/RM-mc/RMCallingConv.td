@@ -11,6 +11,13 @@ def CC_RM : CallingConv<[
   CCIfType<[i64, f64, f32, f16, bf16], CCAssignToStack<8, 8>>
 ]>;
 
+// 返回值：与参数同一组寄存器，按顺序使用 r21, r22, ...（结构体按值返回时
+// 会被拆成多个标量部分依次放入）。
+def RetCC_RM : CallingConv<[
+  CCIfType<[i64, f64, f32, f16, bf16],
+           CCAssignToReg<[R21, R22, R23, R24, R25, R26, R27, R28]>>
+]>;
+
 // 被调用者保存寄存器：只有 sp(r18)。注意 ra(r16) 不是调用间保留寄存器——
 // 调用指令 jal r16 会写入链接地址；每个函数在序言把自己的返回地址存栈、
 // 尾声恢复（见 RMFrameLowering），因此 r16 对调用者而言是破坏寄存器。
