@@ -90,7 +90,8 @@
 - 差分测试：同一 C 文件分别用 rmcc 与 LLVM 编译，在 ISS 上比较内存/输出/退出码；随机生成小程序做 fuzz 对比。
 - 打包：一键工具链（LLVM+lld+ISS），或发布预编译工具链。
 
-### M6 Linux 用户态（阶段二）
+### M6 Linux 用户态（阶段二，依赖 C++ 功能模拟器）
+- **先决条件：C++ 功能模拟器**（`RM-Tools/sim/rmsim`，2026-12-03 起替代 JS ISS，~500 Msteps/s）补齐 trap/异常、MMU、特权级、设备模型；
 - syscall ABI（编号表、调用约定）、ELF 静态装载、`musl` 移植（startfiles + syscalls）。
 - 在 ISS 上跑 `busybox sh` 级别的用户态；再评估内核 port。
 
