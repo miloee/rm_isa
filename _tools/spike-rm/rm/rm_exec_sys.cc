@@ -15,6 +15,7 @@
 #include "rm_exec_sys.h"
 
 #include <cstdint>
+#include <cstring>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -27,6 +28,7 @@ namespace {
 // 用户态 fd 表（openat 打开宿主文件后，read/write/lseek/close 通过它转发）
 std::map<int, std::FILE *> g_fdtab;
 int g_next_fd = 3;
+uint64_t g_mmap_top = 0x400000;  // 简易 mmap 分配区（4MB 起）
 constexpr uint64_t kCsrMtvec = 0x305;
 }  // namespace
 
@@ -144,6 +146,83 @@ bool exec_sys(Processor& proc, const Insn& d) {
         } else if (nr == 214) {  // brk(addr)
           if (proc.reg(21) != 0) proc.set_brk(proc.reg(21));
           proc.set_reg(21, proc.brk());
+        } else if (nr == 94) {  // exit_group(code)
+          proc.halt(static_cast<int>(proc.reg(21) & 0xff));
+        } else if (nr == 222) {  // mmap(addr,len,prot,flags,fd,off)
+          const uint64_t len = proc.reg(22);
+          if (len == 0) {
+            proc.set_reg(21, static_cast<uint64_t>(-22));
+          } else {
+            const uint64_t a = (g_mmap_top + 0xfff) & ~static_cast<uint64_t>(0xfff);
+            uint8_t zeros[256] = {};
+            bool ok = (len <= (1u << 20));
+            for (uint64_t off = 0; ok && off < len; off += sizeof(zeros)) {
+              const unsigned n = static_cast<unsigned>(
+                  (len - off > sizeof(zeros)) ? sizeof(zeros) : (len - off));
+              ok = proc.store_mem(a + off, n, zeros);
+            }
+            if (!ok) {
+              proc.set_reg(21, static_cast<uint64_t>(-12));
+            } else {
+              g_mmap_top = a + len;
+              proc.set_reg(21, a);
+            }
+          }
+        } else if (nr == 215) {  // munmap
+          proc.set_reg(21, 0);
+        } else if (nr == 226) {  // mprotect
+          proc.set_reg(21, 0);
+        } else if (nr == 172) {  // getpid
+          proc.set_reg(21, 1);
+        } else if (nr == 113) {  // clock_gettime(clk, ts)
+          const uint64_t ts = proc.reg(22);
+          uint8_t z[16] = {};
+          proc.set_reg(21, proc.store_mem(ts, sizeof(z), z)
+                               ? 0
+                               : static_cast<uint64_t>(-14));
+        } else if (nr == 169) {  // gettimeofday(tv, tz)
+          const uint64_t tv = proc.reg(21);
+          uint8_t z[16] = {};
+          proc.set_reg(21, proc.store_mem(tv, sizeof(z), z)
+                               ? 0
+                               : static_cast<uint64_t>(-14));
+        } else if (nr == 278) {  // getrandom(buf,len,flags)：a0=buf, a1=len, a2=flags
+          const uint64_t buf = proc.reg(21), len = proc.reg(22);
+          uint8_t chunk[256];
+          bool ok = true;
+          for (uint64_t off = 0; ok && off < len; off += sizeof(chunk)) {
+            const unsigned n = static_cast<unsigned>(
+                (len - off > sizeof(chunk)) ? sizeof(chunk) : (len - off));
+            for (unsigned i = 0; i < n; i++)
+              chunk[i] = static_cast<uint8_t>((off + i) * 37 + 11);
+            ok = proc.store_mem(buf + off, n, chunk);
+          }
+          proc.set_reg(21, ok ? len : static_cast<uint64_t>(-14));
+        } else if (nr == 66) {  // writev(fd, iov, cnt)
+          const uint64_t fd = proc.reg(21), iov = proc.reg(22), cnt = proc.reg(23);
+          uint64_t total = 0;
+          bool bad = false;
+          for (uint64_t i = 0; i < cnt && !bad; i++) {
+            uint8_t ent[16];
+            if (!proc.load_mem(iov + i * 16, sizeof(ent), ent)) { bad = true; break; }
+            uint64_t base = 0, len = 0;
+            std::memcpy(&base, ent, 8);
+            std::memcpy(&len, ent + 8, 8);
+            if (len > (1u << 20)) { bad = true; break; }
+            std::vector<uint8_t> tmp(static_cast<size_t>(len));
+            if (len && !proc.load_mem(base, static_cast<unsigned>(len), tmp.data())) {
+              bad = true;
+              break;
+            }
+            if (fd == 1) std::fwrite(tmp.data(), 1, len, stdout);
+            else if (fd == 2) std::fwrite(tmp.data(), 1, len, stderr);
+            else {
+              auto it = g_fdtab.find(static_cast<int>(fd));
+              if (it != g_fdtab.end()) std::fwrite(tmp.data(), 1, len, it->second);
+            }
+            total += len;
+          }
+          proc.set_reg(21, bad ? static_cast<uint64_t>(-14) : total);
         } else {
           proc.set_reg(21, static_cast<uint64_t>(-38));  // -ENOSYS
         }

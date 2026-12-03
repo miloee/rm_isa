@@ -32,7 +32,7 @@
 
 namespace {
 
-constexpr size_t kMemSize = 0x100000;  // 1MB（后续做成可配置 + MMU）
+constexpr size_t kMemSize = 0x1000000;  // 16MB（与 spike-rm 对齐；给 mmap 区留空间）
 constexpr int kMaxStepsDefault = 2000000000;
 
 //===----------------------------------------------------------------------===//
@@ -227,6 +227,7 @@ struct Sim {
   uint64_t csr[4096] = {};  // 0x300 mstatus, 0x305 mtvec, 0x341 mepc, 0x342 mcause
   bool syscallMode = false;
   uint64_t brk = 0x80000;
+  uint64_t mmapTop = 0x400000;  // 简易 mmap 分配区（4MB 起）
   int trapCount = 0;
   uint64_t pc = 0;
   uint64_t steps = 0;
@@ -1179,6 +1180,74 @@ static bool execute(Sim &s) {
         } else if (nr == 214) {  // brk(addr)
           if (s.r[21] != 0) s.brk = s.r[21];
           s.r[21] = s.brk;
+        } else if (nr == 94) {  // exit_group(code)
+          s.halt = true;
+          s.exitCode = static_cast<int>(s.r[21] & 0xff);
+        } else if (nr == 222) {  // mmap(addr,len,prot,flags,fd,off)
+          const uint64_t len = s.r[22];
+          if (len == 0) {
+            s.r[21] = static_cast<uint64_t>(-22);  // -EINVAL
+          } else {
+            const uint64_t a = (s.mmapTop + 0xfff) & ~0xfffull;
+            if (a + len > kMemSize) {
+              s.r[21] = static_cast<uint64_t>(-12);  // -ENOMEM
+            } else {
+              std::memset(s.mem.data() + a, 0, len);
+              s.mmapTop = a + len;
+              s.r[21] = a;
+            }
+          }
+        } else if (nr == 215) {  // munmap
+          s.r[21] = 0;
+        } else if (nr == 226) {  // mprotect
+          s.r[21] = 0;
+        } else if (nr == 172) {  // getpid
+          s.r[21] = 1;
+        } else if (nr == 113) {  // clock_gettime(clk, ts)
+          const uint64_t ts = s.r[22];
+          if (ts + 16 > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-14);
+          } else {
+            std::memset(s.mem.data() + ts, 0, 16);
+            s.r[21] = 0;
+          }
+        } else if (nr == 169) {  // gettimeofday(tv, tz)
+          const uint64_t tv = s.r[21];
+          if (tv + 16 > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-14);
+          } else {
+            std::memset(s.mem.data() + tv, 0, 16);
+            s.r[21] = 0;
+          }
+        } else if (nr == 278) {  // getrandom(buf,len,flags)：a0=buf, a1=len, a2=flags
+          const uint64_t buf = s.r[21], len = s.r[22];
+          if (buf + len > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-14);
+          } else {
+            for (uint64_t i = 0; i < len; i++)
+              s.mem[buf + i] = static_cast<uint8_t>(i * 37 + 11);
+            s.r[21] = len;
+          }
+        } else if (nr == 66) {  // writev(fd, iov, cnt)
+          const uint64_t fd = s.r[21], iov = s.r[22], cnt = s.r[23];
+          uint64_t total = 0;
+          bool bad = false;
+          for (uint64_t i = 0; i < cnt && !bad; i++) {
+            const uint64_t ent = iov + i * 16;
+            if (ent + 16 > kMemSize) { bad = true; break; }
+            uint64_t base = 0, len = 0;
+            std::memcpy(&base, s.mem.data() + ent, 8);
+            std::memcpy(&len, s.mem.data() + ent + 8, 8);
+            if (base + len > kMemSize) { bad = true; break; }
+            if (fd == 1) std::fwrite(s.mem.data() + base, 1, len, stdout);
+            else if (fd == 2) std::fwrite(s.mem.data() + base, 1, len, stderr);
+            else {
+              auto it = s.fdtab.find(static_cast<int>(fd));
+              if (it != s.fdtab.end()) std::fwrite(s.mem.data() + base, 1, len, it->second);
+            }
+            total += len;
+          }
+          s.r[21] = bad ? static_cast<uint64_t>(-14) : total;
         } else {
           s.r[21] = static_cast<uint64_t>(-38);  // -ENOSYS
         }

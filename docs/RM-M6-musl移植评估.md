@@ -17,7 +17,7 @@
 
 | musl 需求 | RM 现状 | 结论 / 需要做的事 |
 |---|---|---|
-| syscall 层（mmap/mprotect/munmap、futex、rt_sigaction、sigprocmask、set_tid_address、clock_gettime、gettimeofday、getrandom、readv/writev、statx/fstat、exit_group、getpid/uid…） | 模拟器只实现 7 个 | **需扩展宿主 syscall 层**；单线程静态可先砍掉 futex/signal（stub 返回 ENOSYS） |
+| syscall 层（mmap/mprotect/munmap、futex、rt_sigaction、sigprocmask、set_tid_address、clock_gettime、gettimeofday、getrandom、readv/writev、statx/fstat、exit_group、getpid/uid…） | **已扩展**：write/read/openat/close/lseek/brk + mmap/munmap/mprotect/exit_group/clock_gettime/gettimeofday/getrandom/writev/getpid（rmsim 与 spike-rm 同步） | 仍缺 futex/信号/线程相关/statx；单线程静态可先 stub |
 | TLS / 线程指针 | ABI 无 tp 寄存器、无 TLS 段 | **需 ISA/ABI 决策**：保留一个 callee-saved 寄存器作 tp（如 r17），或采用固定地址（无线程的简化） |
 | C11 atomics / `__atomic_*` | ISA 有 AMO 与 fence；**无 LR/SC、无 CAS**。**已部分修复**：接入 AtomicExpand pass；i64 的 add/and/or/xor/min/max/umin/umax/swap 已直接 lowering 到 `amo*.d`；`__atomic_thread_fence` 已 lower 到 `fence`；i32 与其余操作仍是 NotAtomic 展开（单核正确）；cmpxchg 无 CAS 指令，仍为 NotAtomic | **多核需**补 i32 的 `amo*.w`、fence 语义与 CAS（LR/SC 或 helper） |
 | 动态链接 / PIE | 静态直连；有 PC-relative `auipc+addi` 地址物化 | 第二阶段：GOT/PLT 重定位（R_RM_GOT/PLT）、lld 动态段、PIC codegen |
@@ -42,7 +42,7 @@ LLVM ERROR: RM ISel: cannot select node
 
 ## 4. 建议路径与工作量估计
 
-### 阶段 A（前置，1–2 周）
+### 阶段 A（前置，1–2 周）—— 进展：atomics lowering 与基础 syscall 扩展已完成
 1. **LLVM atomics lowering**：
    - `atomic_load/store`（seq_cst）→ `fence` + 普通 load/store（或 `amo*`）；
    - `AtomicLoadAdd/Sub/And/Or/Xor/Min/Max` → 对应 `amo*` 指令 + fence；

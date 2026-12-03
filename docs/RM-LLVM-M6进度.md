@@ -315,3 +315,27 @@ M6 汇总保持 **17/17 PASS**。
 ## M6 第十六轮：atomic fence 用户态验证（2026-12-04 凌晨）
 
 atomictool 加入 `__atomic_thread_fence(__ATOMIC_SEQ_CST)` 与 `__atomic_signal_fence(__ATOMIC_ACQUIRE)`；llc 现在生成 `fence` 指令，双模拟器输出一致。
+
+## M6 第十七轮：扩展模拟器 syscall 层（2026-12-04 凌晨）
+
+为 musl 静态启动准备，rmsim 与 spike-rm **同步**实现以下 Linux 风格 syscall（riscv 编号）：
+
+| 号 | 调用 | 实现 |
+|---|---|---|
+| 222 | mmap | 4MB 起的 bump 分配区（零填充）；rmsim 内存从 1MB 扩到 16MB 与 spike-rm 对齐 |
+| 215/226 | munmap/mprotect | 返回 0 |
+| 94 | exit_group | 停机，退出码 = r21 & 0xff |
+| 113 | clock_gettime | 时间戳写 0 |
+| 169 | gettimeofday | 同上 |
+| 278 | getrandom | 确定性字节 `i*37+11`（便于差分） |
+| 66 | writev | 逐 iovec 写 fd |
+| 172 | getpid | 1 |
+
+新增 `syscalls4.s`（汇编包装）与 `systool.c`（mmap 写字符串 + writev + clock_gettime + getrandom + getpid + exit_group）。
+
+验收 `_tools/m6-sys.sh`（M6 汇总 **18/18 PASS**）：
+
+```
+mmap-ok / writev-ok / ts=0,0 / rnd=11 48 85 122 / pid=1, exit 7
+RESULT: PASS (mmap/writev/clock_gettime/getrandom/getpid/exit_group identical on both simulators)
+```
