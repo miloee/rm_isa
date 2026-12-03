@@ -280,3 +280,8 @@ hex=001f char=Z num=-1234
 truncat                       # cap=8 截断
 RESULT: PASS (snprintf formatting: rmsim == spike-rm == expected, exit 39)
 ```
+
+## M6 第十三轮：错误路径测试 + musl 移植评估（2026-12-04 凌晨）
+
+- 新增 `errtool.c` 与 `_tools/m6-err.sh`：覆盖 open 不存在的文件（返回负值→退出码 2）、缺参数（退出码 1）、正常短读；两种模拟器输出/退出码一致（M6 汇总 **16/16 PASS**）。
+- 新增文档 **[RM-M6-musl移植评估.md](RM-M6-musl移植评估.md)**：盘点现状与 musl 依赖差距，实测确认 **LLVM 后端尚未选择 C11 atomic 节点**（`AtomicLoadAdd` cannot select），这是 musl 移植的硬阻塞；给出阶段 A（atomics lowering + syscall 扩展）/B（静态 musl）/C（动态链接）路线与工作量估计，以及 tp 寄存器、CAS 语义两个需决策的 ISA/ABI 事项。
