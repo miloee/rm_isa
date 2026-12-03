@@ -384,10 +384,10 @@ def LHU : RM_I<0x38, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lhu $rd, ${
 def LW : RM_I<0x39, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lw $rd, ${imm12}(${rs1})">;
 def LWU : RM_I<0x3a, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lwu $rd, ${imm12}(${rs1})">;
 def LD : RM_I<0x3b, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "ld $rd, ${imm12}(${rs1})">;
-def SB : RM_I<0x3c, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "sb $rd, ${imm12}(${rs1})">;
+def SB : RM_IStore<0x3c, (ins simm12:$imm12, GPR:$rs1, GPR:$rd), "sb $rd, ${imm12}(${rs1})">;
 def SH : RM_I<0x3d, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "sh $rd, ${imm12}(${rs1})">;
-def SW : RM_I<0x3e, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "sw $rd, ${imm12}(${rs1})">;
-def SD : RM_I<0x3f, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "sd $rd, ${imm12}(${rs1})">;
+def SW : RM_IStore<0x3e, (ins simm12:$imm12, GPR:$rs1, GPR:$rd), "sw $rd, ${imm12}(${rs1})">;
+def SD : RM_IStore<0x3f, (ins simm12:$imm12, GPR:$rs1, GPR:$rd), "sd $rd, ${imm12}(${rs1})">;
 def CSRRW : RM_I<0x40, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "csrrw $rd, $imm12, $rs1">;
 def CSRRS : RM_I<0x41, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "csrrs $rd, $imm12, $rs1">;
 def CSRRC : RM_I<0x42, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "csrrc $rd, $imm12, $rs1">;

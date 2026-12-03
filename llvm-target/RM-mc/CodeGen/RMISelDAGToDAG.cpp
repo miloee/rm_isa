@@ -100,6 +100,25 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceUses(SDValue(N, 0), N->getOperand(0));
     CurDAG->RemoveDeadNode(N);
     return;
+  case ISD::LOAD: {
+    auto *LN = cast<LoadSDNode>(N);
+    if (LN->getMemoryVT() != MVT::i64 || LN->getAddressingMode() != ISD::UNINDEXED)
+      break;
+    SDValue Ops[] = {N->getOperand(2), N->getOperand(1), N->getOperand(0)};
+    EVT ResTys[] = {MVT::i64, MVT::Other};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::LD, DL, ResTys, Ops));
+    return;
+  }
+  case ISD::STORE: {
+    auto *SN = cast<StoreSDNode>(N);
+    if (SN->isTruncatingStore() || SN->getMemoryVT() != MVT::i64)
+      break;
+    SDValue Ops[] = {N->getOperand(3), N->getOperand(2), N->getOperand(1),
+                     N->getOperand(0)};
+    EVT ResTys[] = {MVT::Other};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::SD, DL, ResTys, Ops));
+    return;
+  }
   case ISD::BR: {
     // 机器节点的 chain 必须放在操作数列表最后
     ReplaceNode(N, CurDAG->getMachineNode(RM::B, DL, MVT::Other,

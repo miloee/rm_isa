@@ -205,3 +205,12 @@ def ADJCALLSTACKDOWN : RM_Pseudo<(outs), (ins i64imm:$amt1, i64imm:$amt2),
 def ADJCALLSTACKUP   : RM_Pseudo<(outs), (ins i64imm:$amt1, i64imm:$amt2),
                                  [(callseq_end timm:$amt1, timm:$amt2)]>;
 }
+
+// 存储指令：rd 字段是"被存的值"（输入），不是目的寄存器
+class RM_IStore<bits<7> major, dag ins, string asmstr>
+    : InstRM<major, (outs), ins, asmstr> {
+  bits<6> rd; bits<12> imm12; bits<6> rs1;
+  let Inst{31-26} = rd;
+  let Inst{25-20} = rs1;
+  let Inst{19-8} = imm12;
+}
