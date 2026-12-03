@@ -1,6 +1,7 @@
 //===- RMISelDAGToDAG.cpp - RM DAG->DAG pattern selection --*- C++ -*-===//
 #include "RMISelLowering.h"
 #include "RM.h"
+#include "RMTargetMachine.h"
 #include "RMSubtarget.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
