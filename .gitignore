@@ -6,6 +6,8 @@
 !/RM-ISA-Manual.adoc
 !/RM-Encoding-Table.adoc
 !/RM-Test-Vectors.csv
+!/RM-Test-Vectors-v13.csv
+!/RM-Test-Vectors-v13-full.csv
 !/RM-Compiler/
 !/RM-Tools/
 !/docs/
