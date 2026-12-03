@@ -152,3 +152,26 @@ char *strstr(const char *hay, const char *needle) {
   }
   return (char *)0;
 }
+
+long strtol(const char *s, char **end, int base) {
+  long v = 0;
+  int neg = 0;
+  if (base == 0) {
+    base = 10;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) { base = 16; s += 2; }
+    else if (s[0] == '0') { base = 8; }
+  }
+  if (*s == '-') { neg = 1; s++; }
+  else if (*s == '+') s++;
+  for (;; s++) {
+    int d;
+    if (*s >= '0' && *s <= '9') d = *s - '0';
+    else if (base == 16 && *s >= 'a' && *s <= 'f') d = *s - 'a' + 10;
+    else if (base == 16 && *s >= 'A' && *s <= 'F') d = *s - 'A' + 10;
+    else break;
+    if (d >= base) break;
+    v = v * base + d;
+  }
+  if (end) *end = (char *)s;
+  return neg ? -v : v;
+}

@@ -251,3 +251,18 @@ RESULT: PASS (grep substring: rmsim == spike-rm == expected)
 ```
 
 （`--args` 是一个以空格分隔的字符串，多参数测试写成 `--args "file pat"`。）
+
+## M6 第十一轮：argv 数字解析 + 多文件拼接（2026-12-04 凌晨）
+
+- libc 增加 `strtol`（支持 0x 十六进制/八进制/十进制）；
+- `addtool.c`：从 argv 解析两个数（`0x1f`、`42`）→ 计算和 → 打印十进制与十六进制；
+- `cattool.c`：循环打开 argv 中的多个文件并拼接输出（cat 雏形）。
+
+验收（M6 汇总 **14/14 PASS**）：
+
+```
+a=31 b=42 sum=73 hex=49      (m6-calc.sh)
+alpha / beta                  (m6-cat.sh)
+RESULT: PASS (strtol/hex formatting: rmsim == spike-rm == expected)
+RESULT: PASS (multi-file cat: rmsim == spike-rm == expected)
+```
