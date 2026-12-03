@@ -1,0 +1,57 @@
+# RM 工具链总览：状态与验收命令（2026-12-03 夜）
+
+## 基线与决策
+
+| 项 | 决策/现状 |
+|---|---|
+| ISA | RM 编码规范 **v1.3.1**（4 位 major：bit0 长度 + 3 位 class，payload 28 位，300 条指令） |
+| LLVM | 正式基线目标 = **官方 release `llvmorg-23.1.7`**（迁移中；当前快照 23.0.0git 仅作过渡） |
+| 模拟器 | 正式基线 = **Spike 框架**（模块化多文件，迁移中）；`RM-Tools/sim/rmsim` 降级为快速 oracle |
+| 汇编器 | `RM-Tools/asm.mjs`（v1.3，支持任意 64 位 `li/la`、伪指令/别名） |
+| C 编译器 | `RM-Compiler/rmcc.mjs` 已迁移 v1.3（三基准通过） |
+
+## 阶段状态
+
+| 阶段 | 状态 | 证据 |
+|---|---|---|
+| M1 MC | ✅ | llvm-mc 编码 **300/300**、反汇编往返 **300/300**、伪指令 31/31 |
+| M2 CodeGen（整数） | ✅ | `run-llc-{add,branch,mem,loop,call}` **5/5 PASS** |
+| M3 浮点 lowering | ✅ 首轮 | `run-llc-fp` **11/11**、`run-llc-fp16` **4/4**（f32/f64/f16/bf16，统一寄存器；fmuladd=fmul+fadd） |
+| rmcc + 基准 | ✅ | dhrystone（should-be 全对）、CoreMark（**Correct operation validated**，CRC 匹配）、Linpack（**info=0 norm=1.945618**） |
+| M4 ELF + lld | 🔄 | 重定位模型/`R_RM_*`/lld `Arch/RM.cpp` 实现中（子代理） |
+| 正式 LLVM 23.1.7 | 🔄 | 官方源码下载/移植/构建中（子代理） |
+| Spike(RM) 模拟器 | 🔄 | `riscv-isa-sim/rm/` 模块化实现中（子代理） |
+| M5 DWARF/差分/生产化 | ⏳ | 待 M4 |
+| M6 Linux 用户态 | ⏳ | 待 M5 |
+
+## 可复现验收命令
+
+```powershell
+# M1（快照树）
+wsl -e bash -lc 'cd /home/milo/rvv-alt/llvm-project/build-rm && python3 /mnt/d/dsh_workspace/_tools/check-encodings-v13.py | tail -2 && python3 /mnt/d/dsh_workspace/_tools/check-roundtrip-v13.py | tail -2'
+# M2
+Set-Location D:\dsh_workspace\RM-Compiler; foreach ($t in 'add','branch','mem','loop','call') { node "tools/run-llc-$t.mjs" }
+# M3
+node tools/run-llc-fp.mjs; node tools/run-llc-fp16.mjs
+# 官方 LLVM 构建完成后（同一套用例）
+$env:RM_LLC='/home/milo/llvm-official/build-official/bin/llc'; node tools/run-llc-fp.mjs
+# rmcc 基准
+node RM-Compiler/tools/run-dhrystone-sim.mjs; node RM-Compiler/tools/run-coremark-sim.mjs; node RM-Compiler/tools/run-linpack-sim.mjs
+# 汇编器自检
+node RM-Tools/utils/test-asm-v13.cjs   # 338/338
+```
+
+## 并行工作流（subagents）
+
+| 代理 | 任务 | 验收 |
+|---|---|---|
+| m4-elf | ELF 重定位类型 + lld 链接 | `.o` 重定位正确；lld 产出 EM_RM 可执行 ELF |
+| llvm-official | RM target 移植到官方 23.1.7 | 官方版上 M1 300/300 + M2/M3 用例 |
+| spike-rm | Spike 框架内 RM 处理器（模块化） | spike-rm 与 rmsim 逐寄存器一致；可跑 llc 产物 |
+
+## 已知差距/风险
+
+- 分支范围 ±8KB：rmcc 无长分支展开（当前基准均在范围内）；LLVM 侧松弛未实现；
+- `llvm.fma` 仍走 libcall（`llvm.fmuladd` 已展开为 fmul+fadd）；NaN/无序比较与 fcsr 舍入未细化；
+- M4 的符号地址物化采用 AUIPC+addi×3 固定 4 指令序列，需 lld 协同打补丁；
+- 旧编码资产（旧 `.s/.img`、`iss.cjs` 基准）仅存档，不作为验收依据。

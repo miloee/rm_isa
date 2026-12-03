@@ -181,6 +181,7 @@ class RMAsmParser : public MCTargetAsmParser {
 
   bool parseOperand(OperandVector &Operands);
   void emitLi(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc);
+  void emitLa(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc);
   void emitXori(MCStreamer &Out, MCRegister Rd);
 
   // Auto-generated instruction matching functions.
@@ -310,8 +311,10 @@ bool RMAsmParser::parseInstruction(ParseInstructionInfo & /*Info*/,
   } else if (Name == "nop") {
     Target = "addi";
     Nop = true;
-  } else if (Name == "li" || Name == "la") {
+  } else if (Name == "li") {
     Target = "li";
+  } else if (Name == "la") {
+    Target = "la";
   } else if (Name == "fld") {
     Target = "ld";
   } else if (Name == "fsd") {
@@ -471,6 +474,44 @@ void RMAsmParser::emitLi(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc) {
   Emit(RM::ADDI, Rd, Rd, R);
 }
 
+// la rd, symbol: materialise the (PC-relative) address with the fixed
+// auipc + 3 x addi sequence.  The single R_RM_PCREL_ADDR relocation on the
+// auipc is filled in by the encoder; the linker patches all four immediates.
+void RMAsmParser::emitLa(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc) {
+  if (Inst.getNumOperands() != 2 || !Inst.getOperand(0).isReg() ||
+      !Inst.getOperand(1).isExpr()) {
+    Error(IDLoc, "la expects a register and a symbolic address");
+    return;
+  }
+  MCRegister Rd = Inst.getOperand(0).getReg();
+  const MCExpr *Addr = Inst.getOperand(1).getExpr();
+
+  // A constant can be materialised without a relocation.
+  if (const MCConstantExpr *CE = dyn_cast<MCConstantExpr>(Addr)) {
+    MCInst Tmp;
+    Tmp.setOpcode(RM::LI);
+    Tmp.addOperand(MCOperand::createReg(Rd));
+    Tmp.addOperand(MCOperand::createImm(CE->getValue()));
+    emitLi(Tmp, Out, IDLoc);
+    return;
+  }
+
+  MCInst AUIPCInst;
+  AUIPCInst.setOpcode(RM::AUIPC);
+  AUIPCInst.addOperand(MCOperand::createReg(Rd));
+  AUIPCInst.addOperand(MCOperand::createExpr(Addr));
+  Out.emitInstruction(AUIPCInst, getSTI());
+
+  for (unsigned I = 0; I != 3; ++I) {
+    MCInst Addi;
+    Addi.setOpcode(RM::ADDI);
+    Addi.addOperand(MCOperand::createReg(Rd));
+    Addi.addOperand(MCOperand::createReg(Rd));
+    Addi.addOperand(MCOperand::createImm(0));
+    Out.emitInstruction(Addi, getSTI());
+  }
+}
+
 void RMAsmParser::emitXori(MCStreamer &Out, MCRegister Rd) {
   MCInst Tmp;
   Tmp.setOpcode(RM::XORI);
@@ -491,6 +532,12 @@ bool RMAsmParser::matchAndEmitInstruction(SMLoc IDLoc, unsigned &Opcode,
     if (Inst.getOpcode() == RM::LI) {
       PendingPostXori = false;
       emitLi(Inst, Out, IDLoc);
+      Opcode = Inst.getOpcode();
+      return false;
+    }
+    if (Inst.getOpcode() == RM::LA) {
+      PendingPostXori = false;
+      emitLa(Inst, Out, IDLoc);
       Opcode = Inst.getOpcode();
       return false;
     }

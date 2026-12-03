@@ -47,6 +47,9 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   setBooleanVectorContents(ZeroOrOneBooleanContent);
 
   setOperationAction(ISD::BR_CC, MVT::i64, Custom);
+  // M4: symbol addresses are materialised by a fixed auipc + 3 x addi
+  // sequence (RMISD::ADDR -> LA_CG).
+  setOperationAction(ISD::GlobalAddress, MVT::i64, Custom);
   computeRegisterProperties(STI.getRegisterInfo());
 }
 
@@ -59,6 +62,13 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
                        Op.getOperand(2), Op.getOperand(3),
                        DAG.getTargetConstant(CC, DL, MVT::i64),
                        Op.getOperand(4));
+  }
+  case ISD::GlobalAddress: {
+    const GlobalAddressSDNode *GA = cast<GlobalAddressSDNode>(Op);
+    EVT PtrVT = getPointerTy(DAG.getDataLayout());
+    SDValue TGA = DAG.getTargetGlobalAddress(GA->getGlobal(), DL, PtrVT,
+                                             GA->getOffset());
+    return DAG.getNode(RMISD::ADDR, DL, PtrVT, TGA);
   }
   default:
     return SDValue();

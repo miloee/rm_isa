@@ -2,24 +2,25 @@
 //
 // RM ELF relocation model (M4, encoding spec v1.3.1).
 //
-// Control transfers are PC-relative and scaled by 4 (32-bit fixed-length
-// instructions):
+// Control transfers are PC-relative and word-scaled:
 //   BRANCH/BT  off12[15:4] = (S + A - P) / 4
 //   JAL        off21[24:4] = (S + A - P) / 4
 //   JALR       imm15[18:4] = (S + A - P)          (defined, unused so far)
 //
-// Absolute symbol addresses are materialised in four instructions because the
-// I-ALU immediate is only 11 bits wide and LU12I shifts by 12:
+// Absolute or PC-relative symbol addresses are materialised as one fixed
+// four-instruction sequence (12/16 bytes), because LU12I/AUIPC shift by 12 and
+// the I-ALU immediate is only 11 bits:
 //
-//   lu12i  rd, hi          hi = (S + A + 2048) >> 12      (18-bit signed)
-//   addi   rd, rd, lo1     lo1 = lo / 3
-//   addi   rd, rd, lo2     lo2 = (lo - lo1) / 2
-//   addi   rd, rd, lo3     lo3 = lo - lo1 - lo2
+//   auipc rd, hi            hi = (S + A - P + 2048) >> 12   (P = auipc address)
+//   addi  rd, rd, lo1       lo = (S + A - P) - (hi << 12) in [-2048, 2047]
+//   addi  rd, rd, lo2       lo1 = lo / 3
+//   addi  rd, rd, lo3       lo2 = (lo - lo1) / 2, lo3 = lo - lo1 - lo2
 //
-// where lo = (S + A) - (hi << 12) is in [-2048, 2047], so each of lo1..lo3 is
-// in [-683, 683] and therefore fits the signed 11-bit I-ALU immediate.  The
-// three LO11 fixups carry the same symbol/addend; the relocation *type*
-// selects which third of the residual the linker writes.
+// Each chunk fits the signed 11-bit I-ALU immediate.  A single relocation on
+// the first instruction carries the symbol; the linker patches the following
+// three fixed instruction fields (offsets +4/+8/+12).  LU12I materialises an
+// absolute address with the same layout (R_RM_ADDR); AUIPC the position
+// independent form (R_RM_PCREL_ADDR).
 //
 //===----------------------------------------------------------------------===//
 
@@ -36,11 +37,11 @@ enum Fixups {
   fixup_rm_pcrel_21,                        // JAL:       off21 = disp / 4
   fixup_rm_pcrel_15,                        // JALR:      imm15 = disp
 
-  // Absolute symbol materialisation: lu12i hi + 3 x addi lo.
-  fixup_rm_hi18,    // LU12I/AUIPC imm18 = (S + A + 2048) >> 12
-  fixup_rm_lo11_1,  // ADDI imm11 = lo / 3
-  fixup_rm_lo11_2,  // ADDI imm11 = (lo - lo1) / 2
-  fixup_rm_lo11_3,  // ADDI imm11 = lo - lo1 - lo2
+  // Symbol address materialisation: first instruction (LU12I/AUIPC) carries
+  // the relocation; the patch spans this instruction and the three following
+  // ADDI instructions (16 bytes).
+  fixup_rm_abs_addr,   // LU12I + 3 x ADDI absolute address
+  fixup_rm_pcrel_addr, // AUIPC + 3 x ADDI PC-relative address
 
   fixup_rm_invalid, // sentinel, not a real fixup
   NumTargetFixupKinds = fixup_rm_invalid - FirstTargetFixupKind

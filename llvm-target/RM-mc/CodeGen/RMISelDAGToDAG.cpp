@@ -272,6 +272,14 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   }
   // 框架的 InstrEmitter 负责把 CopyFromReg/CopyToReg 变成机器 COPY，
   // 选择器只需把它们标记为已选择。
+  case RMISD::ADDR: {
+    // Symbol address: one machine pseudo expanded by the AsmPrinter into
+    // auipc + 3 x addi so that the linker sees a single 16-byte sequence.
+    SDValue Addr = N->getOperand(0);
+    ReplaceNode(N, CurDAG->getMachineNode(RM::LA_CG, DL,
+                                          N->getValueType(0), Addr));
+    return;
+  }
   case ISD::CopyFromReg:
   case ISD::CopyToReg:
   case ISD::EntryToken:

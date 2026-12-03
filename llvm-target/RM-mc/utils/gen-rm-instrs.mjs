@@ -496,7 +496,9 @@ const operandDefs = [
   "def simm15 : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let DecoderMethod = \"DecodeSImm<15>\"; }",
   "def uimm6  : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let DecoderMethod = \"DecodeUImm<6>\"; }",
   "def uimm7  : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let DecoderMethod = \"DecodeUImm<7>\"; }",
-  "def uimm18 : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let DecoderMethod = \"DecodeUImm<18>\"; }",
+  // uimm18 is used by lu12i/auipc: a symbol expression becomes an address
+  // materialisation fixup (R_RM_ADDR / R_RM_PCREL_ADDR), other values encode.
+  "def uimm18 : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = \"getUImm18\"; let DecoderMethod = \"DecodeUImm<18>\"; }",
   "def imm32  : Operand<i64> { let ParserMatchClass = ImmAsmOperand; }",
   "def csr12  : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let DecoderMethod = \"DecodeUImm<12>\"; }",
   "def zimm6  : Operand<i32> { let ParserMatchClass = ZImm6AsmOperand; let DecoderMethod = \"DecodeUImm<6>\"; }",

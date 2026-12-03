@@ -6,6 +6,7 @@ include "RMRegisterInfo.td"
 include "RMCallingConv.td"
 include "RMISel.td"
 include "RMInstrInfo.td"
+include "RMRelocInstrInfo.td"
 
 defm : RemapAllTargetPseudoPointerOperands<GPR>;
 

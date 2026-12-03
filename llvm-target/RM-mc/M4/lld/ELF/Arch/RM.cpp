@@ -6,16 +6,22 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// RM (RISC-V MILO) is a custom 64-bit-register/32-bit-encoding ISA; this file
-// implements the minimal lld ELF target needed to link static RM executables.
+// RM (RISC-V MILO) is a custom ISA with 64-bit registers and 32-bit
+// fixed-length instructions.  This file implements the minimal lld ELF target
+// needed to link static RM executables.
 //
 // Relocation model (see llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def and
 // llvm/lib/Target/RM/MCTargetDesc/RMFixupKinds.h):
 //
 //   R_RM_PCREL_12/21/15  PC-relative control transfers (disp or disp/4)
 //   R_RM_32 / R_RM_64    absolute data words
-//   R_RM_HI18            lu12i imm18 = (S + A + 2048) >> 12
-//   R_RM_LO11_1/2/3      the three addi chunks of lo = (S + A) - (hi << 12)
+//   R_RM_ADDR            lu12i + 3 x addi absolute address materialisation
+//   R_RM_PCREL_ADDR      auipc + 3 x addi PC-relative address materialisation
+//
+// The address relocations patch a fixed 16-byte sequence:
+//   first instruction imm18 = hi = (V + 2048) >> 12
+//   following addi imm11    = lo1/lo2/lo3 of lo = V - (hi << 12)
+// with V = S + A (R_RM_ADDR) or V = S + A - P (R_RM_PCREL_ADDR).
 //
 // Only static linking is supported; there is no GOT/PLT/TLS/dynamic loader.
 //
@@ -54,13 +60,11 @@ RelExpr RM::getRelExpr(RelType type, const Symbol &s,
   case R_RM_PCREL_12:
   case R_RM_PCREL_21:
   case R_RM_PCREL_15:
+  case R_RM_PCREL_ADDR:
     return R_PC;
   case R_RM_32:
   case R_RM_64:
-  case R_RM_HI18:
-  case R_RM_LO11_1:
-  case R_RM_LO11_2:
-  case R_RM_LO11_3:
+  case R_RM_ADDR:
     return R_ABS;
   default:
     Err(ctx) << getErrorLoc(ctx, loc) << "unknown relocation (" << type.v
@@ -69,17 +73,10 @@ RelExpr RM::getRelExpr(RelType type, const Symbol &s,
   }
 }
 
-// Split value into the lu12i page part and the residual that the three addi
-// chunks encode:  hi = (V + 2048) >> 12, lo = V - (hi << 12) in [-2048, 2047].
-static void splitAbs(int64_t v, int64_t &hi, int64_t &lo) {
-  hi = (v + 2048) >> 12;
-  lo = v - (hi << 12);
-}
-
-static void splitLo(int64_t lo, int64_t &lo1, int64_t &lo2, int64_t &lo3) {
-  lo1 = lo / 3;
-  lo2 = (lo - lo1) / 2;
-  lo3 = lo - lo1 - lo2;
+static void patchImm(uint8_t *Loc, uint32_t Mask, uint32_t Value) {
+  uint32_t Inst = read32le(Loc);
+  Inst = (Inst & ~(Mask << 4)) | ((Value & Mask) << 4);
+  write32le(Loc, Inst);
 }
 
 void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
@@ -88,28 +85,20 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     checkAlignment(ctx, loc, val, 4, rel);
     int64_t disp = static_cast<int64_t>(val) >> 2;
     checkInt(ctx, loc, disp, 12, rel);
-    uint32_t inst = read32le(loc);
-    inst = (inst & ~(0xFFFu << 4)) | ((static_cast<uint32_t>(disp) & 0xFFF) << 4);
-    write32le(loc, inst);
+    patchImm(loc, 0xFFF, static_cast<uint32_t>(disp));
     break;
   }
   case R_RM_PCREL_21: {
     checkAlignment(ctx, loc, val, 4, rel);
     int64_t disp = static_cast<int64_t>(val) >> 2;
     checkInt(ctx, loc, disp, 21, rel);
-    uint32_t inst = read32le(loc);
-    inst = (inst & ~(0x1FFFFFu << 4)) |
-           ((static_cast<uint32_t>(disp) & 0x1FFFFF) << 4);
-    write32le(loc, inst);
+    patchImm(loc, 0x1FFFFF, static_cast<uint32_t>(disp));
     break;
   }
   case R_RM_PCREL_15: {
     int64_t disp = static_cast<int64_t>(val);
     checkInt(ctx, loc, disp, 15, rel);
-    uint32_t inst = read32le(loc);
-    inst = (inst & ~(0x7FFFu << 4)) |
-           ((static_cast<uint32_t>(disp) & 0x7FFF) << 4);
-    write32le(loc, inst);
+    patchImm(loc, 0x7FFF, static_cast<uint32_t>(disp));
     break;
   }
   case R_RM_32:
@@ -119,30 +108,22 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
   case R_RM_64:
     write64le(loc, val);
     break;
-  case R_RM_HI18: {
-    int64_t hi, lo;
-    splitAbs(static_cast<int64_t>(val), hi, lo);
-    checkInt(ctx, loc, hi, 18, rel);
-    uint32_t inst = read32le(loc);
-    inst = (inst & ~(0x3FFFFu << 4)) |
-           ((static_cast<uint32_t>(hi) & 0x3FFFF) << 4);
-    write32le(loc, inst);
-    break;
-  }
-  case R_RM_LO11_1:
-  case R_RM_LO11_2:
-  case R_RM_LO11_3: {
-    int64_t hi, lo, lo1, lo2, lo3;
-    splitAbs(static_cast<int64_t>(val), hi, lo);
-    splitLo(lo, lo1, lo2, lo3);
-    int64_t chunk = rel.type == R_RM_LO11_1 ? lo1
-                    : rel.type == R_RM_LO11_2 ? lo2
-                                              : lo3;
-    checkInt(ctx, loc, chunk, 11, rel);
-    uint32_t inst = read32le(loc);
-    inst = (inst & ~(0x7FFu << 4)) |
-           ((static_cast<uint32_t>(chunk) & 0x7FF) << 4);
-    write32le(loc, inst);
+  case R_RM_ADDR:
+  case R_RM_PCREL_ADDR: {
+    int64_t V = static_cast<int64_t>(val);
+    int64_t Hi = (V + 2048) >> 12;
+    int64_t Lo = V - (Hi << 12);
+    int64_t Lo1 = Lo / 3;
+    int64_t Lo2 = (Lo - Lo1) / 2;
+    int64_t Lo3 = Lo - Lo1 - Lo2;
+    checkInt(ctx, loc, Hi, 18, rel);
+    checkInt(ctx, loc, Lo1, 11, rel);
+    checkInt(ctx, loc, Lo2, 11, rel);
+    checkInt(ctx, loc, Lo3, 11, rel);
+    patchImm(loc, 0x3FFFF, static_cast<uint32_t>(Hi));
+    patchImm(loc + 4, 0x7FF, static_cast<uint32_t>(Lo1));
+    patchImm(loc + 8, 0x7FF, static_cast<uint32_t>(Lo2));
+    patchImm(loc + 12, 0x7FF, static_cast<uint32_t>(Lo3));
     break;
   }
   default:

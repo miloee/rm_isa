@@ -18,6 +18,12 @@ def callseq_end : SDNode<"ISD::CALLSEQ_END", SDT_RMCallSeqEnd,
 def SDT_RMBrCC : SDTypeProfile<0, 5, [SDTCisInt<1>, SDTCisInt<2>]>;
 def RMBrCC : SDNode<"RMISD::BR_CC", SDT_RMBrCC, [SDNPHasChain]>;
 
+// 符号地址物化（M4）：操作数 = TargetGlobalAddress，结果 = i64 指针值。
+// ISel 把它变成 LA_CG 机器伪指令，由 RMAsmPrinter 展开成
+// auipc + 3 x addi（4 条指令、16 字节、一个 R_RM_PCREL_ADDR 重定位）。
+def SDT_RMAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
+def RMAddr : SDNode<"RMISD::ADDR", SDT_RMAddr>;
+
 // 直接调用：操作数 = 调用目标地址；结果 = chain, glue
 def SDT_RMCall : SDTypeProfile<0, 1, [SDTCisPtrTy<0>]>;
 def RMCall : SDNode<"RMISD::CALL", SDT_RMCall,

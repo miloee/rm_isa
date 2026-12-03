@@ -6,14 +6,13 @@
 //   JAL       off21[24:4] = disp / 4
 //   JALR      imm15[18:4] = disp
 //
-//   LU12I/AUIPC imm18[21:4] = (S + A + 2048) >> 12
-//   ADDI        imm11[14:4] = one chunk of lo = (S + A) - (hi << 12)
+//   auipc/lu12i + 3 x addi address materialisation (16 bytes):
+//     auipc|lu12i imm18[21:4] = hi = (V + 2048) >> 12
+//     addi imm11[14:4] at +4/+8/+12 = lo1/lo2/lo3 of lo = V - (hi << 12)
 //
-// Absolute symbol materialisation always needs a relocation even for symbols
-// defined in the same section (the value depends on the final link address),
-// so those fixups are recorded and the field is left zero for RELA.  Only
-// same-section PC-relative control transfers and constant data fixups are
-// patched directly by the assembler.
+// Absolute symbols are always relocated by the linker; PC-relative references
+// to same-section local symbols can be resolved by the assembler because their
+// displacement is link-address independent.
 //
 //===----------------------------------------------------------------------===//
 
@@ -33,15 +32,23 @@ using namespace llvm;
 
 namespace {
 
-static int64_t splitHi(int64_t V) { return (V + 2048) >> 12; }
-
-static int64_t splitLo(int64_t V) { return V - (splitHi(V) << 12); }
-
-static void patchImm(uint8_t *Data, uint32_t Mask, unsigned Shift,
-                     uint32_t Value) {
+static void patchImm(uint8_t *Data, uint32_t Mask, uint32_t Value) {
   uint32_t Inst = support::endian::read32le(Data);
-  Inst = (Inst & ~(Mask << Shift)) | ((Value & Mask) << Shift);
+  Inst = (Inst & ~(Mask << 4)) | ((Value & Mask) << 4);
   support::endian::write32le(Data, Inst);
+}
+
+// Patch one 16-byte address materialisation sequence with the value V.
+static void patchAddrSeq(uint8_t *Data, int64_t V) {
+  int64_t Hi = (V + 2048) >> 12;
+  int64_t Lo = V - (Hi << 12);
+  int64_t Lo1 = Lo / 3;
+  int64_t Lo2 = (Lo - Lo1) / 2;
+  int64_t Lo3 = Lo - Lo1 - Lo2;
+  patchImm(Data, 0x3FFFF, static_cast<uint32_t>(Hi));
+  patchImm(Data + 4, 0x7FF, static_cast<uint32_t>(Lo1));
+  patchImm(Data + 8, 0x7FF, static_cast<uint32_t>(Lo2));
+  patchImm(Data + 12, 0x7FF, static_cast<uint32_t>(Lo3));
 }
 
 class RMAsmBackend : public MCAsmBackend {
@@ -67,8 +74,8 @@ public:
     if (Kind < FirstTargetFixupKind) {
       // Constant data fixups (.byte/.short/.word/.quad).
       unsigned Size = getFixupKindInfo(Kind).TargetSize / 8;
-      for (unsigned i = 0; i != Size; ++i)
-        Data[i] = static_cast<uint8_t>((Value >> (8 * i)) & 0xff);
+      for (unsigned I = 0; I != Size; ++I)
+        Data[I] = static_cast<uint8_t>((Value >> (8 * I)) & 0xff);
       return;
     }
 
@@ -77,48 +84,32 @@ public:
       llvm_unreachable("unknown RM fixup kind");
     case RM::fixup_rm_pcrel_12: {
       uint32_t Disp = static_cast<uint32_t>(static_cast<int64_t>(Value) >> 2);
-      patchImm(Data, 0xFFF, 4, Disp);
+      patchImm(Data, 0xFFF, Disp);
       break;
     }
     case RM::fixup_rm_pcrel_21: {
       uint32_t Disp = static_cast<uint32_t>(static_cast<int64_t>(Value) >> 2);
-      patchImm(Data, 0x1FFFFF, 4, Disp);
+      patchImm(Data, 0x1FFFFF, Disp);
       break;
     }
     case RM::fixup_rm_pcrel_15:
-      patchImm(Data, 0x7FFF, 4, static_cast<uint32_t>(Value));
+      patchImm(Data, 0x7FFF, static_cast<uint32_t>(Value));
       break;
-    case RM::fixup_rm_hi18: {
-      int64_t Hi = splitHi(static_cast<int64_t>(Value));
-      patchImm(Data, 0x3FFFF, 4, static_cast<uint32_t>(Hi));
+    case RM::fixup_rm_abs_addr:
+    case RM::fixup_rm_pcrel_addr:
+      patchAddrSeq(Data, static_cast<int64_t>(Value));
       break;
-    }
-    case RM::fixup_rm_lo11_1:
-    case RM::fixup_rm_lo11_2:
-    case RM::fixup_rm_lo11_3: {
-      int64_t Lo = splitLo(static_cast<int64_t>(Value));
-      int64_t Lo1 = Lo / 3;
-      int64_t Lo2 = (Lo - Lo1) / 2;
-      int64_t Lo3 = Lo - Lo1 - Lo2;
-      int64_t Chunk = Kind == RM::fixup_rm_lo11_1 ? Lo1
-                      : Kind == RM::fixup_rm_lo11_2 ? Lo2
-                                                    : Lo3;
-      patchImm(Data, 0x7FF, 4, static_cast<uint32_t>(Chunk));
-      break;
-    }
     }
   }
 
   MCFixupKindInfo getFixupKindInfo(MCFixupKind Kind) const override {
     static const MCFixupKindInfo Infos[RM::NumTargetFixupKinds] = {
-        // name                 offset bits flags
+        // name                   offset bits flags
         {"fixup_rm_pcrel_12", 4, 12, 0},
         {"fixup_rm_pcrel_21", 4, 21, 0},
         {"fixup_rm_pcrel_15", 4, 15, 0},
-        {"fixup_rm_hi18", 4, 18, 0},
-        {"fixup_rm_lo11_1", 4, 11, 0},
-        {"fixup_rm_lo11_2", 4, 11, 0},
-        {"fixup_rm_lo11_3", 4, 11, 0},
+        {"fixup_rm_abs_addr", 4, 18, 0},
+        {"fixup_rm_pcrel_addr", 4, 18, 0},
     };
     if (Kind < FirstTargetFixupKind)
       return MCAsmBackend::getFixupKindInfo(Kind);
@@ -133,7 +124,7 @@ public:
     // => Inst = (2 << 1) = 0x4.
     static const char Nop[4] = {0x04, 0x00, 0x00, 0x00};
     uint64_t N = Count / 4;
-    for (uint64_t i = 0; i < N; ++i)
+    for (uint64_t I = 0; I < N; ++I)
       OS.write(Nop, 4);
     // Anything left over cannot be a well-formed instruction; pad with zero.
     OS.write_zeros(static_cast<unsigned>(Count % 4));

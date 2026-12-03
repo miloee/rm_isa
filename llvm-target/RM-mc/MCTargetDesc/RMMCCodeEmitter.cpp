@@ -55,6 +55,12 @@ public:
                         SmallVectorImpl<MCFixup> &Fixups,
                         const MCSubtargetInfo &STI) const;
 
+  // lu12i/auipc imm18: integer immediates encode directly, symbol expressions
+  // become absolute / PC-relative address materialisation relocations.
+  unsigned getUImm18(const MCInst &MI, unsigned OpNo,
+                     SmallVectorImpl<MCFixup> &Fixups,
+                     const MCSubtargetInfo &STI) const;
+
   // Memory immediates, scaled by the access size (1/2/4/8 bytes).
   unsigned getMemImm1(const MCInst &MI, unsigned OpNo,
                       SmallVectorImpl<MCFixup> &Fixups,
@@ -124,6 +130,25 @@ unsigned RMMCCodeEmitter::getJALTarget(
     return 0;
   }
   return static_cast<unsigned>(MO.getImm() >> 2);
+}
+
+unsigned RMMCCodeEmitter::getUImm18(
+    const MCInst &MI, unsigned OpNo, SmallVectorImpl<MCFixup> &Fixups,
+    const MCSubtargetInfo & /*STI*/) const {
+  const MCOperand &MO = MI.getOperand(OpNo);
+  if (MO.isExpr()) {
+    bool PcRel = MI.getOpcode() == RM::AUIPC;
+    MCFixup FX = MCFixup::create(
+        0, MO.getExpr(),
+        MCFixupKind(PcRel ? RM::fixup_rm_pcrel_addr : RM::fixup_rm_abs_addr));
+    if (PcRel)
+      FX.setPCRel();
+    Fixups.push_back(FX);
+    return 0;
+  }
+  if (MO.isImm())
+    return static_cast<unsigned>(MO.getImm());
+  llvm_unreachable("Unsupported uimm18 operand");
 }
 
 unsigned RMMCCodeEmitter::getMemImmScale(const MCInst &MI, unsigned OpNo,

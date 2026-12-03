@@ -7,6 +7,7 @@
 
 #include "RMFixupKinds.h"
 #include "RMMCTargetDesc.h"
+#include "llvm/ADT/Twine.h"
 #include "llvm/BinaryFormat/ELF.h"
 #include "llvm/MC/MCELFObjectWriter.h"
 #include "llvm/MC/MCFixup.h"
@@ -30,11 +31,10 @@ protected:
   unsigned getRelocType(const MCFixup &Fixup, const MCValue & /*Target*/,
                         bool IsPCRel) const override;
 
-  // Keep the symbol on absolute materialisation relocations: lld needs the
-  // same S+A for the HI18 and all LO11 chunks of one address.
+  // Address materialisation relocations need the real symbol (and the same
+  // S+A is not reused, but keeping the symbol makes readobj output readable).
   bool needsRelocateWithSymbol(const MCValue &, unsigned Type) const override {
-    return Type == ELF::R_RM_HI18 || Type == ELF::R_RM_LO11_1 ||
-           Type == ELF::R_RM_LO11_2 || Type == ELF::R_RM_LO11_3;
+    return Type == ELF::R_RM_ADDR || Type == ELF::R_RM_PCREL_ADDR;
   }
 };
 
@@ -48,7 +48,11 @@ unsigned RMELFObjectWriter::getRelocType(const MCFixup &Fixup,
   if (IsPCRel) {
     switch (Kind) {
     default:
-      reportError(Fixup.getLoc(), "unsupported PC-relative relocation type");
+      reportError(Fixup.getLoc(), Twine("unsupported PC-relative relocation type"));
+      return ELF::R_RM_NONE;
+    case FK_Data_4:
+      // A PC-relative .word is not part of the RM ABI yet.
+      reportError(Fixup.getLoc(), Twine("unsupported PC-relative data relocation"));
       return ELF::R_RM_NONE;
     case RM::fixup_rm_pcrel_12:
       return ELF::R_RM_PCREL_12;
@@ -56,30 +60,26 @@ unsigned RMELFObjectWriter::getRelocType(const MCFixup &Fixup,
       return ELF::R_RM_PCREL_21;
     case RM::fixup_rm_pcrel_15:
       return ELF::R_RM_PCREL_15;
+    case RM::fixup_rm_pcrel_addr:
+      return ELF::R_RM_PCREL_ADDR;
     }
   }
 
   switch (Kind) {
   default:
-    reportError(Fixup.getLoc(), "unsupported relocation type");
+    reportError(Fixup.getLoc(), Twine("unsupported relocation type"));
     return ELF::R_RM_NONE;
   case FK_Data_1:
   case FK_Data_2:
-    reportError(Fixup.getLoc(), "RM does not support 1/2-byte symbol data "
-                                "relocations");
+    reportError(Fixup.getLoc(),
+                Twine("RM does not support 1/2-byte symbol data relocations"));
     return ELF::R_RM_NONE;
   case FK_Data_4:
     return ELF::R_RM_32;
   case FK_Data_8:
     return ELF::R_RM_64;
-  case RM::fixup_rm_hi18:
-    return ELF::R_RM_HI18;
-  case RM::fixup_rm_lo11_1:
-    return ELF::R_RM_LO11_1;
-  case RM::fixup_rm_lo11_2:
-    return ELF::R_RM_LO11_2;
-  case RM::fixup_rm_lo11_3:
-    return ELF::R_RM_LO11_3;
+  case RM::fixup_rm_abs_addr:
+    return ELF::R_RM_ADDR;
   }
 }
 

@@ -8,14 +8,19 @@
 //
 // RM (RISC-V MILO) relocation types, encoding spec v1.3.1 / RM ABI v1.
 //
-// Encodings are little-endian, 32-bit fixed-length instructions, ELF64.
-// "P" is the address of the relocated field, "S" the symbol value and "A" the
-// addend.  Control transfers are 4-byte aligned and store disp/4.
+// ELF64, little-endian, 32-bit fixed-length instructions.  "P" is the address
+// of the relocated field, "S" the symbol value, "A" the addend.  Control
+// transfers are 4-byte aligned and store disp/4.
 //
-// The absolute address of a symbol is materialised by
-//   lu12i rd, hi ; addi rd, rd, lo1 ; addi rd, rd, lo2 ; addi rd, rd, lo3
-// (see RMFixupKinds.h); R_RM_HI18 computes hi and R_RM_LO11_{1,2,3} split the
-// residual lo = (S + A) - (hi << 12) into three signed-11-bit chunks.
+// R_RM_ADDR / R_RM_PCREL_ADDR relocate a complete four-instruction address
+// materialisation sequence (lu12i|auipc + 3 x addi, 16 bytes):
+//
+//   hi = (V + 2048) >> 12,  lo = V - (hi << 12) in [-2048, 2047]
+//   lo1 = lo / 3, lo2 = (lo - lo1) / 2, lo3 = lo - lo1 - lo2
+//   first instruction imm18[21:4] = hi
+//   following addi imm11[14:4]   = lo1, lo2, lo3 (at +4, +8, +12)
+//
+// where V = S + A for R_RM_ADDR and V = S + A - P for R_RM_PCREL_ADDR.
 //
 //===----------------------------------------------------------------------===//
 
@@ -29,7 +34,5 @@ ELF_RELOC(R_RM_PCREL_21,   2) // JAL off21       = (S + A - P) / 4
 ELF_RELOC(R_RM_PCREL_15,   3) // JALR imm15      = (S + A - P)
 ELF_RELOC(R_RM_32,         4) // absolute 32-bit data
 ELF_RELOC(R_RM_64,         5) // absolute 64-bit data
-ELF_RELOC(R_RM_HI18,       6) // LU12I/AUIPC imm18 = (S + A + 2048) >> 12
-ELF_RELOC(R_RM_LO11_1,     7) // ADDI imm11 = lo / 3
-ELF_RELOC(R_RM_LO11_2,     8) // ADDI imm11 = (lo - lo1) / 2
-ELF_RELOC(R_RM_LO11_3,     9) // ADDI imm11 = lo - lo1 - lo2
+ELF_RELOC(R_RM_ADDR,       6) // lu12i + 3 x addi absolute address (16 bytes)
+ELF_RELOC(R_RM_PCREL_ADDR, 7) // auipc + 3 x addi PC-relative address (16 bytes)

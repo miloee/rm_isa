@@ -1,7 +1,10 @@
 include_directories( ${CMAKE_CURRENT_BINARY_DIR}/.. ${CMAKE_CURRENT_SOURCE_DIR}/.. )
 
 add_llvm_component_library(LLVMRMCodeGen
-  RMAsmPrinter.cpp
+  # RMAsmPrinter.cpp must live in the target root directory so that LLVM's
+  # file(GLOB "<td>/*AsmPrinter.cpp") registers the RM asm printer; the build
+  # script moves it there, and the CodeGen library compiles it from ../.
+  ${CMAKE_CURRENT_SOURCE_DIR}/../RMAsmPrinter.cpp
   RMFrameLowering.cpp
   RMInstrInfo.cpp
   RMMachineFunctionInfo.cpp
