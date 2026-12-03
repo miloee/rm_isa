@@ -11,6 +11,7 @@
 #include "llvm/MC/MCInstrInfo.h"
 #include "llvm/MC/MCParser/AsmLexer.h"
 #include "llvm/MC/MCParser/MCAsmParser.h"
+#include <string>
 #include "llvm/MC/MCParser/MCParsedAsmOperand.h"
 #include "llvm/MC/MCParser/MCTargetAsmParser.h"
 #include "llvm/MC/MCRegisterInfo.h"
@@ -141,7 +142,17 @@ ParseStatus RMAsmParser::tryParseRegister(MCRegister &Reg, SMLoc &StartLoc,
     return ParseStatus::NoMatch;
   StartLoc = Tok.getLoc();
   EndLoc = Tok.getEndLoc();
-  Reg = MatchRegisterName(Tok.getIdentifier());
+  StringRef Name = Tok.getIdentifier();
+  // ADR-001：fN 是 rN 的别名（统一寄存器文件）
+  std::string Alias;
+  if (Name.size() > 1 && Name[0] == 'f') {
+    unsigned long long Idx = 0;
+    if (!Name.drop_front(1).getAsInteger(10, Idx)) {
+      Alias = "r" + std::to_string(Idx);
+      Name = Alias;
+    }
+  }
+  Reg = MatchRegisterName(Name);
   if (!Reg)
     return ParseStatus::NoMatch;
   Parser.Lex();

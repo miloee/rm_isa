@@ -19,7 +19,8 @@ const hdr = parseCsvLine(lines[0]);
 const rows = lines.slice(1).map(l => { const c = parseCsvLine(l); return Object.fromEntries(hdr.map((h, i) => [h, c[i] ?? ""])); });
 
 const isReg = (t) => /^([rfc]\d+|sp|ra)$/.test(t);
-const cls = (t) => t.startsWith("f") ? "FPR" : "GPR";
+// ADR-001：统一寄存器，FP 操作数也用 GPR 类（fN 由汇编器映射为 rN 别名）
+const cls = (_t) => "GPR";
 const NAME = (mn) => mn.toUpperCase().replace(/\./g, "_");
 const SYS = ["ecall", "ebreak", "wfi", "fence", "fence.i", "pause", "rdcycle", "rdtime"];
 
