@@ -266,3 +266,17 @@ alpha / beta                  (m6-cat.sh)
 RESULT: PASS (strtol/hex formatting: rmsim == spike-rm == expected)
 RESULT: PASS (multi-file cat: rmsim == spike-rm == expected)
 ```
+
+## M6 第十二轮：snprintf 格式化（va_list 转发）（2026-12-04 凌晨）
+
+libc 增加 `vsnprintf`/`snprintf`（`%d/%ld/%u/%x/%s/%c/%%` + 宽度/补零 + 截断），
+新测试 `fmttool.c` 用 snprintf 构造字符串后 `puts` 输出，同时覆盖 **va_list 作为参数转发**。
+
+验收（M6 汇总 **15/15 PASS**）：
+
+```
+val=42 tail=ok
+hex=001f char=Z num=-1234
+truncat                       # cap=8 截断
+RESULT: PASS (snprintf formatting: rmsim == spike-rm == expected, exit 39)
+```

@@ -175,3 +175,69 @@ long strtol(const char *s, char **end, int base) {
   if (end) *end = (char *)s;
   return neg ? -v : v;
 }
+
+/* snprintf：把格式化结果写进缓冲区（子集：%d/%ld/%u/%x/%s/%c/%% + 宽度与补零） */
+typedef struct { char *out; unsigned long cap; unsigned long pos; } sbuf_t;
+static void sb_putc(sbuf_t *b, char c) {
+  if (b->pos + 1 < b->cap) b->out[b->pos] = c;
+  b->pos++;
+}
+static void sb_puts(sbuf_t *b, const char *s) {
+  while (*s) { sb_putc(b, *s); s++; }
+}
+static void sb_num(sbuf_t *b, unsigned long v, int base, int width, int zero, int is_neg) {
+  char tmp[24]; int i = 0, pad;
+  if (v == 0) tmp[i++] = '0';
+  while (v) {
+    unsigned long d = v % (unsigned long)base;
+    tmp[i++] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+    v /= (unsigned long)base;
+  }
+  if (is_neg) sb_putc(b, '-');
+  for (pad = i; pad < width; pad++) sb_putc(b, zero ? '0' : ' ');
+  while (i > 0) sb_putc(b, tmp[--i]);
+}
+int vsnprintf(char *out, unsigned long cap, const char *fmt, __builtin_va_list ap) {
+  sbuf_t b; b.out = out; b.cap = cap; b.pos = 0;
+  while (*fmt) {
+    if (*fmt != '%') { sb_putc(&b, *fmt++); continue; }
+    fmt++;
+    int zero = 0, width = 0, islong = 0;
+    if (*fmt == '0') { zero = 1; fmt++; }
+    while (*fmt >= '0' && *fmt <= '9') { width = width * 10 + (*fmt - '0'); fmt++; }
+    if (*fmt == 'l') { islong = 1; fmt++; }
+    char c = *fmt ? *fmt++ : 0;
+    switch (c) {
+    case 'd': {
+      long v = islong ? __builtin_va_arg(ap, long)
+                      : (long)__builtin_va_arg(ap, int);
+      if (v < 0) sb_num(&b, (unsigned long)(-v), 10, width, zero, 1);
+      else sb_num(&b, (unsigned long)v, 10, width, zero, 0);
+      break;
+    }
+    case 'u':
+      sb_num(&b, islong ? __builtin_va_arg(ap, unsigned long)
+                        : (unsigned long)__builtin_va_arg(ap, unsigned int),
+             10, width, zero, 0);
+      break;
+    case 'x':
+      sb_num(&b, islong ? __builtin_va_arg(ap, unsigned long)
+                        : (unsigned long)__builtin_va_arg(ap, unsigned int),
+             16, width, zero, 0);
+      break;
+    case 's': sb_puts(&b, __builtin_va_arg(ap, const char *)); break;
+    case 'c': sb_putc(&b, (char)__builtin_va_arg(ap, int)); break;
+    case '%': sb_putc(&b, '%'); break;
+    default: break;
+    }
+  }
+  if (cap) out[b.pos < cap ? b.pos : cap - 1] = 0;
+  return (int)b.pos;
+}
+int snprintf(char *out, unsigned long cap, const char *fmt, ...) {
+  __builtin_va_list ap;
+  __builtin_va_start(ap, fmt);
+  int r = vsnprintf(out, cap, fmt, ap);
+  __builtin_va_end(ap);
+  return r;
+}
