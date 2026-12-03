@@ -37,7 +37,7 @@ INITIALIZE_PASS(RMDAGToDAGISelLegacy, "rm-isel", "RM Instruction Selection",
 
 void RMDAGToDAGISel::Select(SDNode *N) {
   SDLoc DL(N);
-  if (N->isMachineOpcode()) {
+  if (N->isMachineOpcode() || N->getOpcode() == ISD::Register) {
     N->setNodeId(-1);
     return;
   }
@@ -76,11 +76,26 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::i64, Ops));
     return;
   }
+  case ISD::CopyFromReg: {
+    SDValue Op = N->getOperand(1);
+    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::COPY, DL,
+                                          N->getValueType(0), Op));
+    return;
+  }
+  case ISD::CopyToReg: {
+    SDValue Ops[] = {N->getOperand(2), N->getOperand(1)};
+    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::COPY, DL, MVT::Other,
+                                          Ops));
+    return;
+  }
   case RMISD::RET: {
     ReplaceNode(N, CurDAG->getMachineNode(RM::RET, DL, MVT::Other, N->getOperand(0)));
     return;
   }
   default:
+    errs() << "RM ISel: cannot select node ";
+    N->print(errs(), CurDAG);
+    errs() << "\n";
     llvm_unreachable("Cannot select node");
   }
 }

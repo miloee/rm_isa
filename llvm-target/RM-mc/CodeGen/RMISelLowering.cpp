@@ -8,6 +8,9 @@
 
 using namespace llvm;
 
+#define GET_CALLING_CONV
+#include "RMGenCallingConv.inc"
+
 #define GET_SDNODE_INFO
 #include "RMGenSDNodeInfo.inc"
 
@@ -50,6 +53,19 @@ SDValue RMTargetLowering::LowerFormalArguments(
     SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
     const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
     SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  SmallVector<CCValAssign, 16> ArgLocs;
+  CCState CCInfo(CallConv, IsVarArg, MF, ArgLocs, *DAG.getContext());
+  CCInfo.AnalyzeFormalArguments(Ins, CC_RM);
+  for (auto &VA : ArgLocs) {
+    if (VA.isRegLoc()) {
+      InVals.push_back(DAG.getCopyFromReg(Chain, DL, VA.getLocReg(),
+                                          VA.getLocVT()));
+    } else {
+      // 栈参数：暂不支持
+      return SDValue();
+    }
+  }
   return Chain;
 }
 
