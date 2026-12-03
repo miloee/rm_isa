@@ -1,7 +1,11 @@
 # RM 编码 v2 分配草案（bit0 分类 + 格式类 major + funct 子操作码）
 
 > 状态：草案（2026-12-03，用户确认走路线 A）
-> 目标：**bit0 = 0 标量指令，bit0 = 1 非标量（向量/协处理器）指令**；
+> 修订（v2.1，用户确认）：**浮点 load/store 全部移除**（统一寄存器下它就是整数 load/store）；
+> **fmv.* 移除**（统一寄存器下就是 mv）；**非标量 major 一律不分配**，全部奇数 major 整块预留，
+> 向量方案后续单独设计（与标量编码解耦）。
+>
+> 目标：**bit0 = 0 标量指令，bit0 = 1 非标量（将来定义，当前只预留）**；
 > major opcode 按“格式类 + 功能块”压缩；子操作码放 funct，遵循《RM 编码分配规范》的整块/连续/成对/对称规则。
 
 ---
@@ -48,13 +52,10 @@
 | 0x30 | FP 比较 | funct = (fmt << 4) | cond；cond: 0 eq, 1 ne, 2 lt, 3 ge, 4 gt, 5 le, 6 ltu, 7 geu, 8 gtu, 9 leu |
 | 0x32 | FP↔FP 转换 | funct = (srcfmt << 3) | dstfmt |
 | 0x34 | 整数↔FP 转换 | funct = (fmt << 2) | kind；kind: 0 i→f(signed), 1 i→f(unsigned), 2 f→i(signed), 3 f→i(unsigned)；signed/unsigned 成对 |
-| 0x36 | FP 搬移/分类 | 0 fmv.x.w, 1 fmv.w.x, 2 fmv.x.d, 3 fmv.d.x, 4 fmv.x.h, 5 fmv.h.x, 6 fclass.s, 7 fclass.d, 8 fclass.h, 9 fclass.bf |
 | 0x38 | I 型 ALU 立即数 | 0 addi, 1 andi, 2 ori, 3 xori, 4 slti, 5 sltiu, 6 addiw, 7 slli, 8 srli, 9 srai, 0x0A cseli |
 | 0x3A | load 立即数偏移 | 0 lb, 1 lbu, 2 lh, 3 lhu, 4 lw, 5 lwu, 6 ld |
 | 0x3C | store 立即数偏移 | 0 sb, 1 sh, 2 sw, 3 sd |
 | 0x3E | CSR | 0 csrrw, 1 csrrs, 2 csrrc, 3 csrrwi, 4 csrrsi, 5 csrrci |
-| 0x40 | FP load | 0 flb8, 1 flh, 2 flw, 3 fld |
-| 0x42 | FP store | 0 fsb8, 1 fsh, 2 fsw, 3 fsd |
 | 0x44 | fcsr | 0 frcsr, 1 fscsr, 2 frrm, 3 frflags |
 | 0x46 | B2 条件分支 | 0 beq, 1 bne, 2 blt, 3 bge, 4 bgt, 5 ble, 6 bltu, 7 bgeu, 8 bgtu, 9 bleu, 0x0A jirl |
 | 0x48 | B1 单寄存器分支 | 0 beqz, 1 bnez, 2 bltz, 3 bgez, 4 blez, 5 bgtz, 6 jr, 7 ret |
@@ -64,27 +65,39 @@
 | 0x50 | MZ 立即数装载 | 0 movz, 1 movk |
 | 0x52-0x7E | **预留（标量整块）** | — |
 
+> 注：删除 FP load/store 与 fmv 后本表出现编号空缺（原 0x40/0x42/0x36），最终 v2 定稿时会整块重排紧凑编号；本草案的 major 号是**分配顺序占位**，不是最终值。
+
 说明：
 - 偶数 major 共 64 个，本表用掉 0x00-0x50 共 41 个，剩 23 个（0x52-0x7E）整块预留。
 - 所有“一操作一 major”的历史用法收拢为“一格式类一 major + funct”，这是能腾出分类位的前提。
 
 ---
 
-## 3. 非标量 major 分配（奇数）
+## 2.1 为什么移除浮点 load/store 与 fmv
 
-| major | 用途 |
-|---|---|
-| 0x01 | 向量算术（funct 内部再按格式/操作分配，遵循对称表） |
-| 0x03 | 向量 FMA |
-| 0x05 | 向量比较/掩码 |
-| 0x07 | 向量转换（int↔FP、格式间） |
-| 0x09 | 向量 load |
-| 0x0B | 向量 store |
-| 0x0D | 向量↔标量搬移 |
-| 0x0F | 向量控制（vsetvl、长度、掩码寄存器操作等） |
-| 0x11-0x7F | **预留（非标量整块）**：协处理器、未来加速器 |
+统一寄存器（ADR-001）下，FP 值与整数共用 r0-r63，**load/store 只是位搬运**，与整数访存没有区别：
 
----
+| 需要的操作 | v1（旧） | v2（统一后） |
+|---|---|---|
+| 读 f64 | fld | ld（64 位） |
+| 读 f32（零扩展规范） | flw | lwu（32 位零扩展；f32 高位为 0） |
+| 读 f16/bf16 | flh | lhu |
+| 读 fp8 | flb8 | lbu |
+| 写 f64 | fsd | sd |
+| 写 f32 | fsw | sw |
+| 写 f16/bf16 | fsh | sh |
+| 写 fp8 | fsb8 | sb |
+| FP 寄存器间搬移 | fmv.x.d / fmv.d.x 等 | mv（整数寄存器搬移） |
+
+因此 v2 **删除 flb8/flh/flw/fld、fsb8/fsh/fsw/fsd 与全部 fmv.***；汇编器可把旧助记符作为**别名**（fld→ld、fsw→sw、fmv.d.x→mv）保留，不占编码。这样 ABI/上下文也更简单：FP 没有独立的内存访问语义。
+
+## 3. 非标量 major（奇数）
+
+**本阶段不分配任何非标量 major。**
+
+- 所有奇数 major（0x01, 0x03, ..., 0x7F，共 64 个）全部整块预留；
+- 向量/协处理器的编码方案后续单独设计，届时再按 bit0=1 的空间分配；
+- 标量指令集不依赖向量编码的任何细节，二者只通过 bit0 分类位解耦。
 
 ## 4. 字段布局约定
 
