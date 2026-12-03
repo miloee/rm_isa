@@ -32,12 +32,11 @@ void RMInstrInfo::storeRegToStackSlot(
     Register SourceRegister, bool IsKill, int FrameIndex,
     const TargetRegisterClass *RegisterClass, Register VReg,
     MachineInstr::MIFlag Flags) const {
-  const MachineFunction &MF = *MBB.getParent();
-  (void)MF;
+  // SD 的操作数顺序：imm12(帧偏移, 待消解), 基址(sp), 被存的值
   BuildMI(MBB, Position, DebugLoc(), get(RM::SD))
-      .addReg(SourceRegister, getKillRegState(IsKill))
       .addFrameIndex(FrameIndex)
-      .addReg(RM::R18);
+      .addReg(RM::R18)
+      .addReg(SourceRegister, getKillRegState(IsKill));
 }
 
 void RMInstrInfo::loadRegFromStackSlot(
@@ -45,8 +44,7 @@ void RMInstrInfo::loadRegFromStackSlot(
     Register DestinationRegister, int FrameIndex,
     const TargetRegisterClass *RegisterClass, Register VReg,
     unsigned SubReg, MachineInstr::MIFlag Flags) const {
-  BuildMI(MBB, Position, DebugLoc(), get(RM::LD))
-      .addReg(DestinationRegister, RegState::Define)
+  BuildMI(MBB, Position, DebugLoc(), get(RM::LD), DestinationRegister)
       .addFrameIndex(FrameIndex)
       .addReg(RM::R18);
 }

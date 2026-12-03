@@ -100,11 +100,19 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceUses(SDValue(N, 0), N->getOperand(0));
     CurDAG->RemoveDeadNode(N);
     return;
+  case ISD::UNDEF:
+    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::IMPLICIT_DEF, DL,
+                                          N->getValueType(0)));
+    return;
   case ISD::LOAD: {
     auto *LN = cast<LoadSDNode>(N);
     if (LN->getMemoryVT() != MVT::i64 || LN->getAddressingMode() != ISD::UNINDEXED)
       break;
-    SDValue Ops[] = {N->getOperand(2), N->getOperand(1), N->getOperand(0)};
+    // 偏移：目前只支持常数偏移（undef 视为 0）；非常数偏移以后再加
+    SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
+    if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2)))
+      Off = CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i64);
+    SDValue Ops[] = {Off, N->getOperand(1), N->getOperand(0)};
     EVT ResTys[] = {MVT::i64, MVT::Other};
     ReplaceNode(N, CurDAG->getMachineNode(RM::LD, DL, ResTys, Ops));
     return;
@@ -113,7 +121,10 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     auto *SN = cast<StoreSDNode>(N);
     if (SN->isTruncatingStore() || SN->getMemoryVT() != MVT::i64)
       break;
-    SDValue Ops[] = {N->getOperand(3), N->getOperand(2), N->getOperand(1),
+    SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
+    if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(3)))
+      Off = CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i64);
+    SDValue Ops[] = {Off, N->getOperand(2), N->getOperand(1),
                      N->getOperand(0)};
     EVT ResTys[] = {MVT::Other};
     ReplaceNode(N, CurDAG->getMachineNode(RM::SD, DL, ResTys, Ops));
