@@ -5,7 +5,7 @@
 f:                                      # @f
 # %bb.0:
 	add r21, r21, r22
-	ret
+	jalr r0, r16, 0
 .Lfunc_end0:
 	.size	f, .Lfunc_end0-f
                                         # -- End function

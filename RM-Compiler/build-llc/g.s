@@ -4,27 +4,18 @@
 	.type	g,@function
 g:                                      # @g
 # %bb.0:
-	movz r1, 65535, 1
-	movz r0, 65535, 0
-	or r0, r0, r1
-	movz r1, 65535, 2
-	or r0, r0, r1
-	movz r1, 65535, 3
-	or r0, r0, r1
+	lu12i r0, 0
+	addi r0, r0, -1
 	blt r0, r21, .LBB0_2
-	b .LBB0_1
+	jal r0, .LBB0_1
 .LBB0_1:                                # %neg
-	movz r1, 65535, 1
-	movz r0, 65535, 0
-	or r0, r0, r1
-	movz r1, 65535, 2
-	or r0, r0, r1
-	movz r1, 65535, 3
-	or r21, r0, r1
-	ret
+	lu12i r0, 0
+	addi r21, r0, -1
+	jalr r0, r16, 0
 .LBB0_2:                                # %pos
-	movz r21, 1, 0
-	ret
+	lu12i r0, 0
+	addi r21, r0, 1
+	jalr r0, r16, 0
 .Lfunc_end0:
 	.size	g, .Lfunc_end0-g
                                         # -- End function

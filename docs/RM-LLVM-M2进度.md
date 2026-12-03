@@ -132,3 +132,14 @@
 - 修复：机器节点 chain 必须放最后（BB 操作数曾被当成 chain）；分支符号表达式解析为 MCExpr；PCRel fixup 标记 + getFixupKindInfo；fixup 数量哨兵；GT/LE 交换操作数转 BLT/BGE；JS 汇编器补 bgt/ble/bgtu/bleu 并支持数字形式 movz 移位。
 - 回归：416/416 编码与往返、rmcc 端到端、data-test、三基准全部通过。
 - 下一步：load/store、调用与栈帧（M2 剩余），然后 M3 浮点。
+
+## 编码 v1.3 重基线（2026-12-03）
+
+- M1 重新验收（新编码）：**llvm-mc 编码 300/300、反汇编往返 300/300、伪指令 31/31**（脚本 _tools/check-encodings-v13.py、check-roundtrip-v13.py、check-pseudo-v13.py）；
+- 模拟器、汇编器均已迁移到 v1.3（RM-Tools/sim --check-encoding 300/300；RM-Tools/utils/test-asm-v13.cjs 338/338）；
+- M2 整数端到端（llc → asm.mjs → rmsim）：**add/branch/mem/loop/call 五个用例全部 PASS**（call 用例 r21=43）。
+
+### M3 探测（FP lowering）
+
+- 新增 RM-Compiler/tools/run-llc-fpadd.mjs 与 tests/llc-fpadd.ll（double fadd）；
+- 当前 llc 在 SelectionDAG::LegalizeTypes() 崩溃（FP 类型合法化未配置）——M3 待做的第一项：为 f32/f64（以及 h/bf）配置 legal 类型/寄存器类与 lowering（统一寄存器模型）。

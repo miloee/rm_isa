@@ -4,9 +4,10 @@
 	.type	callee,@function
 callee:                                 # @callee
 # %bb.0:
-	movz r0, 1, 0
+	lu12i r0, 0
+	addi r0, r0, 1
 	sll r21, r21, r0
-	ret
+	jalr r0, r16, 0
 .Lfunc_end0:
 	.size	callee, .Lfunc_end0-callee
                                         # -- End function
@@ -16,10 +17,13 @@ caller:                                 # @caller
 # %bb.0:
 	addi r18, r18, -8
 	sd r16, 0(r18)
-	bl callee
-	movz r0, 1, 0
+	jal r16, callee
+	lu12i r0, 0
+	addi r0, r0, 1
 	add r21, r21, r0
-	ret
+	ld r16, 0(r18)
+	addi r18, r18, 8
+	jalr r0, r16, 0
 .Lfunc_end1:
 	.size	caller, .Lfunc_end1-caller
                                         # -- End function
