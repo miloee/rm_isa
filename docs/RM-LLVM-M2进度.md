@@ -1,6 +1,6 @@
 # RM 完整 LLVM 后端 —— M2（CodeGen）进度
 
-> 日期：2026-12-03　状态：**TableGen 地基已接入并通过 llvm-mc 构建验证；CodeGen C++ 已开始写（2 个文件），llc 尚未构建**
+> 日期：2026-12-03　状态：**TableGen 地基已接入并通过 llvm-mc 构建验证；CodeGen C++ 写了 6 个文件（WIP，未接入 CMake），llc 尚未构建**
 
 ## 一、本轮做了什么
 
@@ -55,3 +55,13 @@
 5. `RMISelLowering` / `RMISelDAGToDAG`（先支持 constant/ALU/ret，再 formals/branches）
 6. `RMAsmPrinter` + `RMMCInstLower` + `RMTargetObjectFile`
 7. CMake CodeGen 库 + 子目录；构建 `llc`，跑首个 IR。
+
+## 六、第三轮进展（2026-12-03 深夜）
+
+- 新增 CodeGen 源文件（**WIP，未加入 CMake，不影响 M1 构建**）：
+  - `CodeGen/RM.h`（后端入口）
+  - `CodeGen/RMRegisterInfo.h/.cpp`（保留寄存器、帧索引消解）
+  - `CodeGen/RMSubtarget.h/.cpp`（RMGenSubtargetInfo 包装）
+  - `CodeGen/RMInstrInfo.h/.cpp`（copyPhysReg、栈槽 load/store）
+- 尚未写的文件（下一步）：`RMFrameLowering`、`RMISelLowering`、`RMISelDAGToDAG`、`RMAsmPrinter`、`RMMCInstLower`、`RMTargetObjectFile`、`RMTargetMachine`、`RMTargetTransformInfo`、`CodeGen/CMakeLists.txt`。
+- 已知接口事实（已核对生成文件）：本版本 `RMGenInstrInfo` ctor 为 `(STI, TRI, CFSetup, CFDestroy, CatchRet, Return)`；`RMGenSubtargetInfo(Triple, CPU, TuneCPU, FS)`；`RMGenRegisterInfo(RA)`；RegisterInfo 的生成文件已拆成 Enums/MCDesc/Header/TargetDesc 四个 .inc，用 `GET_REGINFO_*` 选择。
