@@ -453,6 +453,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     return;
   }
   // 乘法高位（常数除法的强度削减会用到）：mulhu/mulh
+  case ISD::ROTL: case ISD::ROTR: {
+    unsigned Opc = N->getOpcode() == ISD::ROTL ? RM::ROL : RM::ROR;
+    SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::i64, Ops));
+    return;
+  }
   case ISD::MULHU: case ISD::MULHS: {
     unsigned Opc = N->getOpcode() == ISD::MULHU ? RM::MULHU : RM::MULH;
     SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
@@ -675,13 +681,17 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     // 操作数：callee、隐式使用的参数寄存器...、chain（chain 必须最后）。
     // 中间那些 RegisterSDNode 由 InstrEmitter 变成调用指令的隐式使用。
     SmallVector<SDValue, 12> Ops;
-    Ops.push_back(N->getOperand(0));  // callee
+    SDValue Callee = N->getOperand(0);
+    Ops.push_back(Callee);
     unsigned E = N->getNumOperands() - 1;
     for (unsigned I = 1; I != E; ++I)
       Ops.push_back(N->getOperand(I));
     Ops.push_back(N->getOperand(E));  // chain
     EVT ResTys[] = {MVT::Other, MVT::Glue};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::BL, DL, ResTys, Ops));
+    bool Sym = Callee.getOpcode() == ISD::TargetGlobalAddress ||
+               Callee.getOpcode() == ISD::TargetExternalSymbol;
+    ReplaceNode(N, CurDAG->getMachineNode(Sym ? RM::BL : RM::CALLR, DL,
+                                          ResTys, Ops));
     return;
   }
   case RMISD::RET: {

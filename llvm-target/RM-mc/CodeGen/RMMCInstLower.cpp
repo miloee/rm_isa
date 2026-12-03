@@ -20,6 +20,13 @@ void RMMCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   if (Opc == RM::B || Opc == RM::BL) {
     OutMI.setOpcode(RM::JAL);
     OutMI.addOperand(MCOperand::createReg(Opc == RM::BL ? RM::R16 : RM::R0));
+  } else if (Opc == RM::CALLR) {
+    // 间接调用：jalr r16, rs, 0
+    OutMI.setOpcode(RM::JALR);
+    OutMI.addOperand(MCOperand::createReg(RM::R16));
+    OutMI.addOperand(MCOperand::createReg(MI->getOperand(0).getReg()));
+    OutMI.addOperand(MCOperand::createImm(0));
+    return;
   } else if (Opc == RM::BRIND) {
     // 间接跳转：jalr r0, rs, 0
     OutMI.setOpcode(RM::JALR);

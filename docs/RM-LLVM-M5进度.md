@@ -101,6 +101,15 @@ bash _tools/m5-cfi-accept.sh
 
 说明：是否生成 `.eh_frame` 遵循 LLVM 规则——函数/模块带 `uwtable`（clang `-funwind-tables`/`-fexceptions`）时才发；普通 C 代码不加该选项不生成（与主流目标一致）。
 
+## M5 第六轮：rotate/间接调用补齐（C 差分 13/13）
+
+扩充 C 差分套件到 13 个程序（新增 t10_struct 结构体传值/数组、t11_bits 位运算/rotate、t12_fpmath 浮点混合、t13_indirect 函数指针），-O0/-O2 都 13/13 PASS，并补齐两个真实 CodeGen 缺口：
+
+1. **`ISD::ROTL/ROTR`**：选择到 ISA 的 `rol/ror`（此前 t11 的 rotate 直接 cannot select）。
+2. **间接调用（函数指针）**：新增 `CALLR` 伪指令（`jalr r16, rs, 0`，isCall + 调用破坏列表）；选择器按 callee 是否为符号决定 `BL` 还是 `CALLR`；`RMMCInstLower` 展开 CALLR。此前间接调用会退化成 `jal r16, r0`（寄存器操作数被当符号）→ 跑飞。
+
+（过程中还修正了 `RMInstrFormats.td` 里 `let isCall/Defs ... in` 的作用域：新增 CALLR 时误让 BL 落在作用域外，调用破坏列表失效。）
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；
