@@ -252,6 +252,27 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(RM::XORI, DL, MVT::i64, Ops));
     return;
   }
+  // 取局部变量地址：FrameIndex 作为值出现 -> ADDI rd, R18, targetframeindex
+  case ISD::FrameIndex: {
+    int FI = cast<FrameIndexSDNode>(N)->getIndex();
+    SDValue Base = CurDAG->getRegister(RM::R18, MVT::i64);
+    SDValue Ops[] = {Base, CurDAG->getTargetFrameIndex(FI, MVT::i64)};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::ADDI, DL, MVT::i64, Ops));
+    return;
+  }
+  // 除法/取余：RM 有 div/divu/rem/remu（i32 值已提升为 i64，结果再截断）
+  case ISD::SDIV: case ISD::UDIV: case ISD::SREM: case ISD::UREM: {
+    unsigned Opc;
+    switch (N->getOpcode()) {
+    case ISD::SDIV: Opc = RM::DIV; break;
+    case ISD::UDIV: Opc = RM::DIVU; break;
+    case ISD::SREM: Opc = RM::REM; break;
+    default: Opc = RM::REMU; break;
+    }
+    SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::i64, Ops));
+    return;
+  }
   // 窄类型扩展（C 前端会给 i8/i16/i32 参数加 signext/zeroext 属性）：
   // 统一寄存器模型下 i8/i16/i32 值以 i64 承载，扩展 = 左移再算术/逻辑右移。
   case ISD::SIGN_EXTEND_INREG: {
@@ -316,6 +337,7 @@ void RMDAGToDAGISel::Select(SDNode *N) {
                                           N->getValueType(0), Addr));
     return;
   }
+  case ISD::RegisterMask:
   case ISD::CopyFromReg:
   case ISD::CopyToReg:
   case ISD::EntryToken:

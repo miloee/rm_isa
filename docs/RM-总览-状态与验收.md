@@ -22,7 +22,7 @@
 | 正式 LLVM 23.1.7 | ✅ | `/home/milo/rvv-alt/llvm-official/build-official`（llc/llvm-mc/llvm-readobj/llvm-objdump/llvm-objcopy/ld.lld）；M1 300/300、M2 5/5、M3 11/11+4/4、M4 检查全过 |
 | Spike(RM) 模拟器 | ✅ | 模块化 `rm/`（12 文件，复用 Spike sim_t/HTIF/ELF）；差分 **305/305 PASS**；ELF 链路 A/B 通过；22.8 Msteps/s |
 | M5 DWARF | ✅ 首轮 | `_tools/m5-dwarf-accept.sh`：DWARF5 CU/行表/子程序/变量；`dwarfdump --verify` No errors；C 源码经通用 IR → RM 对象 → lld → spike-rm 执行 main=6 |
-| M5 差分/生产化 | 🔄 | C 级端到端已通；随机/基准差分待做 |
+| M5 差分/生产化 | ✅ 首轮 | C 级差分套件 **7/7 PASS**（算术/循环/数组/指针/递归 fib/switch/FP，与原生 gcc 结果一致）；修复调用破坏、div/rem、FrameIndex 取址三类缺陷 |
 | M6 Linux 用户态 | ⏳ | 待 M5 |
 
 ## 可复现验收命令

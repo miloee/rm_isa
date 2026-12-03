@@ -139,3 +139,10 @@ li 展开（最多约 12 条）。语义/校验值不变。
 - tests/run.mjs、tests/data-test.mjs 仍用旧编码的 JS iss.cjs，v1.3 下不能跑；对应能力已由
   tools/run-e2e-sim.mjs + tools/run-fp-unify-sim.mjs 覆盖。
 - LLVM 后端（llc）仍按同一编码规范迁移；rmcc 与 llc 的差分测试（M5）未开始。
+
+## M5 进度（2026-12-04 凌晨）
+- [x] DWARF：.debug_* 全套 + dwarfdump --verify No errors + 行表/子程序/变量
+- [x] C 级差分套件 7/7（clang IR → llc RM → lld → spike-rm vs 原生 gcc）
+- [x] 修复：BL 调用破坏寄存器列表、div/rem 选择、FrameIndex 取址、默认选择 fatal error
+- [ ] M5 剩余：随机差分/基准差分、.debug_frame/CFI、参数寄存器位置优化
+- [ ] M6：Linux 用户态（syscall 完整、动态加载、musl）
