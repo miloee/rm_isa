@@ -256,6 +256,22 @@ clang 对 `{i64,i64}` 的按值返回会在 IR 里表示成 `[2 x i64]`（返回
 
 （t17 首版曾因 `(unsigned long)负double` 的 UB 导致 gcc -O2 结果不同，已改为保证非负的转换。）
 
+## M5 第十五轮：全优化级别矩阵（2026-12-04 凌晨）
+
+把 C 差分套件参数化（`CSUITE_OPT`，llc 只接受 O0–O3，`-Os` 的 IR 用 llc -O2 生成），矩阵结果：
+
+| 级别 | C 差分 |
+|---|---|
+| -O0 | 17/17 PASS |
+| -O1 | **17/17 PASS** |
+| -O2 | 17/17 PASS |
+| -O3 | **17/17 PASS** |
+| -Os | **17/17 PASS** |
+
+随机 C 差分也支持 `RANDOM_OPTS` 指定优化级别：`RANDOM_OPTS=O1,O3` 下 30/30 PASS。
+
+这覆盖了 LLVM 优化管线的不同阶段（含 -O3 的 loop/instcombine 等会引入 freeze 等节点），是后端稳健性的额外证据。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；

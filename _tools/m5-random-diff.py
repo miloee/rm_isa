@@ -9,6 +9,8 @@
 """
 import os, random, subprocess, sys, tempfile, pathlib
 
+OPTS = os.environ.get("RANDOM_OPTS", "O0,O2").split(",")
+
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 20
 SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 20261204
 ROOT = "/mnt/d/dsh_workspace"
@@ -114,7 +116,7 @@ for idx in range(N):
     nat_rc = subprocess.run([str(nat)]).returncode & 0xff
     ok = True
     detail = []
-    for ol in ("O0", "O2"):
+    for ol in OPTS:
         ll = D / ("rand%03d.%s.ll" % (idx, ol))
         obj = D / ("rand%03d.%s.o" % (idx, ol))
         elf = D / ("rand%03d.%s.elf" % (idx, ol))
