@@ -9,7 +9,11 @@
 > ① WSL 建了独立 `build-rm` 基线（RISCV-only，llvm-mc 编译成功）；
 > ② LLVM 源码 `Triple.h`/`Triple.cpp`/`TargetDataLayout.cpp` 打了 RM 架构补丁（单测编译通过，未提交）；
 > ③ 生成了新 TableGen 骨架 `llvm-target/RM-mc/`（370 条定义 + 46 条待补，**未注册进 build**）。
-> 旧的 `llvm-target/RM/` 是 12-01 放弃的 Lanai 模板骨架，两者不要混用。M0–M6 全部尚未开始执行。
+> 旧的 `llvm-target/RM/` 是 12-01 放弃的 Lanai 模板骨架，两者不要混用。
+>
+> **2026-12-03 状态更新**：M0 与 M1 前半已完成 —— RM 已注册为 LLVM target，
+> `llvm-mc -triple=rm --show-encoding` 汇编 **416/416** 条指令且编码与测试向量逐位一致；
+> 详见 `docs/RM-LLVM-M1进度.md`，代码在 `llvm-target/RM-mc/`。M1 后半（反汇编器）、M2–M6 未做。
 
 ---
 

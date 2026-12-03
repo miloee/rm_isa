@@ -3,17 +3,13 @@
 
 include "RMInstrFormats.td"
 
-class RMImmAsmOperand : AsmOperandClass {
-  let Name = "Imm";
-  let RenderMethod = "addImmOperands";
-}
-def simm12 : Operand<i32> { let ParserMatchClass = RMImmAsmOperand; }
-def uimm19 : Operand<i32> { let ParserMatchClass = RMImmAsmOperand; }
-def imm8   : Operand<i32> { let ParserMatchClass = RMImmAsmOperand; }
-def off13br : Operand<i32> { let ParserMatchClass = RMImmAsmOperand; let EncoderMethod = "getImmScale4"; }
-def off19br : Operand<i32> { let ParserMatchClass = RMImmAsmOperand; let EncoderMethod = "getImmScale4"; }
-def off25br : Operand<i32> { let ParserMatchClass = RMImmAsmOperand; let EncoderMethod = "getImmScale4"; }
-def off13p  : Operand<i32> { let ParserMatchClass = RMImmAsmOperand; let EncoderMethod = "getImmScale8"; }
+def simm12 : Operand<i32> { let ParserMatchClass = ImmAsmOperand; }
+def uimm19 : Operand<i32> { let ParserMatchClass = ImmAsmOperand; }
+def imm8   : Operand<i32> { let ParserMatchClass = ImmAsmOperand; }
+def off13br : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale4"; }
+def off19br : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale4"; }
+def off25br : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale4"; }
+def off13p  : Operand<i32> { let ParserMatchClass = ImmAsmOperand; let EncoderMethod = "getImmScale8"; }
 
 class RM_SYS<string asmstr, bits<7> funct> : InstRM<0x04, (outs), (ins), asmstr> {
   let Inst{13-7} = funct;
@@ -51,6 +47,9 @@ def DIVW : RM_R3<0x0, 0x19, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "divw $rd,
 def DIVUW : RM_R3<0x0, 0x1a, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "divuw $rd, $rs1, $rs2">;
 def REMW : RM_R3<0x0, 0x1b, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "remw $rd, $rs1, $rs2">;
 def REMUW : RM_R3<0x0, 0x1c, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "remuw $rd, $rs1, $rs2">;
+def SLLI : RM_SHIFTI<0x0, 0x1d, (outs GPR:$rd), (ins GPR:$rs1, simm12:$shamt), "slli $rd, $rs1, $shamt">;
+def SRLI : RM_SHIFTI<0x0, 0x1e, (outs GPR:$rd), (ins GPR:$rs1, simm12:$shamt), "srli $rd, $rs1, $shamt">;
+def SRAI : RM_SHIFTI<0x0, 0x1f, (outs GPR:$rd), (ins GPR:$rs1, simm12:$shamt), "srai $rd, $rs1, $shamt">;
 def CLZ : RM_R2<0x1, 0x0, (outs GPR:$rd), (ins GPR:$rs1), "clz $rd, $rs1">;
 def CTZ : RM_R2<0x1, 0x1, (outs GPR:$rd), (ins GPR:$rs1), "ctz $rd, $rs1">;
 def CPOP : RM_R2<0x1, 0x2, (outs GPR:$rd), (ins GPR:$rs1), "cpop $rd, $rs1">;
@@ -76,6 +75,10 @@ def BSET : RM_R3<0x1, 0x15, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "bset $rd,
 def BCLR : RM_R3<0x1, 0x16, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "bclr $rd, $rs1, $rs2">;
 def BINV : RM_R3<0x1, 0x17, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "binv $rd, $rs1, $rs2">;
 def BEXT : RM_R3<0x1, 0x18, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "bext $rd, $rs1, $rs2">;
+def BSETI : RM_SHIFTI<0x1, 0x19, (outs GPR:$rd), (ins GPR:$rs1, simm12:$shamt), "bseti $rd, $rs1, $shamt">;
+def BCLRI : RM_SHIFTI<0x1, 0x1a, (outs GPR:$rd), (ins GPR:$rs1, simm12:$shamt), "bclri $rd, $rs1, $shamt">;
+def BINVI : RM_SHIFTI<0x1, 0x1b, (outs GPR:$rd), (ins GPR:$rs1, simm12:$shamt), "binvi $rd, $rs1, $shamt">;
+def BEXTI : RM_SHIFTI<0x1, 0x1c, (outs GPR:$rd), (ins GPR:$rs1, simm12:$shamt), "bexti $rd, $rs1, $shamt">;
 def MV : RM_R2<0x2, 0x0, (outs GPR:$rd), (ins GPR:$rs1), "mv $rd, $rs1">;
 def NEG : RM_R2<0x2, 0x1, (outs GPR:$rd), (ins GPR:$rs1), "neg $rd, $rs1">;
 def NOT : RM_R2<0x2, 0x2, (outs GPR:$rd), (ins GPR:$rs1), "not $rd, $rs1">;
@@ -104,8 +107,32 @@ def SBX : RM_R3<0x6, 0x0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sbx $rd, $r
 def SHX : RM_R3<0x6, 0x1, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "shx $rd, $rs1, $rs2">;
 def SWX : RM_R3<0x6, 0x2, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "swx $rd, $rs1, $rs2">;
 def SDX : RM_R3<0x6, 0x3, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sdx $rd, $rs1, $rs2">;
-def LDP : RM_P<0x9, (outs GPR:$rd), (ins off13p:$imm13, GPR:$rs1), "ldp $rd, $imm13($rs1)">;
-def STP : RM_P<0xa, (outs GPR:$rd), (ins off13p:$imm13, GPR:$rs1), "stp $rd, $imm13($rs1)">;
+def AMOADD_D : RM_AMO<0x7, 0x0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.d $rd, $rs2, (${rs1})">;
+def AMOADD_W : RM_AMO<0x7, 0x1, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.w $rd, $rs2, (${rs1})">;
+def AMOSWAP_D : RM_AMO<0x7, 0x2, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoswap.d $rd, $rs2, (${rs1})">;
+def AMOSWAP_W : RM_AMO<0x7, 0x3, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoswap.w $rd, $rs2, (${rs1})">;
+def AMOAND_D : RM_AMO<0x7, 0x4, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoand.d $rd, $rs2, (${rs1})">;
+def AMOAND_W : RM_AMO<0x7, 0x5, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoand.w $rd, $rs2, (${rs1})">;
+def AMOOR_D : RM_AMO<0x7, 0x6, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoor.d $rd, $rs2, (${rs1})">;
+def AMOOR_W : RM_AMO<0x7, 0x7, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoor.w $rd, $rs2, (${rs1})">;
+def AMOXOR_D : RM_AMO<0x7, 0x8, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoxor.d $rd, $rs2, (${rs1})">;
+def AMOXOR_W : RM_AMO<0x7, 0x9, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoxor.w $rd, $rs2, (${rs1})">;
+def AMOMIN_D : RM_AMO<0x7, 0xa, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomin.d $rd, $rs2, (${rs1})">;
+def AMOMIN_W : RM_AMO<0x7, 0xb, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomin.w $rd, $rs2, (${rs1})">;
+def AMOMAX_D : RM_AMO<0x7, 0xc, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomax.d $rd, $rs2, (${rs1})">;
+def AMOMAX_W : RM_AMO<0x7, 0xd, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomax.w $rd, $rs2, (${rs1})">;
+def AMOMINU_D : RM_AMO<0x7, 0xe, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amominu.d $rd, $rs2, (${rs1})">;
+def AMOMINU_W : RM_AMO<0x7, 0xf, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amominu.w $rd, $rs2, (${rs1})">;
+def AMOMAXU_D : RM_AMO<0x7, 0x10, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.d $rd, $rs2, (${rs1})">;
+def AMOMAXU_W : RM_AMO<0x7, 0x11, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.w $rd, $rs2, (${rs1})">;
+def FAMOADD_S : RM_AMO<0x7, 0x12, (outs FPR:$rd), (ins FPR:$rs2, GPR:$rs1), "famoadd.s $rd, $rs2, (${rs1})">;
+def FAMOSWAP_S : RM_AMO<0x7, 0x14, (outs FPR:$rd), (ins FPR:$rs2, GPR:$rs1), "famoswap.s $rd, $rs2, (${rs1})">;
+def FAMOADD_D : RM_AMO<0x7, 0x13, (outs FPR:$rd), (ins FPR:$rs2, GPR:$rs1), "famoadd.d $rd, $rs2, (${rs1})">;
+def FAMOSWAP_D : RM_AMO<0x7, 0x15, (outs FPR:$rd), (ins FPR:$rs2, GPR:$rs1), "famoswap.d $rd, $rs2, (${rs1})">;
+def CAS_D : RM_AMO<0x8, 0x0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.d $rd, $rs2, (${rs1})">;
+def CAS_W : RM_AMO<0x8, 0x10, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.w $rd, $rs2, (${rs1})">;
+def LDP : RM_P<0x9, (outs GPR:$rd), (ins off13p:$imm13, GPR:$rs1), "ldp $rd, ${imm13}(${rs1})">;
+def STP : RM_P<0xa, (outs GPR:$rd), (ins off13p:$imm13, GPR:$rs1), "stp $rd, ${imm13}(${rs1})">;
 def FADD_S : RM_R3<0xb, 0x0, (outs FPR:$rd), (ins FPR:$rs1, FPR:$rs2), "fadd.s $rd, $rs1, $rs2">;
 def FSUB_S : RM_R3<0xb, 0x1, (outs FPR:$rd), (ins FPR:$rs1, FPR:$rs2), "fsub.s $rd, $rs1, $rs2">;
 def FMUL_S : RM_R3<0xb, 0x2, (outs FPR:$rd), (ins FPR:$rs1, FPR:$rs2), "fmul.s $rd, $rs1, $rs2">;
@@ -350,25 +377,35 @@ def XORI : RM_I<0x31, (outs GPR:$rd), (ins GPR:$rs1, simm12:$imm12), "xori $rd, 
 def SLTI : RM_I<0x32, (outs GPR:$rd), (ins GPR:$rs1, simm12:$imm12), "slti $rd, $rs1, $imm12">;
 def SLTIU : RM_I<0x33, (outs GPR:$rd), (ins GPR:$rs1, simm12:$imm12), "sltiu $rd, $rs1, $imm12">;
 def ADDIW : RM_I<0x34, (outs GPR:$rd), (ins GPR:$rs1, simm12:$imm12), "addiw $rd, $rs1, $imm12">;
-def LB : RM_I<0x35, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lb $rd, $imm12($rs1)">;
-def LBU : RM_I<0x36, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lbu $rd, $imm12($rs1)">;
-def LH : RM_I<0x37, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lh $rd, $imm12($rs1)">;
-def LHU : RM_I<0x38, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lhu $rd, $imm12($rs1)">;
-def LW : RM_I<0x39, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lw $rd, $imm12($rs1)">;
-def LWU : RM_I<0x3a, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lwu $rd, $imm12($rs1)">;
-def LD : RM_I<0x3b, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "ld $rd, $imm12($rs1)">;
-def SB : RM_I<0x3c, (outs), (ins GPR:$rd, simm12:$imm12, GPR:$rs1), "sb $rd, $imm12($rs1)">;
-def SH : RM_I<0x3d, (outs), (ins GPR:$rd, simm12:$imm12, GPR:$rs1), "sh $rd, $imm12($rs1)">;
-def SW : RM_I<0x3e, (outs), (ins GPR:$rd, simm12:$imm12, GPR:$rs1), "sw $rd, $imm12($rs1)">;
-def SD : RM_I<0x3f, (outs), (ins GPR:$rd, simm12:$imm12, GPR:$rs1), "sd $rd, $imm12($rs1)">;
-def FLB8 : RM_I<0x46, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "flb8 $rd, $imm12($rs1)">;
-def FLH : RM_I<0x47, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "flh $rd, $imm12($rs1)">;
-def FLW : RM_I<0x48, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "flw $rd, $imm12($rs1)">;
-def FLD : RM_I<0x49, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fld $rd, $imm12($rs1)">;
-def FSB8 : RM_I<0x4a, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fsb8 $rd, $imm12($rs1)">;
-def FSH : RM_I<0x4b, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fsh $rd, $imm12($rs1)">;
-def FSW : RM_I<0x4c, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fsw $rd, $imm12($rs1)">;
-def FSD : RM_I<0x4d, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fsd $rd, $imm12($rs1)">;
+def LB : RM_I<0x35, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lb $rd, ${imm12}(${rs1})">;
+def LBU : RM_I<0x36, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lbu $rd, ${imm12}(${rs1})">;
+def LH : RM_I<0x37, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lh $rd, ${imm12}(${rs1})">;
+def LHU : RM_I<0x38, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lhu $rd, ${imm12}(${rs1})">;
+def LW : RM_I<0x39, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lw $rd, ${imm12}(${rs1})">;
+def LWU : RM_I<0x3a, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "lwu $rd, ${imm12}(${rs1})">;
+def LD : RM_I<0x3b, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "ld $rd, ${imm12}(${rs1})">;
+def SB : RM_I<0x3c, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "sb $rd, ${imm12}(${rs1})">;
+def SH : RM_I<0x3d, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "sh $rd, ${imm12}(${rs1})">;
+def SW : RM_I<0x3e, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "sw $rd, ${imm12}(${rs1})">;
+def SD : RM_I<0x3f, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "sd $rd, ${imm12}(${rs1})">;
+def CSRRW : RM_I<0x40, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "csrrw $rd, $imm12, $rs1">;
+def CSRRS : RM_I<0x41, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "csrrs $rd, $imm12, $rs1">;
+def CSRRC : RM_I<0x42, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "csrrc $rd, $imm12, $rs1">;
+def CSRRWI : RM_I<0x43, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "csrrwi $rd, $imm12, $rs1">;
+def CSRRSI : RM_I<0x44, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "csrrsi $rd, $imm12, $rs1">;
+def CSRRCI : RM_I<0x45, (outs GPR:$rd), (ins simm12:$imm12, GPR:$rs1), "csrrci $rd, $imm12, $rs1">;
+def FLB8 : RM_I<0x46, (outs FPR:$rd), (ins simm12:$imm12, GPR:$rs1), "flb8 $rd, ${imm12}(${rs1})">;
+def FLH : RM_I<0x47, (outs FPR:$rd), (ins simm12:$imm12, GPR:$rs1), "flh $rd, ${imm12}(${rs1})">;
+def FLW : RM_I<0x48, (outs FPR:$rd), (ins simm12:$imm12, GPR:$rs1), "flw $rd, ${imm12}(${rs1})">;
+def FLD : RM_I<0x49, (outs FPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fld $rd, ${imm12}(${rs1})">;
+def FSB8 : RM_I<0x4a, (outs FPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fsb8 $rd, ${imm12}(${rs1})">;
+def FSH : RM_I<0x4b, (outs FPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fsh $rd, ${imm12}(${rs1})">;
+def FSW : RM_I<0x4c, (outs FPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fsw $rd, ${imm12}(${rs1})">;
+def FSD : RM_I<0x4d, (outs FPR:$rd), (ins simm12:$imm12, GPR:$rs1), "fsd $rd, ${imm12}(${rs1})">;
+def FRCSR : RM_I1<0x4e, (outs GPR:$rd), (ins), "frcsr $rd">;
+def FSCSR : RM_I1<0x4f, (outs GPR:$rd), (ins), "fscsr $rd">;
+def FRRM : RM_I1<0x50, (outs GPR:$rd), (ins), "frrm $rd">;
+def FRFLAGS : RM_I1<0x51, (outs GPR:$rd), (ins), "frflags $rd">;
 def BEQ : RM_B2<0x58, (outs), (ins GPR:$rs1, GPR:$rs2, off13br:$off13), "beq $rs1, $rs2, $off13">;
 def BNE : RM_B2<0x59, (outs), (ins GPR:$rs1, GPR:$rs2, off13br:$off13), "bne $rs1, $rs2, $off13">;
 def BLT : RM_B2<0x5a, (outs), (ins GPR:$rs1, GPR:$rs2, off13br:$off13), "blt $rs1, $rs2, $off13">;
@@ -387,8 +424,13 @@ def BLEZ : RM_B1<0x66, (outs), (ins GPR:$rs, off19br:$off19), "blez $rs, $off19"
 def BGTZ : RM_B1<0x67, (outs), (ins GPR:$rs, off19br:$off19), "bgtz $rs, $off19">;
 def B : RM_J<0x68, (outs), (ins off25br:$off25), "b $off25">;
 def BL : RM_J<0x69, (outs), (ins off25br:$off25), "bl $off25">;
+def JIRL : RM_JIRL<(outs GPR:$rd), (ins GPR:$rs1, off13br:$off13), "jirl $rd, $rs1, $off13">;
 def JRD : RM_B1<0x6b, (outs), (ins GPR:$rs, off19br:$off19), "jr $rs, $off19">;
+def TBZ : RM_BT<0x6c, (outs), (ins GPR:$rs, simm12:$bitpos, off13br:$off13), "tbz $rs, $bitpos, $off13">;
+def TBNZ : RM_BT<0x6d, (outs), (ins GPR:$rs, simm12:$bitpos, off13br:$off13), "tbnz $rs, $bitpos, $off13">;
 def LU12I : RM_U<0x6e, (outs GPR:$rd), (ins uimm19:$imm19), "lu12i $rd, $imm19">;
 def AUIPC : RM_U<0x6f, (outs GPR:$rd), (ins uimm19:$imm19), "auipc $rd, $imm19">;
+def MOVZ : RM_MZ<0x70, (outs GPR:$rd), (ins uimm19:$imm16, simm12:$sh), "movz $rd, $imm16, $sh">;
+def MOVK : RM_MZ<0x71, (outs GPR:$rd), (ins uimm19:$imm16, simm12:$sh), "movk $rd, $imm16, $sh">;
 def CSELI : RM_CSELI<(outs GPR:$rd), (ins GPR:$rs1, imm8:$imm8, CReg:$cr), "cseli $rd, $rs1, $imm8, $cr">;
 def RET : RM_RET;

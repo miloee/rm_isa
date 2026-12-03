@@ -1,0 +1,122 @@
+diff --git a/llvm/include/llvm/TargetParser/Triple.h b/llvm/include/llvm/TargetParser/Triple.h
+index 7b24db1218..8cb7bf694b 100644
+--- a/llvm/include/llvm/TargetParser/Triple.h
++++ b/llvm/include/llvm/TargetParser/Triple.h
+@@ -114,7 +114,8 @@ public:
+     renderscript32, // 32-bit RenderScript
+     renderscript64, // 64-bit RenderScript
+     ve,             // NEC SX-Aurora Vector Engine
+-    LastArchType = ve
++    rm,             // RM (RISC-V MILO) 64-bit
++    LastArchType = rm
+   };
+   enum SubArchType {
+     NoSubArch,
+diff --git a/llvm/lib/TargetParser/TargetDataLayout.cpp b/llvm/lib/TargetParser/TargetDataLayout.cpp
+index a2125eeb82..e4f6963039 100644
+--- a/llvm/lib/TargetParser/TargetDataLayout.cpp
++++ b/llvm/lib/TargetParser/TargetDataLayout.cpp
+@@ -554,6 +554,8 @@ static std::string computeVEDataLayout(const Triple &T) {
+ 
+ std::string Triple::computeDataLayout(StringRef ABIName) const {
+   switch (getArch()) {
++  case Triple::rm:
++    return "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128";
+   case Triple::arm:
+   case Triple::armeb:
+   case Triple::thumb:
+diff --git a/llvm/lib/TargetParser/Triple.cpp b/llvm/lib/TargetParser/Triple.cpp
+index c6515425b7..b4a6808f0e 100644
+--- a/llvm/lib/TargetParser/Triple.cpp
++++ b/llvm/lib/TargetParser/Triple.cpp
+@@ -64,6 +64,8 @@ StringRef Triple::getArchTypeName(ArchType Kind) {
+     return "kalimba";
+   case lanai:
+     return "lanai";
++  case rm:
++    return "rm";
+   case loongarch32:
+     return "loongarch32";
+   case loongarch64:
+@@ -325,6 +327,8 @@ StringRef Triple::getArchTypePrefix(ArchType Kind) {
+     return "kalimba";
+   case lanai:
+     return "lanai";
++  case rm:
++    return "rm";
+   case shave:
+     return "shave";
+   case wasm32:
+@@ -715,6 +719,7 @@ Triple::ArchType Triple::getArchTypeForLLVMName(StringRef Name) {
+       .Case("spirv64", spirv64)
+       .Case("kalimba", kalimba)
+       .Case("lanai", lanai)
++      .Case("rm", rm)
+       .Case("shave", shave)
+       .Case("wasm32", wasm32)
+       .Case("wasm64", wasm64)
+@@ -865,6 +870,7 @@ Triple::ArchType Triple::parseArch(StringRef ArchName) {
+                  Triple::spirv64)
+           .StartsWith("kalimba", Triple::kalimba)
+           .Case("lanai", Triple::lanai)
++          .Case("rm", Triple::rm)
+           .Case("renderscript32", Triple::renderscript32)
+           .Case("renderscript64", Triple::renderscript64)
+           .Case("shave", Triple::shave)
+@@ -1182,6 +1188,8 @@ static Triple::SubArchType parseSubArch(StringRef SubArchName) {
+ 
+ static Triple::ObjectFormatType getDefaultFormat(const Triple &T) {
+   switch (T.getArch()) {
++  case Triple::rm:
++    return Triple::ELF;
+   case Triple::UnknownArch:
+   case Triple::aarch64:
+   case Triple::aarch64_32:
+@@ -2023,6 +2031,7 @@ unsigned Triple::getArchPointerBitWidth(llvm::Triple::ArchType Arch) {
+   case llvm::Triple::renderscript64:
+   case llvm::Triple::riscv64:
+   case llvm::Triple::riscv64be:
++  case llvm::Triple::rm:
+   case llvm::Triple::sparcv9:
+   case llvm::Triple::spirv:
+   case llvm::Triple::spir64:
+@@ -2070,6 +2079,9 @@ bool Triple::isArch16Bit() const {
+ Triple Triple::get32BitArchVariant() const {
+   Triple T(*this);
+   switch (getArch()) {
++  case Triple::rm:
++    T.setArch(UnknownArch);
++    break;
+   case Triple::UnknownArch:
+   case Triple::amdgcn:
+   case Triple::avr:
+@@ -2184,6 +2196,8 @@ Triple Triple::get32BitArchVariant() const {
+ Triple Triple::get64BitArchVariant() const {
+   Triple T(*this);
+   switch (getArch()) {
++  case Triple::rm:
++    break;
+   case Triple::UnknownArch:
+   case Triple::arc:
+   case Triple::avr:
+@@ -2710,6 +2724,8 @@ ExceptionHandling Triple::getDefaultExceptionHandling() const {
+     return ExceptionHandling::DwarfCFI;
+ 
+   switch (getArch()) {
++  case Triple::rm:
++    return ExceptionHandling::DwarfCFI;
+   case Triple::arc:
+   case Triple::csky:
+   case Triple::hexagon:
+diff --git a/llvm/CMakeLists.txt b/llvm/CMakeLists.txt
+index 4509fbaba1..041da97df0 100644
+--- a/llvm/CMakeLists.txt
++++ b/llvm/CMakeLists.txt
+@@ -596,6 +596,7 @@ set(LLVM_ALL_EXPERIMENTAL_TARGETS
+   CSKY
+   DirectX
+   M68k
++  RM
+   Xtensa
+ )
+ 

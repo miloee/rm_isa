@@ -34,7 +34,7 @@ class RM_R2<bits<7> major, bits<7> funct, dag outs, dag ins, string asmstr>
 }
 
 // 条件选择：csel rd, rs1, rs2, cN
-class RM_CSEL<bit inv, dag outs, dag ins, string asmstr>
+class RM_CSEL<bits<2> inv, dag outs, dag ins, string asmstr>
     : InstRM<0x03, outs, ins, asmstr> {
   bits<6> rd; bits<6> rs1; bits<6> rs2; bits<4> cr;
   let Inst{31-26} = rd;
@@ -46,7 +46,7 @@ class RM_CSEL<bit inv, dag outs, dag ins, string asmstr>
 }
 
 // cmov rd, rs1, cN
-class RM_CMOV<bit inv, dag outs, dag ins, string asmstr>
+class RM_CMOV<bits<2> inv, dag outs, dag ins, string asmstr>
     : InstRM<0x03, outs, ins, asmstr> {
   bits<6> rd; bits<6> rs1; bits<4> cr;
   let Inst{31-26} = rd;
@@ -108,12 +108,6 @@ class RM_J<bits<7> major, dag outs, dag ins, string asmstr>
   let Inst{31-7} = off25;
 }
 
-// SYS：无操作数系统指令
-class RM_SYS<bits<7> funct>
-    : InstRM<0x04, (outs), (ins), NAME) {
-  let Inst{13-7} = funct;
-  bits<7> Major = 0x04;
-}
 
 // 成对访存：ldp/stp rd, imm13(base)，imm13 以 8 字节缩放
 class RM_P<bits<7> major, dag outs, dag ins, string asmstr>
@@ -122,4 +116,58 @@ class RM_P<bits<7> major, dag outs, dag ins, string asmstr>
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
   let Inst{19-7} = imm13;
+}
+
+// 移位/位立即数：rs2 字段放 6 位 shamt
+class RM_SHIFTI<bits<7> major, bits<7> funct, dag outs, dag ins, string asmstr>
+    : InstRM<major, outs, ins, asmstr> {
+  bits<6> rd; bits<6> rs1; bits<6> shamt;
+  let Inst{31-26} = rd;
+  let Inst{25-20} = rs1;
+  let Inst{19-14} = shamt;
+  let Inst{13-7} = funct;
+}
+
+// AMO/CAS：rd, rs2(值), rs1(地址)
+class RM_AMO<bits<7> major, bits<7> funct, dag outs, dag ins, string asmstr>
+    : InstRM<major, outs, ins, asmstr> {
+  bits<6> rd; bits<6> rs1; bits<6> rs2;
+  let Inst{31-26} = rd;
+  let Inst{25-20} = rs1;
+  let Inst{19-14} = rs2;
+  let Inst{13-7} = funct;
+}
+
+// I 格式单寄存器（frcsr / frrm 等）
+class RM_I1<bits<7> major, dag outs, dag ins, string asmstr>
+    : InstRM<major, outs, ins, asmstr> {
+  bits<6> rd;
+  let Inst{31-26} = rd;
+}
+
+// jirl rd, rs1, imm13
+class RM_JIRL<dag outs, dag ins, string asmstr>
+    : InstRM<0x6a, outs, ins, asmstr> {
+  bits<6> rd; bits<6> rs1; bits<13> off13;
+  let Inst{31-26} = rd;
+  let Inst{25-20} = rs1;
+  let Inst{19-7} = off13;
+}
+
+// tbz/tbnz rs, bit, off13
+class RM_BT<bits<7> major, dag outs, dag ins, string asmstr>
+    : InstRM<major, outs, ins, asmstr> {
+  bits<6> rs; bits<6> bitpos; bits<13> off13;
+  let Inst{31-26} = rs;
+  let Inst{25-20} = bitpos;
+  let Inst{19-7} = off13;
+}
+
+// movz/movk rd, imm16, lslN
+class RM_MZ<bits<7> major, dag outs, dag ins, string asmstr>
+    : InstRM<major, outs, ins, asmstr> {
+  bits<6> rd; bits<16> imm16; bits<2> sh;
+  let Inst{31-26} = rd;
+  let Inst{25-10} = imm16;
+  let Inst{9-8} = sh;
 }

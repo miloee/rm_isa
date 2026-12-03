@@ -14,7 +14,7 @@
 | `RM-Compiler/` | 自研编译器后端：LLVM IR → RM 汇编（含条件执行 pass） |
 | `RM-Tools/` | 汇编器 + 模拟器（`asm.mjs` / `iss.cjs`） |
 | `llvm-target/RM/` | 旧 LLVM 官方后端骨架（12-01 放弃，留作参考） |
-| `llvm-target/RM-mc/` | 新 MC 层 TableGen 骨架（探索中，未注册进 LLVM build） |
+| `llvm-target/RM-mc/` | RM 的完整 LLVM MC 层（M1 已通过：llvm-mc 416/416 编码一致） |
 
 ## 流水线
 
@@ -60,7 +60,7 @@ node RM-Compiler/tools/run-linpack.mjs     # Linpack（需先 build-linpack.sh�
 
 > 当前是 **clang 前端 + 自研 rmcc 后端 + 自研 ISS** 的可用链路。
 > 完整 LLVM 官方 target 的计划见 [`docs/RM-完整LLVM计划.md`](docs/RM-完整LLVM计划.md)；
-> 目前只有探索性骨架（`llvm-target/RM-mc/` 与 WSL 里的 Triple 补丁），尚未接入构建。按用户 12-06 指令暂停大活、先整理文档。
+> 2026-12-03：`llvm-target/RM-mc/` 已作为 LLVM 实验 target 编译通过，`llvm-mc -triple=rm` 可汇编全部 416 条指令；详见 [RM-LLVM-M1进度.md](docs/RM-LLVM-M1进度.md)。
 
 ## 当前状态
 

@@ -5,6 +5,8 @@ include "RMSchedule.td"
 include "RMRegisterInfo.td"
 include "RMInstrInfo.td"
 
+defm : RemapAllTargetPseudoPointerOperands<GPR>;
+
 def RMInstrInfo : InstrInfo;
 
 def : ProcessorModel<"generic", RMSchedModel, []>;
