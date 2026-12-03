@@ -505,7 +505,7 @@ export function codegen(func, mod) {
         }
         case "bitcast": { loadOp(T0, ins.a); storeVal(T0, ins.dst); break; }
         case "fp1": {
-          // 浮点值在槽里存 8 字节原始位模式；整数寄存器与 f 寄存器之间用 fmv 搬运
+          // 浮点值在槽里存 8 字节原始位模式；统一寄存器文件下 fN 就是 rN 的别名，直接搬运位型
           const k = ins.k;
           if (k === "sitofp" || k === "uitofp") {
             loadOp(T0, ins.a);
