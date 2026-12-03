@@ -13,13 +13,14 @@ const OUT = resolve(ROOT, "build-llc");
 mkdirSync(OUT, { recursive: true });
 writeFileSync(resolve(OUT, "loop.ll"), "define i64 @sum(i64 %n) {" + NL +
   "entry:" + NL + "  br label %loop" + NL +
-  "loop:" + NL + "  %i = phi i64 [ 0, %entry ], [ %i2, %loop ]" + NL +
-  "  %s = phi i64 [ 0, %entry ], [ %s2, %loop ]" + NL +
-  "  %i2 = add i64 %i, 1" + NL +
-  "  %s2 = add i64 %s, %i2" + NL +
+  "loop:" + NL + "  %i = phi i64 [ 0, %entry ], [ %i2, %body ]" + NL +
+  "  %s = phi i64 [ 0, %entry ], [ %s2, %body ]" + NL +
   "  %c = icmp slt i64 %i, %n" + NL +
-  "  br i1 %c, label %loop, label %exit" + NL +
-  "exit:" + NL + "  ret i64 %s2" + NL + "}" + NL);
+  "  br i1 %c, label %body, label %exit" + NL +
+  "body:" + NL + "  %i2 = add i64 %i, 1" + NL +
+  "  %s2 = add i64 %s, %i2" + NL +
+  "  br label %loop" + NL +
+  "exit:" + NL + "  ret i64 %s" + NL + "}" + NL);
 execFileSync("wsl", ["-e", "bash", "-lc",
   "cd /home/milo/rvv-alt/llvm-project/build-rm && ./bin/llc -mtriple=rm -O0 /mnt/d/dsh_workspace/RM-Compiler/build-llc/loop.ll -o /mnt/d/dsh_workspace/RM-Compiler/build-llc/loop.s"],
   { stdio: "inherit" });
