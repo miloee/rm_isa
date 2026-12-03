@@ -27,6 +27,8 @@ rm -f "$LLVM_SRC/llvm/lib/Target/RM/CodeGen/RMAsmPrinter.cpp" \
 cp "$HERE/M4/ELFRelocs/RM.def" "$LLVM_SRC/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def"
 mkdir -p "$LLVM_SRC/lld/ELF/Arch"
 cp "$HERE/M4/lld/ELF/Arch/RM.cpp" "$LLVM_SRC/lld/ELF/Arch/RM.cpp"
+# M5: relocation resolver support for .debug_* sections (dwarfdump/objcopy).
+python3 "$HERE/M5/apply-dwarf-relocs.py" "$LLVM_SRC" || true
 rm -rf "$LLVM_SRC/llvm/lib/Target/RM/M4" \
        "$LLVM_SRC/llvm/lib/Target/RM/patches" \
        "$LLVM_SRC/llvm/lib/Target/RM/utils/check-encodings.mjs" \

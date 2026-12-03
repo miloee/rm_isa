@@ -16,6 +16,7 @@ RMMCAsmInfo::RMMCAsmInfo(const Triple &TT, const MCTargetOptions &Options)
   Data16bitsDirective = "\t.half\t";
   Data32bitsDirective = "\t.word\t";
   Data64bitsDirective = "\t.quad\t";
-  SupportsDebugInformation = false;
+  // M5: emit DWARF debug info (.debug_info/.debug_abbrev/.debug_line/...).
+  SupportsDebugInformation = true;
   UseIntegratedAssembler = true;
 }

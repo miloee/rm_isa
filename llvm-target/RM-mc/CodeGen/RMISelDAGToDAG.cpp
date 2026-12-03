@@ -252,6 +252,42 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(RM::XORI, DL, MVT::i64, Ops));
     return;
   }
+  // 窄类型扩展（C 前端会给 i8/i16/i32 参数加 signext/zeroext 属性）：
+  // 统一寄存器模型下 i8/i16/i32 值以 i64 承载，扩展 = 左移再算术/逻辑右移。
+  case ISD::SIGN_EXTEND_INREG: {
+    MVT ResVT = N->getSimpleValueType(0);
+    EVT FromVT = cast<VTSDNode>(N->getOperand(1))->getVT();
+    unsigned Bits = FromVT.getSizeInBits();
+    if (Bits >= 64 || ResVT != MVT::i64)
+      break;
+    unsigned Sh = 64 - Bits;
+    bool Signed = true;
+    SDValue Src = N->getOperand(0);
+    SDValue ShAmt = CurDAG->getTargetConstant(Sh, DL, MVT::i64);
+    SDValue S1[] = {Src, ShAmt};
+    SDValue Shifted =
+        SDValue(CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, S1), 0);
+    SDValue S2[] = {Shifted, CurDAG->getTargetConstant(Sh, DL, MVT::i64)};
+    ReplaceNode(N, CurDAG->getMachineNode(
+                       Signed ? RM::SRAI : RM::SRLI, DL, MVT::i64, S2));
+    return;
+  }
+  // 显式截断（C 的 (int)/(short)/(char) 转换）：保留低 Bits 位并零扩展。
+  case ISD::TRUNCATE: {
+    MVT ResVT = N->getSimpleValueType(0);
+    if (!ResVT.isInteger())
+      break;
+    unsigned Bits = ResVT.getSizeInBits();
+    if (Bits >= 64)
+      break;
+    unsigned Sh = 64 - Bits;
+    SDValue Src = N->getOperand(0);
+    SDValue S1[] = {Src, CurDAG->getTargetConstant(Sh, DL, MVT::i64)};
+    SDValue Shifted = SDValue(CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, S1), 0);
+    SDValue S2[] = {Shifted, CurDAG->getTargetConstant(Sh, DL, MVT::i64)};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, S2));
+    return;
+  }
   case ISD::ADD: case ISD::SUB: case ISD::AND: case ISD::OR: case ISD::XOR:
   case ISD::MUL: case ISD::SHL: case ISD::SRA: case ISD::SRL: {
     unsigned Opc = 0;
