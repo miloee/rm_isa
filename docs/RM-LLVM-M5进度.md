@@ -63,7 +63,10 @@ bash _tools/m5-c-suite.sh         # -O0 同样 PASS=8
 
 -O2 下也跑了 `-verify-machineinstrs`；M1–M4、M6 全部回归通过。
 
-已知缺口：varargs 测试在 -O2 下 `mix_vararg` 结果为 1145（期望 1157，差 12），双模拟器一致——说明是 -O2 的 va_list/栈参数代码生成问题，待查；跳转表未实现。
+已知缺口：varargs 测试在 -O2 下 `mix_vararg` 结果为 1145（期望 1157，差 12），双模拟器一致——说明是 -O2 的 va_list/栈参数代码生成问题。
+本轮定位：`c = va_arg(ap,int)` 在 -O2 下被折叠成从 slot0（a 的槽）读取，因为 DAG 的 store-to-load 转发把 `%3 = load ptr %2` 变成了 `FrameIndex(slot0)` 地址，后续 `%8 = %3 + 24` 的折叠链进入了错误地址；`a/b/p` 直接读固定槽仍正确。
+附带修复：i32 的 SEXTLOAD 必须选 `lw`（符号扩展）而不是 `lwu`（零扩展），否则 `va_arg(ap,int)` 负数、有符号 int 读取会错。
+待查：va_start 游标在 -O2 的地址折叠路径（下一轮处理）。跳转表未实现。
 
 ## 剩余（M5 后续 / M6）
 
