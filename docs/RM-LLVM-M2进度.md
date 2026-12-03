@@ -65,3 +65,8 @@
   - `CodeGen/RMInstrInfo.h/.cpp`（copyPhysReg、栈槽 load/store）
 - 尚未写的文件（下一步）：`RMFrameLowering`、`RMISelLowering`、`RMISelDAGToDAG`、`RMAsmPrinter`、`RMMCInstLower`、`RMTargetObjectFile`、`RMTargetMachine`、`RMTargetTransformInfo`、`CodeGen/CMakeLists.txt`。
 - 已知接口事实（已核对生成文件）：本版本 `RMGenInstrInfo` ctor 为 `(STI, TRI, CFSetup, CFDestroy, CatchRet, Return)`；`RMGenSubtargetInfo(Triple, CPU, TuneCPU, FS)`；`RMGenRegisterInfo(RA)`；RegisterInfo 的生成文件已拆成 Enums/MCDesc/Header/TargetDesc 四个 .inc，用 `GET_REGINFO_*` 选择。
+
+## 七、第四轮进展（2026-12-03 结束前）
+
+- 新增 WIP 文件（仍未接入 CMake）：`RMFrameLowering.h/.cpp`（目前只支持无栈帧叶子函数，栈帧 TODO）、`RMTargetTransformInfo.h`（BasicTTIImplBase 最小实现）。
+- 剩余：`RMISelLowering`、`RMISelDAGToDAG`、`RMAsmPrinter`、`RMMCInstLower`、`RMTargetObjectFile`、`RMTargetMachine`、`CodeGen/CMakeLists.txt`，然后构建 `llc`。
