@@ -33,7 +33,9 @@
 - **R10 统一访存**：FP 值使用整数 load/store（lbu/lhu/lwu/ld、sb/sh/sw/sd），不设 FP 专用访存指令；
   FP 位搬移使用整数 mv，不设 fmv。
 - **R11 伪指令不占编码**：语义完全可由现有指令展开的助记符必须做成汇编伪指令；当前名单见第 4 节。
-- **R12 跳转命名 RISC-V 风格**：直接跳 j/jal，间接跳 jalr/jr，返回 ret（伪指令）；寄存器与零比较分支用 beqz/bnez/bltz/bgez/blez/bgtz。
+- **R12 跳转命名 RISC-V 风格**：直接跳 j/jal、间接跳 jalr/jr、返回 ret（均为 jal/jalr 的伪指令）；与零比较分支用 beqz/bnez/bltz/bgez/blez/bgtz。
+- **R13 跳转类 rd=0 规则**：JAL/JALR 的 rd 字段为 0 表示不写目的寄存器（不链接）；这是"无恒零寄存器"下的 RISC-V 等价做法，仅对跳转指令生效。
+- **R14 分支松弛**：BRANCH/BT 的偏移只有 ±2KB，实现必须支持分支松弛（超范围合成 "反向分支 + JAL" 长跳序列）；汇编器/链接器/编译器都要实现。
 
 ## 3. major 区块总览（v2）
 
@@ -45,13 +47,14 @@
 | 0x30-0x36 | FP 比较 / FP 转换 / 整数↔FP 转换 / FP 分类 |
 | 0x38-0x3E | I 型 ALU 立即数 / CSELI / load / store |
 | 0x40-0x4A | CSR（6 个 major） |
-| 0x4C-0x56 | B2 条件分支（beq, bne, blt, bge, bltu, bgeu） |
-| 0x58 | B1 单寄存器分支（funct：beqz/bnez/bltz/bgez/blez/bgtz/jr，槽 7 预留） |
-| 0x5A-0x5C | J：j / jal |
-| 0x5E-0x60 | BT：tbz / tbnz |
-| 0x62-0x64 | U：lu12i / auipc |
-| 0x66-0x68 | MZ：movz / movk |
-| 0x6A-0x7E | **预留（标量整块，11 个 major）** |
+| 0x1E | BRANCH：条件分支（funct3 六个条件，off10，±2KB，需松弛） |
+| 0x20 | BRANCH-Z：与 0 比较分支（funct3，off16，±128KB） |
+| 0x22 | JAL：rd + off19（±2MB）；j/call 为伪指令 |
+| 0x24 | JALR：rd + rs1 + imm13；jr/ret 为伪指令 |
+| 0x26 | BT：tbz/tbnz（funct3，off10，需松弛） |
+| 0x28 | SYS：系统指令 |
+| 0x2A-0x30 | U：lu12i/auipc；MZ：movz/movk |
+| 0x32-0x7E | 类 25-63：按族备用 + 纯预留 |
 | bit0=1（64 位指令） | **整块预留（向量/协处理器，方案后续单独设计）** |
 
 ## 4. 伪指令（不占编码，MUST 由汇编器展开）
@@ -65,6 +68,7 @@
 | jr rs | jr rs, 0 | 完全等价 |
 | ret | jr ra, 0 | 完全等价；v2 删除独立 RET 编码 |
 | b / bl / jirl | j / jal / jalr | 旧名别名，迁移期保留，之后删除 |
+| jr ra | jalr r0, ra, 0 | 返回（ret 的展开形式） |
 | fld/fsw/... | ld/sw/... | 旧 FP 访存助记符作别名 |
 | fmv.* | mv | 旧 FP 搬移助记符作别名 |
 

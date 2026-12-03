@@ -26,24 +26,19 @@
 | 12 | 0x18 | STORE | funct3 + imm10（立即数按访问大小缩放）：0 sb(×1),1 sh(×2),2 sw(×4),3 sd(×8),4 **stp(×8)**,5-7 预留 |
 | 13 | 0x1A | CSR（寄存器形式） | csr10 + funct2：0 csrrw,1 csrrs,2 csrrc |
 | 14 | 0x1C | CSR（立即数形式） | csr10 + funct2：0 csrrwi,1 csrrsi,2 csrrci |
-| 15 | 0x1E | B2 | beq |
-| 16 | 0x20 | B2 | bne |
-| 17 | 0x22 | B2 | blt |
-| 18 | 0x24 | B2 | bge |
-| 19 | 0x26 | B2 | bltu |
-| 20 | 0x28 | B2 | bgeu |
-| 21 | 0x2A | B1 | funct3 + off16：0 beqz,1 bnez,2 bltz,3 bgez,4 blez,5 bgtz,6 jr,7 预留 |
-| 22 | 0x2C | J | j |
-| 23 | 0x2E | J | jal（call 为别名） |
-| 24 | 0x30 | BT | tbz |
-| 25 | 0x32 | BT | tbnz |
-| 26 | 0x34 | U | lu12i |
-| 27 | 0x36 | U | auipc |
-| 28 | 0x38 | MZ | movz |
-| 29 | 0x3A | MZ | movk |
-| 30 | 0x3C | SYS | funct：0 ecall,1 ebreak,2 wfi,3 fence,4 fence.i,5 pause,6 rdcycle,7 rdtime |
-| 31-34 | 0x3E-0x44 | — | **按族备用**：J 扩展、B2×2、B1 |
-| 35-63 | 0x46-0x7E | — | **纯预留（29 类）** |
+| 15 | 0x1E | BRANCH（双寄存器条件分支） | rs1[31:26], rs2[25:20], off10[19:10], funct3[9:7]；funct 0 beq,1 bne,2 blt,3 bge,4 bltu,5 bgeu,6-7 预留；off10×4 = ±2KB（需分支松弛） |
+| 16 | 0x20 | BRANCH-Z（与 0 比较分支） | rs[31:26], off16[25:10], funct3[9:7]；funct 0 beqz,1 bnez,2 bltz,3 bgez,4 blez,5 bgtz,6-7 预留；off16×4 = ±128KB |
+| 17 | 0x22 | JAL（直接跳转+链接） | rd[31:26], off19[25:7]（×4，±2MB）；j = jal r0（伪），call = jal ra（伪） |
+| 18 | 0x24 | JALR（间接跳转+链接） | rd[31:26], rs1[25:20], imm13[19:7]（字节，±4KB）；jr = jalr r0, rs, 0（伪），ret = jalr r0, ra, 0（伪） |
+| 19 | 0x26 | BT（位测试分支） | rs[31:26], bit6[25:20], off10[19:10], funct3[9:7]；funct 0 tbz, 1 tbnz；±2KB（需松弛） |
+| 20 | 0x28 | SYS | funct[13:7]：0 ecall,1 ebreak,2 wfi,3 fence,4 fence.i,5 pause,6 rdcycle,7 rdtime |
+| 21 | 0x2A | U | lu12i |
+| 22 | 0x2C | U | auipc |
+| 23 | 0x2E | MZ | movz |
+| 24 | 0x30 | MZ | movk |
+
+| 25-26 | 0x32-0x34 | — | **按族备用**：JALR 扩展、BRANCH 新条件 |
+| 27-63 | 0x36-0x7E | — | **纯预留（37 类）** |
 
 > 说明：CSR 采用方案 A：csr10（1024 个 CSR：priv 2 位 + index 8 位）+ funct2，寄存器/立即数形式各占 1 类。
 
@@ -62,7 +57,9 @@
 | CSR | csrrw, csrrs, csrrc, csrrwi, csrrsi, csrrci |
 | 条件执行 | csel, cmov, cseli |
 
-伪指令：bgt/ble/bgtu/bleu（交换）、call（=jal）、ret（=jr ra,0）、jr rs（=jr rs,0）、fne/fgt/fge（feq/flt/fle 的取反/交换）。
+伪指令：bgt/ble/bgtu/bleu（交换）、fne/fgt/fge（feq/flt/fle 的取反/交换）、call sym（=jal ra, sym）、j off（=jal r0, off）、jr rs（=jalr r0, rs, 0）、ret（=jalr r0, ra, 0）。
+
+**跳转类 rd=0 规则**：对 JAL/JALR，rd 字段为 0 表示**不写目的寄存器**（不链接）。其他指令类型里 r0 仍是可写的普通条件寄存器。
 
 ## 3. 格式布局
 
@@ -75,10 +72,11 @@
 | LOAD | rd[31:26], rs1[25:20], imm9[19:11]（按 funct 的访问大小缩放）, funct3[10:8], bit7 保留, major[6:0] |
 | STORE | rd[31:26](值), rs1[25:20](基址), imm10[19:10]（按 funct 缩放）, funct3[9:7], major[6:0] |
 | CSR | rd[31:26], rs1[25:20], csr10[19:10], funct[9:8], bit7 保留, major[6:0] |
-| B2 | rs1[31:26], rs2[25:20], off13[19:7], major[6:0] |
-| B1 | rs[31:26], off16[25:10], funct[9:7], major[6:0] |
-| J | off25[31:7], major[6:0] |
-| BT | rs[31:26], bit6[25:20], off13[19:7], major[6:0] |
+| BRANCH | rs1[31:26], rs2[25:20], off10[19:10], funct3[9:7], major[6:0] |
+| BRANCH-Z | rs[31:26], off16[25:10], funct3[9:7], major[6:0] |
+| JAL | rd[31:26], off19[25:7], major[6:0] |
+| JALR | rd[31:26], rs1[25:20], imm13[19:7], major[6:0] |
+| BT | rs[31:26], bit6[25:20], off10[19:10], funct3[9:7], major[6:0] |
 | U | rd[31:26], imm19[25:7], major[6:0] |
 | MZ | rd[31:26], imm16[25:10], sh[9:8], major[6:0] |
 | SYS | funct[13:7], rd/rs1 视指令, major[6:0] |
@@ -90,6 +88,15 @@
   这样同一类内所有访存指令共用一条“按访存大小缩放”的规则，编解码一致；
 - 范围：LOAD imm9 → lb ±256B、lh ±512B、lw/ld ±1–2KB；ldp ±2KB；STORE imm10 → 最大 ±4KB；
 - 对齐：ldp 要求 rd 为偶数、地址 8 字节对齐；stp 同理。
+
+## 3.2 控制流格式分组（RISC-V 式，已确认）
+
+- 条件分支统一格式 BRANCH：rs1/rs2/off10/funct3，6 个条件在一个类里；
+- 与 0 比较分支 BRANCH-Z：rs/off16/funct3（RM 无恒零寄存器，不能像 RISC-V 那样用 beq rs,x0，所以单独一个格式类）；
+- JAL（rd + off19）、JALR（rd + rs1 + imm13）各一个类；j/call/jr/ret 全是伪指令（依赖 rd=0 不写规则）；
+- BT 一个类（funct3 区分 tbz/tbnz）；
+- **BRANCH（±2KB）与 BT（±2KB）需要分支松弛**：超范围时编译器/汇编器合成
+  “反向条件分支 + JAL” 或 “JAL + 反向分支” 的长跳序列。
 
 ## 4. FP 指令子集（v3）
 
