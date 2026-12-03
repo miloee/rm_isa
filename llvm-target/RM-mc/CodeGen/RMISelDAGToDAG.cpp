@@ -1,5 +1,6 @@
 //===- RMISelDAGToDAG.cpp - RM DAG->DAG pattern selection --*- C++ -*-===//
 #include "RMISelLowering.h"
+#include "RM.h"
 #include "RMSubtarget.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -30,15 +31,15 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::Constant: {
     auto *C = cast<ConstantSDNode>(N);
     uint64_t V = C->getZExtValue();
-    SDValue Result = CurDAG->getMachineNode(RM::MOVZ, DL, MVT::i64,
+    SDValue Result = SDValue(CurDAG->getMachineNode(RM::MOVZ, DL, MVT::i64,
         CurDAG->getTargetConstant(V & 0xffff, DL, MVT::i64),
-        CurDAG->getTargetConstant(0, DL, MVT::i64));
+        CurDAG->getTargetConstant(0, DL, MVT::i64)), 0);
     for (unsigned Sh = 1; Sh < 4; ++Sh) {
       uint64_t Part = (V >> (16 * Sh)) & 0xffff;
       if (!Part) continue;
-      Result = CurDAG->getMachineNode(RM::MOVK, DL, MVT::i64, Result,
+      Result = SDValue(CurDAG->getMachineNode(RM::MOVK, DL, MVT::i64, Result,
           CurDAG->getTargetConstant(Part, DL, MVT::i64),
-          CurDAG->getTargetConstant(Sh, DL, MVT::i64));
+          CurDAG->getTargetConstant(Sh, DL, MVT::i64)), 0);
     }
     ReplaceNode(N, Result.getNode());
     return;
