@@ -209,3 +209,16 @@ libc-lite 增加 `strcmp`/`strcpy`/`qsort`（插入排序实现，行为确定�
 
 验收 `_tools/m6-sort.sh`：rmsim 与 spike-rm 输出逐字节相同、退出码 0、且与期望排序结果完全一致；
 加入 `_tools/m6-all.sh` 后 M6 汇总 **9/9 PASS**。
+
+## M6 第八轮：文件统计 + 排序工具（wc/sort 雏形，2026-12-04 凌晨）
+
+新增用户态工具 `wctool.c`：`openat` 打开宿主文件 → `read` 读入 → 统计行/词/字符数 → 用 `qsort`+`strcmp`
+把单词按字典序排序 → `puts` 输出。`syscalls3.s` 补充 `rm_brk`（libc `malloc` 依赖）。
+
+验收 `_tools/m6-wc.sh`（加入 `m6-all.sh` 后 M6 汇总 **10/10 PASS**）：
+
+```
+lines=3 words=5 chars=31
+alpha / bravo / charlie / delta / echo
+RESULT: PASS (file stats + qsort: rmsim == spike-rm == expected)
+```

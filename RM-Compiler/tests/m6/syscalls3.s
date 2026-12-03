@@ -28,3 +28,9 @@ rm_lseek:
   li r28, 62
   ecall
   jalr r0, r16, 0
+
+  .globl rm_brk
+rm_brk:
+  li r28, 214
+  ecall
+  jalr r0, r16, 0
