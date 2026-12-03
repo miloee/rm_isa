@@ -243,7 +243,8 @@ int main(int argc, char** argv) {
     if (!out.empty() && out.back() != '\n') std::fputc('\n', stdout);
   }
 
-  if (opt.dump_regs) {
+  // 与 rmsim 一致：致命错误（非法编码/越界访存）在 execute 里直接退出，不打印寄存器。
+  if (opt.dump_regs && !proc.error()) {
     for (int i = 0; i < 64; ++i)
       if (proc.reg(i))
         std::fprintf(stderr, "r%d=0x%llx ", i, static_cast<unsigned long long>(proc.reg(i)));

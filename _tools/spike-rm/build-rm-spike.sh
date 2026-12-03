@@ -60,6 +60,9 @@ with open(path, 'w', encoding='utf-8') as f:
 print('   已插入 EM_RM(0x4D52) 兼容检查')
 PY
 
+echo "== 2b) 重建 libfesvr.a（让 EM_RM 补丁进入 ELF 加载器）=="
+make -C "$BUILD_DIR" -j"${JOBS:-$(nproc)}" libfesvr.a >/dev/null
+
 echo "== 3) 编译 rm/*.cc =="
 mkdir -p "$OUT_DIR"
 CXX=${CXX:-g++}

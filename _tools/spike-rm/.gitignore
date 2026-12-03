@@ -1,0 +1,3 @@
+# 生成的镜像与中间文件（用 mkimg.mjs / gen-*.mjs 可复现）
+tests/**/*.img
+tests/llc/*.s
