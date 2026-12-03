@@ -16,10 +16,24 @@ public:
   RMDAGToDAGISel(RMTargetMachine &TM, CodeGenOptLevel OptLevel)
       : SelectionDAGISel(TM, OptLevel) {}
 
-
   void Select(SDNode *N) override;
 };
+
+class RMDAGToDAGISelLegacy : public SelectionDAGISelLegacy {
+public:
+  static char ID;
+  RMDAGToDAGISelLegacy(RMTargetMachine &TM, CodeGenOptLevel OptLevel)
+      : SelectionDAGISelLegacy(ID,
+                                std::make_unique<RMDAGToDAGISel>(TM, OptLevel)) {}
+
+  StringRef getPassName() const override { return "RM Instruction Selection"; }
+};
+
+char RMDAGToDAGISelLegacy::ID = 0;
 } // namespace
+
+INITIALIZE_PASS(RMDAGToDAGISelLegacy, "rm-isel", "RM Instruction Selection",
+                false, false)
 
 void RMDAGToDAGISel::Select(SDNode *N) {
   SDLoc DL(N);
@@ -71,6 +85,6 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   }
 }
 
-MachineFunctionPass *llvm::createRMISelDag(RMTargetMachine &TM) {
-  return new RMDAGToDAGISel(TM, TM.getOptLevel());
+FunctionPass *llvm::createRMISelDag(RMTargetMachine &TM, CodeGenOptLevel OptLevel) {
+  return new RMDAGToDAGISelLegacy(TM, OptLevel);
 }

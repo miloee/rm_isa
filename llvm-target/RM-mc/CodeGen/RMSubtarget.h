@@ -23,6 +23,8 @@ public:
   RMSubtarget(const Triple &TT, StringRef CPU, StringRef FS,
               const TargetMachine &TM);
 
+  void ParseSubtargetFeatures(StringRef CPU, StringRef TuneCPU, StringRef FS);
+
   const RMInstrInfo *getInstrInfo() const override { return &InstrInfo; }
   const RMFrameLowering *getFrameLowering() const override { return &FrameLowering; }
   const RMRegisterInfo *getRegisterInfo() const override {

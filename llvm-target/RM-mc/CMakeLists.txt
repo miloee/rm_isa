@@ -25,6 +25,7 @@ add_llvm_component_library(LLVMRM
   )
 
 add_subdirectory(AsmParser)
+add_subdirectory(CodeGen)
 add_subdirectory(Disassembler)
 add_subdirectory(MCTargetDesc)
 add_subdirectory(TargetInfo)

@@ -43,7 +43,7 @@ public:
       : TargetPassConfig(TM, PM) {}
 
   bool addInstSelector() override {
-    addPass(createRMISelDag(getTM<RMTargetMachine>()));
+    addPass(createRMISelDag(getTM<RMTargetMachine>(), getOptLevel()));
     return false;
   }
 };

@@ -10,7 +10,7 @@
 
 using namespace llvm;
 
-#define GET_REGINFO_MC_DESC
+#define GET_REGINFO_TARGET_DESC
 #include "RMGenRegisterInfo.inc"
 
 RMRegisterInfo::RMRegisterInfo() : RMGenRegisterInfo(RM::R16) {}
