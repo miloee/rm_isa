@@ -150,6 +150,8 @@ def SBX : RM_R3<0, 0x67, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sbx $rd, 
 def SHX : RM_R3<0, 0x68, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "shx $rd, $rs1, $rs2">;
 def SWX : RM_R3<0, 0x69, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "swx $rd, $rs1, $rs2">;
 def SDX : RM_R3<0, 0x6A, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sdx $rd, $rs1, $rs2">;
+// atomic RMW：读改写，带内存副作用（atomic 节点需要 chain）。
+let mayLoad = 1, mayStore = 1 in {
 def AMOADD_D : RM_R3<0, 0x80, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.d $rd, $rs2, (${rs1})">;
 def AMOADD_W : RM_R3<0, 0x81, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.w $rd, $rs2, (${rs1})">;
 def AMOSWAP_D : RM_R3<0, 0x82, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoswap.d $rd, $rs2, (${rs1})">;
@@ -168,6 +170,7 @@ def AMOMINU_D : RM_R3<0, 0x8E, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amo
 def AMOMINU_W : RM_R3<0, 0x8F, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amominu.w $rd, $rs2, (${rs1})">;
 def AMOMAXU_D : RM_R3<0, 0x90, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.d $rd, $rs2, (${rs1})">;
 def AMOMAXU_W : RM_R3<0, 0x91, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.w $rd, $rs2, (${rs1})">;
+}
 def CAS_D : RM_R3<0, 0x92, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.d $rd, $rs2, (${rs1})">;
 def CAS_W : RM_R3<0, 0x93, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.w $rd, $rs2, (${rs1})">;
 def LDP : RM_LOAD<0x7, (outs GPR:$rd), (ins memimm8:$imm, GPR:$rs1), "ldp $rd, ${imm}(${rs1})">;

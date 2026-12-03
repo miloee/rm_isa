@@ -33,7 +33,25 @@ public:
     return AtomicExpansionKind::NotAtomic;
   }
   AtomicExpansionKind
-  shouldExpandAtomicRMWInIR(const AtomicRMWInst *) const override {
+  shouldExpandAtomicRMWInIR(const AtomicRMWInst *RMW) const override {
+    // i64 的常见 RMW 直接用 ISA 的 AMO 指令（选择器里实现）；
+    // i32（以及其他操作/宽度）走 NotAtomic 展开（单核正确）。
+    if (RMW->getType()->isIntegerTy(64)) {
+      switch (RMW->getOperation()) {
+      case AtomicRMWInst::Add:
+      case AtomicRMWInst::And:
+      case AtomicRMWInst::Or:
+      case AtomicRMWInst::Xor:
+      case AtomicRMWInst::Max:
+      case AtomicRMWInst::Min:
+      case AtomicRMWInst::UMax:
+      case AtomicRMWInst::UMin:
+      case AtomicRMWInst::Xchg:
+        return AtomicExpansionKind::None;
+      default:
+        break;
+      }
+    }
     return AtomicExpansionKind::NotAtomic;
   }
 

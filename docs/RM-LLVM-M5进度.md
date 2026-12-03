@@ -307,6 +307,16 @@ LLVM 此前对 RM 的 atomic 节点直接报 `cannot select`。本轮接入了�
 
 注：这是**单核正确**实现；多核应改为 AMO/fence 直接 lowering 或 libatomic 调用（已记入 musl 评估文档）。
 
+## M5 第十八轮：i64 atomic RMW 直接用 AMO 指令（2026-12-04 凌晨）
+
+在上一轮 NotAtomic 展开的基础上，把 **i64 的常见 atomic RMW 直接选择到 ISA 的 AMO 指令**：
+
+- `atomicrmw add/and/or/xor/min/max/umin/umax/xchg i64` → `amoadd.d / amoand.d / amoor.d / amoxor.d / amomin.d / amomax.d / amominu.d / amomaxu.d / amoswap.d`；
+- i32 及其他宽度/操作（sub/nand 等）仍走 NotAtomic 展开（单核正确）；
+- AMO 指令 def 补上 `mayLoad/mayStore`，选择器在 `Select()` 中为这些节点构造带 chain 的机器节点。
+
+验证：`atomictool.c` 的 i64 fetch_add/and/or/xor/exchange 反汇编中可见 `amoadd.d / amoand.d / amoor.d / amoxor.d / amoswap.d`，且双模拟器输出一致。
+
 ## 剩余（M5 后续 / M6）
 
 1. 参数位置：目前 -O0 下参数以 fbreg 栈槽描述（合法），后续可补 entry-block 的 DBG_VALUE 让 -O0 参数直接描述寄存器；

@@ -27,5 +27,13 @@ int main(void) {
   print_str(" ok="); print_int(ok); puts("");
   __atomic_store_n(&counter, 77, __ATOMIC_SEQ_CST);
   print_str("stored="); print_int(__atomic_load_n(&counter, __ATOMIC_SEQ_CST)); puts("");
+  {
+    unsigned long bits = 0x0f0fUL;
+    __atomic_fetch_or(&bits, 0xf0f0UL, __ATOMIC_SEQ_CST);
+    __atomic_fetch_and(&bits, 0x00ffUL, __ATOMIC_SEQ_CST);
+    __atomic_fetch_xor(&bits, 0x0f00UL, __ATOMIC_SEQ_CST);
+    __atomic_exchange_n(&bits, 0x1234UL, __ATOMIC_SEQ_CST);
+    print_str("bits="); print_int((long)bits); puts("");
+  }
   return 0;
 }

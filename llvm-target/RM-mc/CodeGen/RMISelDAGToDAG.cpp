@@ -511,6 +511,38 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::LIFETIME_END:
     N->setNodeId(-1);
     return;
+  // C11 atomic RMW（i64）：直接选择到 ISA 的 AMO 指令。
+  // 节点形式：{chain, ptr, val} -> {value, chain}；AMO 指令操作数顺序是 (val, ptr)。
+  case ISD::ATOMIC_LOAD_ADD:
+  case ISD::ATOMIC_LOAD_AND:
+  case ISD::ATOMIC_LOAD_OR:
+  case ISD::ATOMIC_LOAD_XOR:
+  case ISD::ATOMIC_LOAD_MAX:
+  case ISD::ATOMIC_LOAD_MIN:
+  case ISD::ATOMIC_LOAD_UMAX:
+  case ISD::ATOMIC_LOAD_UMIN:
+  case ISD::ATOMIC_SWAP: {
+    unsigned Opc = 0;
+    switch (N->getOpcode()) {
+    case ISD::ATOMIC_LOAD_ADD: Opc = RM::AMOADD_D; break;
+    case ISD::ATOMIC_LOAD_AND: Opc = RM::AMOAND_D; break;
+    case ISD::ATOMIC_LOAD_OR: Opc = RM::AMOOR_D; break;
+    case ISD::ATOMIC_LOAD_XOR: Opc = RM::AMOXOR_D; break;
+    case ISD::ATOMIC_LOAD_MAX: Opc = RM::AMOMAX_D; break;
+    case ISD::ATOMIC_LOAD_MIN: Opc = RM::AMOMIN_D; break;
+    case ISD::ATOMIC_LOAD_UMAX: Opc = RM::AMOMAXU_D; break;
+    case ISD::ATOMIC_LOAD_UMIN: Opc = RM::AMOMINU_D; break;
+    case ISD::ATOMIC_SWAP: Opc = RM::AMOSWAP_D; break;
+    }
+    SDValue Chain = N->getOperand(0);
+    SDValue Ptr = N->getOperand(1);
+    SDValue Val = N->getOperand(2);
+    SDValue Ops[] = {Val, Ptr, Chain};
+    SDNode *AMO =
+        CurDAG->getMachineNode(Opc, DL, {MVT::i64, MVT::Other}, Ops);
+    ReplaceNode(N, AMO);
+    return;
+  }
   case ISD::FREEZE:
     // freeze 对确定性的标量运算没有额外语义：直接透传操作数。
     ReplaceUses(SDValue(N, 0), N->getOperand(0));

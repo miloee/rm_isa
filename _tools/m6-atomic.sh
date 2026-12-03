@@ -26,9 +26,10 @@ counter=15
 big=123
 counter=99 expected=99 ok=3
 stored=77
+bits=4660
 EOF
 if [ "$o1" = "$o2" ] && [ "$r1" = "$r2" ] && [ "$r1" = "0" ] && diff -u "$D/expected.txt" <(printf '%s\n' "$o1") > /dev/null; then
-  echo 'RESULT: PASS (C11 atomics via NotAtomic expansion: rmsim == spike-rm == expected)'
+  echo 'RESULT: PASS (C11 atomics: i64 AMO + i32 NotAtomic, rmsim == spike-rm == expected)'
 else
   echo 'RESULT: FAIL'; diff -u "$D/expected.txt" <(printf '%s\n' "$o1") | head -10; exit 1
 fi

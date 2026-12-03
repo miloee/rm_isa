@@ -300,3 +300,14 @@ llc 现在能编译 C11 atomics（IR 级 NotAtomic 展开，见 M5 第十七轮�
 counter=15 / big=123 / counter=99 expected=99 ok=3 / stored=77
 RESULT: PASS (C11 atomics via NotAtomic expansion: rmsim == spike-rm == expected)
 ```
+
+## M6 第十五轮：i64 atomic RMW → AMO 指令（2026-12-04 凌晨）
+
+atomictool 扩展 i64 的 fetch_and/fetch_or/fetch_xor/atomic_exchange；llc 对 i64 RMW 现在直接生成 AMO 指令：
+
+```
+amoadd.d / amoand.d / amoor.d / amoxor.d / amoswap.d（各 1 条）
+RESULT: PASS (C11 atomics: i64 AMO + i32 NotAtomic, rmsim == spike-rm == expected)
+```
+
+M6 汇总保持 **17/17 PASS**。
