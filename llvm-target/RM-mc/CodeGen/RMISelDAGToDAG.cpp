@@ -76,18 +76,24 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::i64, Ops));
     return;
   }
-  case ISD::CopyFromReg: {
-    SDValue Op = N->getOperand(1);
-    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::COPY, DL,
-                                          N->getValueType(0), Op));
+  // 框架的 InstrEmitter 负责把 CopyFromReg/CopyToReg 变成机器 COPY，
+  // 选择器只需把它们标记为已选择。
+  case ISD::CopyFromReg:
+  case ISD::CopyToReg:
+  case ISD::EntryToken:
+  case ISD::BasicBlock:
+  case ISD::TokenFactor:
+  case ISD::EH_LABEL:
+  case ISD::LIFETIME_START:
+  case ISD::LIFETIME_END:
+    N->setNodeId(-1);
     return;
-  }
-  case ISD::CopyToReg: {
-    SDValue Ops[] = {N->getOperand(2), N->getOperand(1)};
-    ReplaceNode(N, CurDAG->getMachineNode(TargetOpcode::COPY, DL, MVT::Other,
-                                          Ops));
+  case ISD::AssertSext:
+  case ISD::AssertZext:
+  case ISD::AssertAlign:
+    ReplaceUses(SDValue(N, 0), N->getOperand(0));
+    CurDAG->RemoveDeadNode(N);
     return;
-  }
   case RMISD::RET: {
     ReplaceNode(N, CurDAG->getMachineNode(RM::RET, DL, MVT::Other, N->getOperand(0)));
     return;
