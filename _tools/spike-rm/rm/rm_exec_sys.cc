@@ -16,12 +16,17 @@
 
 #include <cstdint>
 #include <cstdio>
+#include <map>
+#include <string>
 #include <vector>
 
 #include "rm_processor.h"
 
 namespace rm {
 namespace {
+// 用户态 fd 表（openat 打开宿主文件后，read/write/lseek/close 通过它转发）
+std::map<int, std::FILE *> g_fdtab;
+int g_next_fd = 3;
 constexpr uint64_t kCsrMtvec = 0x305;
 }  // namespace
 
@@ -71,18 +76,24 @@ bool exec_sys(Processor& proc, const Insn& d) {
             }
             if (fd == 1) std::fwrite(chunk, 1, n, stdout);
             else if (fd == 2) std::fwrite(chunk, 1, n, stderr);
+            else {
+              auto it = g_fdtab.find(static_cast<int>(fd));
+              if (it != g_fdtab.end()) std::fwrite(chunk, 1, n, it->second);
+            }
             done += n;
           }
           proc.set_reg(21, len);
         } else if (nr == 63) {  // read(fd, buf, len)
           const uint64_t fd = proc.reg(21), buf = proc.reg(22), len = proc.reg(23);
-          if (fd != 0) {
+          auto it = fd == 0 ? g_fdtab.end() : g_fdtab.find(static_cast<int>(fd));
+          if (fd != 0 && it == g_fdtab.end()) {
             proc.set_reg(21, static_cast<uint64_t>(-9));  // -EBADF
           } else if (len > (1u << 20)) {
             proc.set_reg(21, static_cast<uint64_t>(-14));  // -EFAULT
           } else {
             std::vector<uint8_t> tmp(static_cast<size_t>(len));
-            const size_t got = std::fread(tmp.data(), 1, tmp.size(), stdin);
+            std::FILE *fp = fd == 0 ? stdin : it->second;
+            const size_t got = std::fread(tmp.data(), 1, tmp.size(), fp);
             if (got && !proc.store_mem(buf, static_cast<unsigned>(got), tmp.data()))
               proc.set_reg(21, static_cast<uint64_t>(-14));
             else
@@ -90,6 +101,46 @@ bool exec_sys(Processor& proc, const Insn& d) {
           }
         } else if (nr == 93) {  // exit(code)
           proc.halt(static_cast<int>(proc.reg(21) & 0xff));
+        } else if (nr == 56) {  // openat(dirfd, path, flags, mode)
+          const uint64_t path = proc.reg(22), flags = proc.reg(23);
+          std::string p;
+          for (int i = 0; i < 4096; i++) {
+            uint8_t c = 0;
+            if (!proc.load_mem(path + i, 1, &c)) break;
+            if (c == 0) break;
+            p.push_back(static_cast<char>(c));
+          }
+          const char *mode = (flags == 1) ? "wb" : ((flags == 2) ? "r+b" : "rb");
+          std::FILE *fp = p.empty() ? nullptr : std::fopen(p.c_str(), mode);
+          if (!fp) {
+            proc.set_reg(21, static_cast<uint64_t>(-2));  // -ENOENT
+          } else {
+            const int fd = g_next_fd++;
+            g_fdtab[fd] = fp;
+            proc.set_reg(21, static_cast<uint64_t>(fd));
+          }
+        } else if (nr == 57) {  // close(fd)
+          const int fd = static_cast<int>(proc.reg(21));
+          auto it = g_fdtab.find(fd);
+          if (it == g_fdtab.end()) {
+            proc.set_reg(21, static_cast<uint64_t>(-9));
+          } else {
+            std::fclose(it->second);
+            g_fdtab.erase(it);
+            proc.set_reg(21, 0);
+          }
+        } else if (nr == 62) {  // lseek(fd, off, whence)
+          const int fd = static_cast<int>(proc.reg(21));
+          const long off = static_cast<long>(proc.reg(22));
+          const int whence = static_cast<int>(proc.reg(23));
+          const int w = whence == 0 ? SEEK_SET : (whence == 1 ? SEEK_CUR : SEEK_END);
+          auto it = g_fdtab.find(fd);
+          if (it == g_fdtab.end()) {
+            proc.set_reg(21, static_cast<uint64_t>(-9));
+          } else {
+            std::fseek(it->second, off, w);
+            proc.set_reg(21, static_cast<uint64_t>(std::ftell(it->second)));
+          }
         } else if (nr == 214) {  // brk(addr)
           if (proc.reg(21) != 0) proc.set_brk(proc.reg(21));
           proc.set_reg(21, proc.brk());

@@ -8,7 +8,7 @@
 |---|---|
 | 指令 | `ecall`（SYS 类 imm18=0） |
 | 系统调用号 | **r28** |
-| 参数 | r21、r22、r23（第一/二/三参数；后续参数暂未定义） |
+| 参数 | r21–r26（第一至第六参数） |
 | 返回值 | **r21**（负数 = -errno；成功返回非负结果） |
 | 默认行为 | 无 `--syscall` 时：ecall = 停机，退出码 = r21 & 0xff（保持旧测试兼容） |
 | 寄存器破坏 | 除 r16(ra)/r18(sp) 外全部视为调用破坏（与 BL 的 Defs 列表一致） |
@@ -20,7 +20,10 @@
 | 64 | write | `long write(int fd, const void *buf, long len)` | fd=1 stdout、2 stderr |
 | 93 | exit | `void exit(int code)` | 停机，进程退出码 = code & 0xff |
 | 214 | brk | `long brk(long addr)` | addr=0 查询当前 brk；否则设置并返回 |
-| 63 | read | `long read(int fd, void *buf, long len)` | 目前 fd=0（stdin）；两模拟器均已实现 |
+| 63 | read | `long read(int fd, void *buf, long len)` | fd=0 stdin 或 openat 得到的 fd；两模拟器均已实现 |
+| 56 | openat | `long openat(int dirfd, const char *path, int flags)` | 宿主文件映射：flags 0=只读、1=写、2=读写；返回 fd≥3 |
+| 57 | close | `long close(int fd)` | 关闭 fd |
+| 62 | lseek | `long lseek(int fd, long off, int whence)` | 0=SET、1=CUR、2=END，返回新偏移 |
 
 未实现调用返回 `-ENOSYS`（r21 = -38）。
 

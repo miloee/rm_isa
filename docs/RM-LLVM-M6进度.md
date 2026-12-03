@@ -44,6 +44,12 @@
 - 两个模拟器实现 `read(63)`（fd=0 stdin）：C 程序读 stdin 并 echo；`_tools/m6-read.sh` 中 rmsim 与 spike-rm **输出与退出码一致 PASS**。
 - **修复 MC 层真实 bug**：`li rd, imm` 对小常量走捷径 `addi rd, r0, imm`，但 RM 的 r0 不是硬连线零（统一 64 寄存器模型，r0 可写），r0 被程序使用后 li 得到错误值（表现为 ecall 系统调用号错乱、-ENOSYS 死循环）。现在 li 始终用 `lu12i rd, 0` 建立零基址再 addi；M1 伪指令检查仍 31/31。
 
+## 第五轮：openat/close/lseek（宿主文件映射）
+
+- 两个模拟器增加 fd 表：`openat(56)` 打开宿主文件（flags 0/1/2 → rb/wb/r+b，fd 从 3 起），`close(57)`、`lseek(62)`，read/write 支持 fd 表；
+- 系统调用参数扩展到 r21–r26；
+- `_tools/m6-file.sh`：C 程序用 argv[1] 打开宿主文件、读出并 echo，rmsim 与 spike-rm 输出一致（`file content via RM userland`）、退出码 29（长度&0x7f）**PASS**。
+
 ## 后续(更新)
 
 1. read/open/close/fstat/argv 等系统调用；rmsim 增加 ELF 加载；
@@ -56,3 +62,5 @@
 
 - [x] read(63) 系统调用（stdin），rmsim/spike-rm 差分 PASS（`_tools/m6-read.sh`）
 - [x] 修复 li 伪指令使用 r0 当零寄存器的问题
+
+- [x] openat/close/lseek（宿主文件 fd 表），`_tools/m6-file.sh` 双模拟器差分 PASS

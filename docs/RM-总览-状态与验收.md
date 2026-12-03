@@ -96,4 +96,5 @@ bash _tools/m6-libc.sh         # libc-lite 差分（输出逐字节一致）
 bash _tools/m6-hello-elf.sh    # ELF 用户态差分（rmsim --elf vs spike-rm）
 bash _tools/m6-argv.sh         # argv/envp 初始栈差分（--args "alpha beta"）
 bash _tools/m6-read.sh         # read(63) stdin echo 差分
+bash _tools/m6-file.sh         # openat/read/close 宿主文件差分
 ```

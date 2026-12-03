@@ -155,5 +155,6 @@ li 展开（最多约 12 条）。语义/校验值不变。
 - [x] rmsim ELF 加载（--elf），hello ELF 双模拟器差分通过
 - [x] argv/envp 初始栈（--args），rmsim/spike-rm 差分通过
 - [x] read(63) stdin，双模拟器差分通过
-- [ ] open/close/fstat/lseek
+- [x] openat/close/lseek（宿主文件 fd 表）
+- [ ] fstat / 目录操作
 - [ ] musl/libc 端口评估、内核（特权级/异常模型）

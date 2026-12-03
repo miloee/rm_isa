@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <map>
 #include <cstdlib>
 #include <cstring>
 #include <chrono>
@@ -218,6 +219,9 @@ static uint64_t fpClassify(uint64_t raw, int fmt) {
 //===----------------------------------------------------------------------===//
 
 struct Sim {
+  std::map<int, FILE *> fdtab;  // 用户态 fd -> 宿主 FILE*
+  int nextFd = 3;
+
   uint64_t r[64] = {};  // 统一寄存器文件（标量与 FP 共用）
   std::vector<uint8_t> mem;
   uint64_t csr[4096] = {};  // 0x300 mstatus, 0x305 mtvec, 0x341 mepc, 0x342 mcause
@@ -1112,19 +1116,65 @@ static bool execute(Sim &s) {
           if (buf + len > kMemSize) { s.r[21] = static_cast<uint64_t>(-14); break; }
           if (fd == 1) std::fwrite(s.mem.data() + buf, 1, len, stdout);
           else if (fd == 2) std::fwrite(s.mem.data() + buf, 1, len, stderr);
+          else {
+            auto it = s.fdtab.find(static_cast<int>(fd));
+            if (it != s.fdtab.end()) std::fwrite(s.mem.data() + buf, 1, len, it->second);
+          }
           s.r[21] = len;
         } else if (nr == 93) {  // exit(code)
           s.halt = true;
           s.exitCode = static_cast<int>(s.r[21] & 0xff);
         } else if (nr == 63) {  // read(fd, buf, len)
           const uint64_t fd = s.r[21], buf = s.r[22], len = s.r[23];
-          if (fd != 0) {
+          auto it = fd == 0 ? s.fdtab.end() : s.fdtab.find(static_cast<int>(fd));
+          if (fd != 0 && it == s.fdtab.end()) {
             s.r[21] = static_cast<uint64_t>(-9);  // -EBADF
           } else if (buf + len > kMemSize) {
             s.r[21] = static_cast<uint64_t>(-14);  // -EFAULT
           } else {
-            const size_t got = std::fread(s.mem.data() + buf, 1, len, stdin);
+            FILE *fp = fd == 0 ? stdin : it->second;
+            const size_t got = std::fread(s.mem.data() + buf, 1, len, fp);
             s.r[21] = got;
+          }
+        } else if (nr == 56) {  // openat(dirfd, path, flags, mode)
+          const uint64_t path = s.r[22], flags = s.r[23];
+          std::string p;
+          for (int i = 0; i < 4096; i++) {
+            if (path + i >= kMemSize) break;
+            const char c = static_cast<char>(s.mem[path + i]);
+            if (c == 0) break;
+            p.push_back(c);
+          }
+          const char *mode = (flags == 1) ? "wb" : ((flags == 2) ? "r+b" : "rb");
+          FILE *fp = std::fopen(p.c_str(), mode);
+          if (!fp) {
+            s.r[21] = static_cast<uint64_t>(-2);  // -ENOENT
+          } else {
+            const int fd = s.nextFd++;
+            s.fdtab[fd] = fp;
+            s.r[21] = static_cast<uint64_t>(fd);
+          }
+        } else if (nr == 57) {  // close(fd)
+          const int fd = static_cast<int>(s.r[21]);
+          auto it = s.fdtab.find(fd);
+          if (it == s.fdtab.end()) {
+            s.r[21] = static_cast<uint64_t>(-9);
+          } else {
+            std::fclose(it->second);
+            s.fdtab.erase(it);
+            s.r[21] = 0;
+          }
+        } else if (nr == 62) {  // lseek(fd, off, whence)
+          const int fd = static_cast<int>(s.r[21]);
+          const long off = static_cast<long>(s.r[22]);
+          const int whence = static_cast<int>(s.r[23]);
+          const int w = whence == 0 ? SEEK_SET : (whence == 1 ? SEEK_CUR : SEEK_END);
+          auto it = s.fdtab.find(fd);
+          if (it == s.fdtab.end()) {
+            s.r[21] = static_cast<uint64_t>(-9);
+          } else {
+            std::fseek(it->second, off, w);
+            s.r[21] = static_cast<uint64_t>(std::ftell(it->second));
           }
         } else if (nr == 214) {  // brk(addr)
           if (s.r[21] != 0) s.brk = s.r[21];
