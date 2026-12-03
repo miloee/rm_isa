@@ -423,7 +423,10 @@ def BGEZ : RM_B1<0x65, (outs), (ins GPR:$rs, off19br:$off19), "bgez $rs, $off19"
 def BLEZ : RM_B1<0x66, (outs), (ins GPR:$rs, off19br:$off19), "blez $rs, $off19">;
 def BGTZ : RM_B1<0x67, (outs), (ins GPR:$rs, off19br:$off19), "bgtz $rs, $off19">;
 def B : RM_J<0x68, (outs), (ins off25br:$off25), "b $off25">;
+// BL 是函数调用：写返回地址 r16（ra）
+let isCall = 1, Defs = [R16] in
 def BL : RM_J<0x69, (outs), (ins off25br:$off25), "bl $off25">;
+
 def JIRL : RM_JIRL<(outs GPR:$rd), (ins GPR:$rs1, off13br:$off13), "jirl $rd, $rs1, $off13">;
 def JRD : RM_B1<0x6b, (outs), (ins GPR:$rs, off19br:$off19), "jr $rs, $off19">;
 def TBZ : RM_BT<0x6c, (outs), (ins GPR:$rs, simm12:$bitpos, off13br:$off13), "tbz $rs, $bitpos, $off13">;

@@ -1,5 +1,6 @@
 //===- RMTargetMachine.cpp - RM Target Machine -------------*- C++ -*-===//
 #include "RMTargetMachine.h"
+#include "RMMachineFunctionInfo.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
 #include "llvm/Target/TargetMachine.h"
 #include "RM.h"
@@ -48,6 +49,13 @@ public:
   }
 };
 } // namespace
+
+MachineFunctionInfo *
+RMTargetMachine::createMachineFunctionInfo(BumpPtrAllocator &Allocator,
+                                           const Function & /*F*/,
+                                           const TargetSubtargetInfo * /*STI*/) const {
+  return new (Allocator.Allocate<RMMachineFunctionInfo>()) RMMachineFunctionInfo();
+}
 
 TargetPassConfig *RMTargetMachine::createPassConfig(PassManagerBase &PM) {
   return new RMPassConfig(*this, PM);

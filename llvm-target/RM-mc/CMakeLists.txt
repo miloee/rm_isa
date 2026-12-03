@@ -16,6 +16,7 @@ add_public_tablegen_target(RMCommonTableGen)
 
 add_llvm_component_library(LLVMRM
   RMCommon.cpp
+  PARTIAL_SOURCES_INTENDED
 
   LINK_COMPONENTS
   Support

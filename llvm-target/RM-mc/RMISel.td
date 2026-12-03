@@ -17,3 +17,8 @@ def callseq_end : SDNode<"ISD::CALLSEQ_END", SDT_RMCallSeqEnd,
 // 操作数：chain, lhs, rhs, cc, 目标基本块
 def SDT_RMBrCC : SDTypeProfile<0, 5, [SDTCisInt<1>, SDTCisInt<2>]>;
 def RMBrCC : SDNode<"RMISD::BR_CC", SDT_RMBrCC, [SDNPHasChain]>;
+
+// 直接调用：操作数 = 调用目标地址；结果 = chain, glue
+def SDT_RMCall : SDTypeProfile<0, 1, [SDTCisPtrTy<0>]>;
+def RMCall : SDNode<"RMISD::CALL", SDT_RMCall,
+                    [SDNPHasChain, SDNPOutGlue, SDNPInGlue]>;

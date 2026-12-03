@@ -4,6 +4,7 @@ add_llvm_component_library(LLVMRMCodeGen
   RMAsmPrinter.cpp
   RMFrameLowering.cpp
   RMInstrInfo.cpp
+  RMMachineFunctionInfo.cpp
   RMISelDAGToDAG.cpp
   RMISelLowering.cpp
   RMMCInstLower.cpp

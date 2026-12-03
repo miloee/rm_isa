@@ -16,7 +16,7 @@ using namespace llvm;
 RMRegisterInfo::RMRegisterInfo() : RMGenRegisterInfo(RM::R16) {}
 
 const uint16_t *RMRegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
-  static const uint16_t CalleeSavedRegs[] = {RM::R16, RM::R18, 0};
+  static const uint16_t CalleeSavedRegs[] = {RM::R18, 0};
   return CalleeSavedRegs;
 }
 

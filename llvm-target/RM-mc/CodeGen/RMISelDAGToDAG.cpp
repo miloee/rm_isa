@@ -88,6 +88,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::CopyToReg:
   case ISD::EntryToken:
   case ISD::BasicBlock:
+  case ISD::TargetConstant:
+  case ISD::TargetGlobalAddress:
+  case ISD::TargetExternalSymbol:
+  case ISD::TargetBlockAddress:
+  case ISD::TargetJumpTable:
+  case ISD::TargetConstantPool:
   case ISD::TokenFactor:
   case ISD::EH_LABEL:
   case ISD::LIFETIME_START:
@@ -159,6 +165,14 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       std::swap(L, R);
     SDValue Ops[] = {L, R, N->getOperand(4), N->getOperand(0)};  // chain 最后
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::Other, Ops));
+    return;
+  }
+  case RMISD::CALL: {
+    SDValue Target = N->getOperand(0);
+    SDValue Chain = N->getOperand(1);
+    SDValue Ops[] = {Target, Chain};
+    EVT ResTys[] = {MVT::Other, MVT::Glue};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::BL, DL, ResTys, Ops));
     return;
   }
   case RMISD::RET: {

@@ -80,5 +80,42 @@ SDValue RMTargetLowering::LowerFormalArguments(
 
 SDValue RMTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                                     SmallVectorImpl<SDValue> &InVals) const {
-  return SDValue();
+  SelectionDAG &DAG = CLI.DAG;
+  SDLoc DL = CLI.DL;
+  SDValue Chain = CLI.Chain;
+  MachineFunction &MF = DAG.getMachineFunction();
+
+  // 参数：只支持寄存器传参（r21..r28）
+  SmallVector<CCValAssign, 16> ArgLocs;
+  CCState CCInfo(CLI.CallConv, CLI.IsVarArg, MF, ArgLocs, *DAG.getContext());
+  CCInfo.AnalyzeCallOperands(CLI.Outs, CC_RM);
+  SDValue Glue;
+  for (auto &VA : ArgLocs) {
+    if (!VA.isRegLoc())
+      return SDValue();
+    Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(),
+                             CLI.OutVals[VA.getValNo()], Glue);
+  }
+
+  // 目标地址：全局符号转成 target global address
+  SDValue Callee = CLI.Callee;
+  if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee))
+    Callee = DAG.getTargetGlobalAddress(G->getGlobal(), DL,
+                                        getPointerTy(DAG.getDataLayout()),
+                                        G->getOffset());
+
+  // RMISD::CALL：结果 = {chain, glue}
+  SDValue Ops[3] = {Callee, Chain, Glue};
+  unsigned NumOps = Glue.getNode() ? 3 : 2;
+  SDValue Call = DAG.getNode(RMISD::CALL, DL,
+                             {MVT::Other, MVT::Glue},
+                             ArrayRef<SDValue>(Ops, NumOps));
+  Chain = Call.getValue(0);
+  SDValue CallGlue = Call.getValue(1);
+
+  // 返回值：统一寄存器模型下返回值固定放 r21
+  EVT RetVT = MVT::i64;  // 当前只支持单 i64 返回值
+  SDValue Ret = DAG.getCopyFromReg(Chain, DL, RM::R21, RetVT, CallGlue);
+  InVals.push_back(Ret);
+  return Ret.getValue(1);
 }

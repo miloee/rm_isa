@@ -25,6 +25,10 @@ void RMMCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
     case MachineOperand::MO_Immediate:
       MCOp = MCOperand::createImm(MO.getImm());
       break;
+    case MachineOperand::MO_GlobalAddress:
+      MCOp = MCOperand::createExpr(MCSymbolRefExpr::create(
+          Printer.getSymbol(MO.getGlobal()), Ctx));
+      break;
     case MachineOperand::MO_MachineBasicBlock:
       MCOp = MCOperand::createExpr(
           MCSymbolRefExpr::create(MO.getMBB()->getSymbol(), Ctx));
