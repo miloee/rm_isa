@@ -648,7 +648,11 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     case ISD::SETLE: Opc = RM::BGE; Swap = true; break;
     case ISD::SETUGT: Opc = RM::BLTU; Swap = true; break;
     case ISD::SETULE: Opc = RM::BGEU; Swap = true; break;
-    default: llvm_unreachable("unsupported branch cc");
+    default:
+      errs() << "RM ISel: unsupported branch cc " << (int)CC << ": ";
+      N->print(errs(), CurDAG);
+      errs() << "\n";
+      report_fatal_error("unsupported branch cc");
     }
     SDValue L = N->getOperand(1), R = N->getOperand(2);
     if (Swap)

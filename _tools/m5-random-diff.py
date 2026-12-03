@@ -22,6 +22,22 @@ D.mkdir(parents=True, exist_ok=True)
 def gen_program(rng):
     ns = {}
     lines = []
+    # 结构性覆盖：结构体传值/返回、10 参数（栈参数）、数组指针、double 混合
+    lines += [
+        "struct pair { unsigned long a, b; };",
+        "static void mkpair(unsigned long x, struct pair *out) { out->a = x * 13 + 7; out->b = x ^ 0x55; }",
+        "static unsigned long addpairs(const struct pair *p, const struct pair *q, unsigned long k) {",
+        "  return p->a + p->b * 2 + q->a * 3 + q->b * 5 + k;",
+        "}",
+        "static unsigned long sum10(unsigned long a, unsigned long b, unsigned long c, unsigned long d,",
+        "                           unsigned long e, unsigned long f, unsigned long g, unsigned long h,",
+        "                           unsigned long i, unsigned long j) {",
+        "  return a + 2*b + 3*c + 4*d + 5*e + 6*f + 7*g + 8*h + 9*i + 10*j;",
+        "}",
+        "static unsigned long parr(const unsigned long *p, int n) {",
+        "  unsigned long s = 0; int q; for (q = 0; q < n; q++) s += p[q] * (unsigned long)(q + 1); return s;",
+        "}",
+    ]
     # 工具函数
     lines.append("static unsigned long rotl(unsigned long x, int n) {")
     lines.append("  unsigned long r = x; int i;")
@@ -50,7 +66,7 @@ def gen_program(rng):
     lines.append("  unsigned long h = %dUL;" % rng.randint(0, 0xFFFF))
     asize = rng.randint(4, 16)
     lines.append("  int i, n = %d;" % rng.randint(1, 40))
-    lines.append("  unsigned long arr[%d];" % asize)
+    lines.append("  unsigned long arr[%d] = {0};" % asize)
     lines.append("  for (i = 0; i < n; i++) {")
     lines.append("    h = h * %dUL + %dUL;" % (rng.randint(3, 127), rng.randint(1, 500)))
     lines.append("    if (h & %d) h = rotl(h, %d);" % (1 << rng.randint(0, 7), rng.randint(1, 15)))
@@ -65,6 +81,11 @@ def gen_program(rng):
         lines.append("  { double d = 0.0; for (i = 0; i < 5; i++) d += (double)(h & 0xffff) * 1.5 + i; h += (unsigned long)d; }")
     if rng.random() < 0.5:
         lines.append("  { unsigned long s = 0; int m = 0; while (m < n) { s += arr[m %% %d]; m += 2; } h ^= s; }" % asize)
+    lines.append("  { struct pair p, q; mkpair(h, &p); mkpair(h + %dUL, &q); h += addpairs(&p, &q, %dUL); }" % (rng.randint(1, 500), rng.randint(1, 100)))
+    lines.append("  h ^= sum10(h, %dUL, %dUL, %dUL, %dUL, %dUL, %dUL, %dUL, %dUL, %dUL);" % tuple(rng.randint(0, 999) for _ in range(9)))
+    lines.append("  h += parr(arr, %d);" % rng.randint(2, min(6, asize)))
+    if rng.random() < 0.7:
+        lines.append("  { double d2 = %d.25; int k; for (k = 0; k < 7; k++) { d2 = d2 * 1.5 + (double)(h & 0xff) - (double)k; if (d2 > 1000.0) d2 = d2 / 3.0; } h += (unsigned long)(d2 / 2.0); }" % rng.randint(1, 9))
     lines.append("  h ^= (unsigned long)n * %dUL;" % rng.randint(1, 1000))
     lines.append("  return (int)(h & 0x7f);")
     lines.append("}")
