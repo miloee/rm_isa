@@ -6,11 +6,11 @@
 #include "llvm/CodeGen/SelectionDAG.h"
 #include "llvm/CodeGen/TargetLowering.h"
 
-namespace llvm {
-class RMSubtarget;
-
 #define GET_SDNODE_ENUM
 #include "RMGenSDNodeInfo.inc"
+
+namespace llvm {
+class RMSubtarget;
 
 class RMTargetLowering : public TargetLowering {
 public:

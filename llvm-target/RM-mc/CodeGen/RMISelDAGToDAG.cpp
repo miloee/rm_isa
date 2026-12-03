@@ -17,8 +17,6 @@ public:
   StringRef getPassName() const override { return "RM DAG->DAG Pattern Instruction Selection"; }
 
   void Select(SDNode *N) override;
-
-#include "RMGenDAGISel.inc"
 };
 } // namespace
 

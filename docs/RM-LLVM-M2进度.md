@@ -102,3 +102,18 @@
   `(const Target &T, StringRef DataLayoutString, const Triple &TT, StringRef CPU, StringRef FS, const TargetOptions &Options, Reloc::Model, CodeModel::Model, CodeGenOptLevel)`。
 - `RMTargetMachine.cpp` 已改为：`CodeGenTargetMachineImpl(T, TT.computeDataLayout(), TT, CPU, FS, Options, getEffectiveRelocModel(RM), getEffectiveCodeModel(CM, CodeModel::Medium), OL)`。
 - 注意：本版本 `AsmPrinter` 与 `TargetMachine` 都改成了「Streamer/DataLayout 显式传入」的风格，说明这个 LLVM snapshot 对 CodeGen 做了较大重构；M2 剩余的 CMake 接入要按这些新接口逐个对齐。
+
+## 十一、首次 llc 编译错误清单（2026-12-03，CodeGen 已再次摘出构建）
+
+已修：INITIALIZE_PASS 需先 `#include "RM.h"`（在 llvm 命名空间内声明 initializeRMAsmPrinterPass）；`RMGenSDNodeInfo.inc` 自带 `namespace llvm`，必须放在 `namespace llvm` 之外。
+
+剩余编译错误（下轮逐条修）：
+1. `AsmPrinter` 派生类构造缺 `AsmPrinter(..., char &ID)` 默认参数导致的签名问题（`expected ')' before '&'`）。
+2. `getPassName` 不再可 override（本版本 AsmPrinter/Pass 接口变化）。
+3. `getMachineNode` 返回 `MachineSDNode*`，需要 `SDValue(...)` 包装。
+4. `createRMISelDag` 需在 `namespace llvm` 内声明（RM.h 已声明，但 cpp 里定义方式要改成 `llvm::createRMISelDag`）。
+5. `TargetLowering` 构造签名变化（不再是 `TargetLowering(TM)`）。
+6. `RMTTIImpl::getRegisterBitWidth` 返回类型应为 `unsigned` 且签名随 TTI 版本变化。
+7. `getEffectiveRelocModel/getEffectiveCodeModel` 需包含对应头文件。
+
+为保 M1，CodeGen 仍未接入 CMake；llvm-mc 重新验证通过。
