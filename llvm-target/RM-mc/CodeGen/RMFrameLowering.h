@@ -21,6 +21,15 @@ public:
   void emitPrologue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
   void emitEpilogue(MachineFunction &MF, MachineBasicBlock &MBB) const override;
 
+  // M6: the outgoing argument area of every call site is reserved as part of
+  // this function's stack frame (hasReservedCallFrame() defaults to
+  // !hasFP(), and hasFP() is always false for RM), so the call-frame pseudos
+  // only have to disappear: the prologue already subtracted the whole frame,
+  // including MaxCallFrameSize.
+  MachineBasicBlock::iterator
+  eliminateCallFramePseudoInstr(MachineFunction &MF, MachineBasicBlock &MBB,
+                                MachineBasicBlock::iterator MI) const override;
+
 protected:
   bool hasFPImpl(const MachineFunction &MF) const override { return false; }
 };

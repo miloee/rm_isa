@@ -1,6 +1,12 @@
 extern long rm_write(long fd, const void *buf, long len);
 extern long rm_brk(long addr);
 
+/* ---- M6 varargs support (va_list is a compiler-provided void* cursor) ---- */
+typedef __builtin_va_list va_list;
+#define va_start(ap, last) __builtin_va_start(ap, last)
+#define va_arg(ap, ty) __builtin_va_arg(ap, ty)
+#define va_end(ap) __builtin_va_end(ap)
+
 long strlen(const char *s) { long n = 0; while (s[n]) n++; return n; }
 
 void *memcpy(void *d, const void *s, unsigned long n) {
@@ -20,6 +26,9 @@ long write(int fd, const void *buf, long n) { return rm_write(fd, buf, n); }
 void putchar(int c) { char b = (char)c; rm_write(1, &b, 1); }
 
 void puts(const char *s) { rm_write(1, s, strlen(s)); rm_write(1, "\n", 1); }
+
+/* 不带换行地输出一个字符串（rm_printf 的 %s 用）。 */
+void print_str(const char *s) { rm_write(1, s, strlen(s)); }
 
 void print_hex(unsigned long v) {
   char buf[20]; int i = 0;
@@ -48,6 +57,58 @@ void print_int(long v) {
     u /= 10;
   }
   while (i-- > 0) putchar(buf[i]);
+}
+
+/* 无符号十进制输出（rm_printf 的 %lu 用）。 */
+void print_uint(unsigned long u) {
+  char buf[24]; int i = 0;
+  if (u == 0) { putchar('0'); return; }
+  while (i < 23) {
+    if (u == 0) break;
+    buf[i++] = (char)('0' + (u % 10));
+    u /= 10;
+  }
+  while (i-- > 0) putchar(buf[i]);
+}
+
+/* ---- M6: printf 风格变参函数 -------------------------------------------
+ * 支持的转换：%d %x %s %c %ld %lx %lu %%。位置参数不支持宽度/精度。
+ * 变参走 RM 的 va_start/va_arg：游标从 r22 (fmt 占用 r21) 开始，
+ * 依次走完保存的 r22..r28，再无缝进入调用者的栈参数区。
+ */
+void rm_printf(const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  while (*fmt != 0) {
+    char c = *fmt++;
+    if (c != '%') { putchar(c); continue; }
+    c = *fmt++;
+    if (c == 'd') {
+      print_int((long)va_arg(ap, int));
+    } else if (c == 'x') {
+      print_hex((unsigned long)(unsigned)va_arg(ap, unsigned));
+    } else if (c == 's') {
+      print_str(va_arg(ap, char *));
+    } else if (c == 'c') {
+      putchar(va_arg(ap, int));
+    } else if (c == 'l') {
+      c = *fmt++;
+      if (c == 'd') {
+        print_int(va_arg(ap, long));
+      } else if (c == 'x') {
+        print_hex((unsigned long)va_arg(ap, long));
+      } else if (c == 'u') {
+        print_uint(va_arg(ap, unsigned long));
+      } else {
+        putchar('%'); putchar('l'); putchar(c);
+      }
+    } else if (c == '%') {
+      putchar('%');
+    } else {
+      putchar('%'); putchar(c);
+    }
+  }
+  va_end(ap);
 }
 
 void *malloc(unsigned long n) {

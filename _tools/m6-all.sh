@@ -3,7 +3,7 @@
 set -uo pipefail
 cd /mnt/d/dsh_workspace
 pass=0; fail=0
-for s in m6-hello.sh m6-hello-diff.sh m6-libc.sh m6-hello-elf.sh m6-argv.sh m6-read.sh m6-file.sh; do
+for s in m6-hello.sh m6-hello-diff.sh m6-libc.sh m6-hello-elf.sh m6-argv.sh m6-read.sh m6-file.sh m6-varargs.sh; do
   line=$(bash _tools/$s 2>&1 | grep -oE 'RESULT: PASS.*' | head -1)
   if [ -n "$line" ]; then echo "PASS $s : $line"; pass=$((pass+1)); else echo "FAIL $s"; fail=$((fail+1)); fi
 done

@@ -1,10 +1,12 @@
 //===- RMISelLowering.cpp - RM DAG Lowering ---------------*- C++ -*-===//
 #include "RMISelLowering.h"
+#include "RMMachineFunctionInfo.h"
 #include "RMSubtarget.h"
+#include "llvm/CodeGen/CallingConvLower.h"
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
-#include "llvm/CodeGen/CallingConvLower.h"
+#include "llvm/CodeGen/SelectionDAG.h"
 
 using namespace llvm;
 
@@ -16,6 +18,11 @@ using namespace llvm;
 
 #define GET_SDNODE_INFO
 #include "RMGenSDNodeInfo.inc"
+
+// CC_RM 的参数寄存器 r21..r28（顺序与 RMCallingConv.td 一致）。
+static const MCPhysReg RMArgRegs[] = {RM::R21, RM::R22, RM::R23, RM::R24,
+                                      RM::R25, RM::R26, RM::R27, RM::R28};
+static constexpr unsigned NumRMArgRegs = 8;
 
 RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
                                    const RMSubtarget &STI)
@@ -56,6 +63,18 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   // M4: symbol addresses are materialised by a fixed auipc + 3 x addi
   // sequence (RMISD::ADDR -> LA_CG).
   setOperationAction(ISD::GlobalAddress, MVT::i64, Custom);
+
+  // M6: variadic function support (printf style).  Both are custom because the
+  // RM va_list is a plain "void *cursor" (clang's builtin va_list for the
+  // RISC-V-flavoured IR we feed in) and the argument save area layout is RM
+  // specific.  VAEND needs no work and is left to Expand (chain passthrough).
+  setOperationAction(ISD::VASTART, MVT::Other, Custom);
+  setOperationAction(ISD::VAARG, MVT::Other, Custom);
+  // va_end is a no-op and va_copy is not needed by the M6 tests: let the
+  // generic expander drop / diagnose them instead of selecting them.
+  setOperationAction(ISD::VAEND, MVT::Other, Expand);
+  setOperationAction(ISD::VACOPY, MVT::Other, Expand);
+
   computeRegisterProperties(STI.getRegisterInfo());
 }
 
@@ -86,6 +105,10 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
                                              GA->getOffset());
     return DAG.getNode(RMISD::ADDR, DL, PtrVT, TGA);
   }
+  case ISD::VASTART:
+    return LowerVASTART(Op, DAG);
+  case ISD::VAARG:
+    return LowerVAARG(Op, DAG);
   default:
     return SDValue();
   }
@@ -108,18 +131,96 @@ SDValue RMTargetLowering::LowerFormalArguments(
     const SmallVectorImpl<ISD::InputArg> &Ins, const SDLoc &DL,
     SelectionDAG &DAG, SmallVectorImpl<SDValue> &InVals) const {
   MachineFunction &MF = DAG.getMachineFunction();
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+  MachineRegisterInfo &RegInfo = MF.getRegInfo();
+  RMMachineFunctionInfo *FuncInfo = MF.getInfo<RMMachineFunctionInfo>();
+  EVT PtrVT = getPointerTy(DAG.getDataLayout());
+
   SmallVector<CCValAssign, 16> ArgLocs;
   CCState CCInfo(CallConv, IsVarArg, MF, ArgLocs, *DAG.getContext());
   CCInfo.AnalyzeFormalArguments(Ins, CC_RM);
+
   for (auto &VA : ArgLocs) {
     if (VA.isRegLoc()) {
-      InVals.push_back(DAG.getCopyFromReg(Chain, DL, VA.getLocReg(),
-                                          VA.getLocVT()));
-    } else {
-      // 栈参数：暂不支持
-      return SDValue();
+      InVals.push_back(
+          DAG.getCopyFromReg(Chain, DL, VA.getLocReg(), VA.getLocVT()));
+      continue;
     }
+    assert(VA.isMemLoc() && "CC_RM 只产生寄存器或栈位置");
+    // 栈参数（第 9 个及以后的参数）：调用者把它们放在 调用者 sp+0,
+    // sp+8, ...，即 "进入函数时的 sp + LocMemOffset"。
+    // 用固定栈对象表示：SPOffset 就是相对进入时 sp 的偏移，
+    // RMRegisterInfo::eliminateFrameIndex 会再加上 StackSize 得到相对
+    // 当前 sp 的偏移。
+    unsigned Size = std::max<unsigned>(8, VA.getLocVT().getStoreSize());
+    int FI = MFI.CreateFixedObject(Size, VA.getLocMemOffset(),
+                                   /*IsImmutable=*/true);
+    SDValue FIN = DAG.getFrameIndex(FI, PtrVT);
+    InVals.push_back(DAG.getLoad(
+        VA.getLocVT(), DL, Chain, FIN, MachinePointerInfo::getFixedStack(MF, FI)));
   }
+
+  if (!IsVarArg)
+    return Chain;
+
+  //===--------------------------------------------------------------------===//
+  // M6 variadic functions: build the va_list argument save area.
+  //
+  // The va_list is a single "void *cursor" that walks 8-byte argument slots
+  // (see docs/RM-ABI-syscall.md).  For a printf-style function the unnamed
+  // arguments arrive in r21..r28 and then on the caller stack, and the cursor
+  // must step seamlessly from the last register slot into the first stack
+  // argument.  That is achieved by saving the argument registers that the
+  // named formals did not consume into a fixed stack object whose top ends
+  // exactly at the incoming stack pointer:
+  //
+  //   incoming sp -+-- (highest address)
+  //                |  stack argument 0      (caller outgoing area)
+  //                |  stack argument 1
+  //    incoming sp -+  <- cursor enters here after the last saved register
+  //                |  saved r28   (only if unused by named args)
+  //                |  saved r27
+  //                |  ...
+  //                |  saved r<Idx>          <- va_start cursor starts here
+  //   cursor base  +-- (lowest address)
+  //
+  // Only the registers Idx..7 are saved (Idx = first argument register not
+  // used by a named formal); the fixed object gets SPOffset = -SaveSize so
+  // PEI keeps it at the top of this frame.
+  //===--------------------------------------------------------------------===//
+  unsigned Idx = CCInfo.getFirstUnallocated(ArrayRef<MCPhysReg>(RMArgRegs));
+  int FI;
+  if (Idx == NumRMArgRegs) {
+    // All argument registers are taken by named arguments: the unnamed ones
+    // are all in the caller's stack area, past the named stack arguments.
+    FI = MFI.CreateFixedObject(8, (int64_t)CCInfo.getStackSize(),
+                               /*IsImmutable=*/true);
+  } else {
+    // One fixed object per saved register slot, at
+    //   incoming sp - SaveSize + 8*i  (i = 0 .. NumRMArgRegs-Idx-1)
+    // so slot 0 is the va_list cursor base and the last slot ends exactly at
+    // the incoming sp.  Per-slot objects keep the stores encodable as
+    // "sd rX, imm(r18)" instead of a materialised sp+offset address.
+    int64_t SaveSize = 8 * (int64_t)(NumRMArgRegs - Idx);
+    FuncInfo->setVarArgsSaveSize(SaveSize);
+    SmallVector<SDValue, 8> OutChains;
+    for (unsigned I = Idx; I != NumRMArgRegs; ++I) {
+      int SlotFI = MFI.CreateFixedObject(
+          8, -SaveSize + 8 * (int64_t)(I - Idx), /*IsImmutable=*/false);
+      if (I == Idx)
+        FI = SlotFI;
+      Register LiveIn = RegInfo.createVirtualRegister(&RM::GPRRegClass);
+      RegInfo.addLiveIn(RMArgRegs[I], LiveIn);
+      SDValue ArgValue = DAG.getCopyFromReg(Chain, DL, LiveIn, MVT::i64);
+      SDValue FIN = DAG.getFrameIndex(SlotFI, PtrVT);
+      OutChains.push_back(DAG.getStore(
+          Chain, DL, ArgValue, FIN,
+          MachinePointerInfo::getFixedStack(MF, SlotFI)));
+    }
+    OutChains.push_back(Chain);
+    Chain = DAG.getNode(ISD::TokenFactor, DL, MVT::Other, OutChains);
+  }
+  FuncInfo->setVarArgsFrameIndex(FI);
   return Chain;
 }
 
@@ -129,18 +230,48 @@ SDValue RMTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   SDLoc DL = CLI.DL;
   SDValue Chain = CLI.Chain;
   MachineFunction &MF = DAG.getMachineFunction();
+  EVT PtrVT = getPointerTy(DAG.getDataLayout());
 
-  // 参数：只支持寄存器传参（r21..r28）
+  // 目前不生成尾调用（-O0 下不会出现尾调用优化）。
+  CLI.IsTailCall = false;
+
   SmallVector<CCValAssign, 16> ArgLocs;
   CCState CCInfo(CLI.CallConv, CLI.IsVarArg, MF, ArgLocs, *DAG.getContext());
   CCInfo.AnalyzeCallOperands(CLI.Outs, CC_RM);
-  SDValue Glue;
+
+  // 出栈参数区：CALLSEQ_START/END 让 PEI 把 MaxCallFrameSize 计入本函数
+  // 栈帧（RMFrameLowering::hasReservedCallFrame() 为真），因此调用点
+  // 不再需要显式调整 sp：序言已经一次性把整帧（含出栈参数区）减掉。
+  // ADJCALLSTACKDOWN/UP 伪指令随后被 RMFrameLowering 删除。
+  uint64_t NumBytes = CCInfo.getStackSize();
+  Chain = DAG.getCALLSEQ_START(Chain, NumBytes, /*OutSize=*/0, DL);
+
+  SmallVector<SDValue, 8> MemOpChains;
+  SmallVector<std::pair<unsigned, SDValue>, 8> RegsToPass;
+  // sp 本身作为出栈参数区的基址（序言已经把整帧下移，帧底就是 sp+0）。
+  SDValue StackPtr = DAG.getRegister(RM::R18, PtrVT);
   for (auto &VA : ArgLocs) {
-    if (!VA.isRegLoc())
-      return SDValue();
-    Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(),
-                             CLI.OutVals[VA.getValNo()], Glue);
+    SDValue Val = CLI.OutVals[VA.getValNo()];
+    if (VA.isRegLoc()) {
+      RegsToPass.push_back({VA.getLocReg(), Val});
+      continue;
+    }
+    assert(VA.isMemLoc() && "CC_RM 只产生寄存器或栈位置");
+    // 出栈参数位于 sp+0, sp+8, ...（栈帧最低处）。
+    unsigned Off = VA.getLocMemOffset();
+    SDValue Addr = StackPtr;
+    if (Off)
+      Addr = DAG.getNode(ISD::ADD, DL, PtrVT, StackPtr,
+                         DAG.getConstant(Off, DL, PtrVT));
+    MemOpChains.push_back(DAG.getStore(
+        Chain, DL, Val, Addr, MachinePointerInfo::getStack(MF, Off)));
   }
+  if (!MemOpChains.empty())
+    Chain = DAG.getNode(ISD::TokenFactor, DL, MVT::Other, MemOpChains);
+
+  // 寄存器参数：r21..r28（行为与 M5 之前完全一致）。
+  for (auto &Reg : RegsToPass)
+    Chain = DAG.getCopyToReg(Chain, DL, Reg.first, Reg.second);
 
   // 目标地址：全局符号转成 target global address
   SDValue Callee = CLI.Callee;
@@ -149,20 +280,95 @@ SDValue RMTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
                                         getPointerTy(DAG.getDataLayout()),
                                         G->getOffset());
 
-  // RMISD::CALL：结果 = {chain, glue}
-  SDValue Ops[3] = {Callee, Chain, Glue};
-  unsigned NumOps = Glue.getNode() ? 3 : 2;
-  SDValue Call = DAG.getNode(RMISD::CALL, DL,
-                             {MVT::Other, MVT::Glue},
-                             ArrayRef<SDValue>(Ops, NumOps));
+  // RMISD::CALL：操作数 = {callee, [参数寄存器(隐式使用)...], chain}，
+  // 结果 = {chain, glue}。
+  //
+  // 参数寄存器必须以"隐式使用"出现在调用指令上：调用指令把它们全部列在
+  // Defs 里（调用破坏），若不声明使用，-O0 的 FastRA 会把"写参数寄存器"的
+  // COPY 当成死定义删掉 —— 当一个值同时喂两个参数寄存器时（例如
+  // rm_write(1, "\n", 1) 中 fd 与 len 都是常数 1）必现，参数就丢了。
+  SmallVector<SDValue, 12> CallOps;
+  CallOps.push_back(Callee);
+  for (auto &Reg : RegsToPass)
+    CallOps.push_back(DAG.getRegister(Reg.first, Reg.second.getValueType()));
+  CallOps.push_back(Chain);
+  SDValue Call = DAG.getNode(RMISD::CALL, DL, {MVT::Other, MVT::Glue}, CallOps);
   Chain = Call.getValue(0);
   SDValue CallGlue = Call.getValue(1);
 
-  // 返回值：统一寄存器模型下返回值固定放 r21
-  EVT RetVT = MVT::i64;  // 当前只支持单 i64 返回值
-  SDValue Ret = DAG.getCopyFromReg(Chain, DL, RM::R21, RetVT, CallGlue);
+  SDValue CallSeqEnd = DAG.getCALLSEQ_END(Chain, NumBytes, /*OutSize=*/0,
+                                          CallGlue, DL);
+  Chain = CallSeqEnd.getValue(0);
+
+  // 返回值：统一寄存器模型下返回值固定放 r21。
+  if (CLI.Ins.empty())
+    return Chain;
+  EVT RetVT = CLI.Ins[0].VT;  // 合法化后的返回类型（i64 / f64 / f32 / f16 / bf16）
+  SDValue Ret =
+      DAG.getCopyFromReg(Chain, DL, RM::R21, RetVT, CallSeqEnd.getValue(1));
   InVals.push_back(Ret);
   return Ret.getValue(1);
+}
+
+//===----------------------------------------------------------------------===//
+// M6: va_start / va_arg lowering (see docs/RM-ABI-syscall.md).
+//
+// Layout (chosen to match clang's builtin va_list for the RISC-V flavoured IR
+// we compile: "void *cursor", 8-byte slots, cursor advances by +8 per va_arg):
+//
+//   va_start(ap, last):  ap = &save_area[first unnamed argument slot]
+//   va_arg(ap, T):       p = ap; ap = p + 8; value = *(T *)p
+//
+// The save area is the fixed stack object built by LowerFormalArguments: the
+// unused argument registers in front, the caller's stack arguments right
+// behind, so a plain pointer walk covers both.
+//===----------------------------------------------------------------------===//
+
+SDValue RMTargetLowering::LowerVASTART(SDValue Op, SelectionDAG &DAG) const {
+  MachineFunction &MF = DAG.getMachineFunction();
+  RMMachineFunctionInfo *FuncInfo = MF.getInfo<RMMachineFunctionInfo>();
+  SDLoc DL(Op);
+  EVT PtrVT = getPointerTy(DAG.getDataLayout());
+
+  int FI = FuncInfo->getVarArgsFrameIndex();
+  if (FI == 0)  // fixed stack objects use negative frame indices
+    report_fatal_error("RM: va_start used in a function without varargs save "
+                       "area (function is not variadic)");
+
+  // vastart 只把第一个可变参数的地址写入 va_list 变量。
+  SDValue SrcPtr = DAG.getFrameIndex(FI, PtrVT);
+  const Value *SV = cast<SrcValueSDNode>(Op.getOperand(2))->getValue();
+  return DAG.getStore(Op.getOperand(0), DL, SrcPtr, Op.getOperand(1),
+                      MachinePointerInfo(SV));
+}
+
+SDValue RMTargetLowering::LowerVAARG(SDValue Op, SelectionDAG &DAG) const {
+  SDNode *Node = Op.getNode();
+  EVT VT = Node->getValueType(0);
+  SDValue Chain = Node->getOperand(0);
+  SDValue VAListPtr = Node->getOperand(1);
+  const Value *SV = cast<SrcValueSDNode>(Node->getOperand(2))->getValue();
+  SDLoc DL(Op);
+  EVT PtrVT = getPointerTy(DAG.getDataLayout());
+
+  // 游标：cursor = *ap; *ap = cursor + 8; 值从 cursor 读。
+  SDValue Cursor =
+      DAG.getLoad(PtrVT, DL, Chain, VAListPtr, MachinePointerInfo(SV));
+  Chain = Cursor.getValue(1);
+  SDValue Next = DAG.getNode(ISD::ADD, DL, PtrVT, Cursor,
+                             DAG.getConstant(8, DL, PtrVT));
+  Chain = DAG.getStore(Chain, DL, Next, VAListPtr, MachinePointerInfo(SV));
+
+  // 每个参数占 8 字节槽；f32 只读低 32 位，整数类型在类型合法化后统一为
+  // i64（更窄的类型先按 8 字节读再截断）。
+  EVT LoadVT = MVT::i64;
+  if (VT.isFloatingPoint())
+    LoadVT = VT;
+  SDValue Val = DAG.getLoad(LoadVT, DL, Chain, Cursor, MachinePointerInfo());
+  Chain = Val.getValue(1);
+  if (LoadVT != VT)
+    Val = DAG.getNode(ISD::TRUNCATE, DL, VT, Val);
+  return DAG.getMergeValues({Val, Chain}, DL);
 }
 
 bool RMTargetLowering::isFPImmLegal(const APFloat &Imm, EVT VT,

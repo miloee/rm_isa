@@ -65,6 +65,92 @@ PASS m6-file.sh       RESULT: PASS (openat/read/close host file identical on bot
 ==== M6 scripts: PASS=7 FAIL=0 ====
 ```
 
+
+## 第四轮：栈参数 + 变参函数（printf 风格）
+
+### 后端实现
+
+| 项目 | 内容 | 位置 |
+|---|---|---|
+| 栈参数（callee） | 第 9 个及以后参数位于 "进入时 sp + 8*(k-8)"：`CreateFixedObject(8, LocMemOffset)` + 从固定对象 load；`eliminateFrameIndex` 加上 StackSize 得相对当前 sp 偏移 | `RMISelLowering.cpp` `LowerFormalArguments` |
+| 栈参数（caller） | `CCInfo.getStackSize()` → `CALLSEQ_START/END`；出栈参数 store 到 sp+0/sp+8/…（地址 add(base,const) 折叠进访存立即数） | `LowerCall` |
+| 调用帧 | 保留栈帧模型：序言一次性下移整帧（含 `MaxCallFrameSize`），`ADJCALLSTACKDOWN/UP` 只用于 PEI 记账 | `RMFrameLowering::eliminateCallFramePseudoInstr` |
+| 参数寄存器隐式使用 | 调用指令把实际使用的 r21–r28 作为隐式 use（修复 FastRA 删除参数 COPY 的旧 bug） | `LowerCall` + `RMISelDAGToDAG` |
+| `va_start` / `va_arg` | va_list = `void*` 游标；变参函数把未用的 r<k>..r28 保存到**紧贴进入时 sp 下方**的隐藏区，游标 +8 可从寄存器槽无缝走进调用者的栈参数 | `LowerVASTART/LowerVAARG` |
+| `va_end` | VAEND → Expand（chain 直通）；VACOPY → Expand（未实现） | 构造器 |
+
+### va_list 布局（详见 [RM-ABI-syscall.md](RM-ABI-syscall.md)）
+
+```
+  进入时 sp -+-- 高地址
+            |  调用者栈参数 0        (= 进入时 sp + 0)
+  进入时 sp -+  <- 最后一个寄存器槽 +8 正好落在这里
+            |  r28 (若命名参数没用)   [进入时 sp - 8]
+            |  ...
+            |  r<k>                   [进入时 sp - SaveSize]
+  保存区基址 -+-- 低地址             <- va_start 写入 *ap 的游标
+```
+
+`k` = 命名参数占用的参数寄存器个数，`SaveSize = 8*(8-k)`；k=8 时游标直接指向第一个
+栈上变参。槽宽 8 字节，`va_arg` 推进 +8；i32/f32 读槽的低 4 字节。
+
+### 测试
+
+- `RM-Compiler/tests/m6/libc.c`：新增 `print_str` / `print_uint` / `rm_printf`
+  （`%d %x %s %c %ld %lx %lu %%`）；
+- `RM-Compiler/tests/m6/varargs.c` +
+  [`_tools/m6-varargs.sh`](../_tools/m6-varargs.sh)：
+  - `sum11`：11 个 long 参数（8 寄存器 + 3 栈参数，caller/callee 两侧）；
+  - `mix10`：10 个 int 参数（提升为 i64 槽）；`ptr_arg`：指针宽度栈参数；
+  - `vsum3` / `vsum8` / `vsum9`：游标起点 k=3、k=8（无命名栈参）、k=8（有命名栈参）三种情况；
+  - `mix_vararg` / `dmix`：int/long/char*/double 混合变参；
+  - `rm_printf`：6 种转换 + 11 个可变参数（跨越"寄存器 → 栈"边界）。
+
+rmsim 与 spike-rm 输出**逐字节一致且等于期望文本**，退出码 0：
+
+```
+M6 varargs: begin
+sum11 = 506
+mix10 = -5
+ptr_arg = 304
+vsum3 = 1222
+vsum8 = 128
+vsum9 = 340
+mix_vararg = 1157
+dmix = 3ff8000000000064
+fmt: -42 beef RM Z
+long: -1234567890123 deadbeefcafe 18446744073709551615
+regs->stack: 11 22 33 44 55 66 77 88 99 110 121
+mix: 1 two 3 4 5 six 7 8 9 a 11
+percent: 100% done
+M6 varargs: end
+RESULT: PASS
+```
+
+### 顺带修复的旧后端缺陷
+
+1. **参数寄存器 COPY 被 FastRA 删除**：调用指令把 r21–r28 写在 `Defs`（调用破坏）里却
+   没有声明使用，-O0 的 FastRA 把"写参数寄存器"的 COPY 当死定义删除；当一个值同时喂两个
+   参数寄存器时（`rm_write(1,"\n",1)` 的 fd/len 都是常数 1）必现，导致 libc 的
+   putchar/换行输出全部丢失（M6 libc 此前"两模拟器一致"但其实没打印出数字）。
+   修复：调用指令带参数寄存器隐式使用。
+2. **i8/i16 截断存储无法选择**：`char` 变量的 `store i8` 走截断存储，旧选择器放弃节点
+   导致 store 被静默丢弃；修复为直接选 `sb/sh`（天然截断）。
+   两项修复后 `m6-libc` 输出变成真正正确的
+   `puts/12345/-678/deadbeef`（原来只剩字符串）。
+
+## 全回归（第四轮后，官方 LLVM 23.1.7）
+
+| 套件 | 结果 |
+|---|---|
+| M1 编码 | 300/300 |
+| M1 往返 | 300/300 |
+| M2 llc add/branch/mem/loop/call | 5/5 PASS |
+| M3 FP / FP16 | 11/11 PASS、4/4 PASS |
+| M4 ELF 目标文件 / 链接 | ALL PASS |
+| M5 C 差分套件 | 7/7 PASS |
+| M6 用户态脚本（`_tools/m6-all.sh`，含新增 varargs） | 8/8 PASS |
+
 ## 后续(更新)
 
 1. read/open/close/fstat/argv 等系统调用；rmsim 增加 ELF 加载；
@@ -74,6 +160,8 @@ PASS m6-file.sh       RESULT: PASS (openat/read/close host file identical on bot
 - [x] rmsim ELF 加载（`--elf`），hello ELF 双模拟器差分 PASS（`_tools/m6-hello-elf.sh`）
 
 - [x] argv/envp 初始栈（`--args`），rmsim/spike-rm 差分 PASS（`_tools/m6-argv.sh`）
+- [x] 栈参数（第 9 个起走栈）+ 变参函数 printf（va_list 游标 + 隐藏寄存器保存区），
+      rmsim/spike-rm 输出与期望文本完全一致 PASS（`_tools/m6-varargs.sh`）
 
 - [x] read(63) 系统调用（stdin），rmsim/spike-rm 差分 PASS（`_tools/m6-read.sh`）
 - [x] 修复 li 伪指令使用 r0 当零寄存器的问题

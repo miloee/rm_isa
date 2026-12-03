@@ -40,14 +40,12 @@ void RMFrameLowering::processFunctionBeforeFrameFinalized(
 
 void RMFrameLowering::emitPrologue(MachineFunction &MF,
                                    MachineBasicBlock &MBB) const {
-  errs() << "DBG_FL prologue stack=" << MF.getFrameInfo().getStackSize()
-         << " calls=" << MF.getFrameInfo().hasCalls() << "\n";
   const MachineFrameInfo &MFI = MF.getFrameInfo();
   const RMInstrInfo &TII = *STI.getInstrInfo();
   MachineBasicBlock::iterator MBBI = MBB.begin();
   DebugLoc DL = MBBI != MBB.end() ? MBBI->getDebugLoc() : DebugLoc();
   uint64_t StackSize = MFI.getStackSize();
-  if (!StackSize && !MFI.adjustsStack())
+  if (!StackSize)
     return;
   adjustSP(MBB, MBBI, DL, *this, -(int64_t)StackSize, TII);
   // 有调用时保存 ra 到专用栈槽
@@ -64,8 +62,6 @@ void RMFrameLowering::emitPrologue(MachineFunction &MF,
 
 void RMFrameLowering::emitEpilogue(MachineFunction &MF,
                                    MachineBasicBlock &MBB) const {
-  errs() << "DBG_FL epilogue stack=" << MF.getFrameInfo().getStackSize()
-         << " calls=" << MF.getFrameInfo().hasCalls() << "\n";
   const MachineFrameInfo &MFI = MF.getFrameInfo();
   const RMInstrInfo &TII = *STI.getInstrInfo();
   MachineBasicBlock::iterator MBBI = MBB.getLastNonDebugInstr();
@@ -73,7 +69,7 @@ void RMFrameLowering::emitEpilogue(MachineFunction &MF,
     return;
   DebugLoc DL = MBBI->getDebugLoc();
   uint64_t StackSize = MFI.getStackSize();
-  if (!StackSize && !MFI.adjustsStack())
+  if (!StackSize)
     return;
   // 先恢复 ra，再回退 sp
   const auto *FI = MF.getInfo<RMMachineFunctionInfo>();
@@ -85,4 +81,15 @@ void RMFrameLowering::emitEpilogue(MachineFunction &MF,
         .addReg(RM::R18);
   }
   adjustSP(MBB, MBBI, DL, *this, (int64_t)StackSize, TII);
+}
+
+MachineBasicBlock::iterator RMFrameLowering::eliminateCallFramePseudoInstr(
+    MachineFunction &MF, MachineBasicBlock &MBB,
+    MachineBasicBlock::iterator MI) const {
+  // The call frame is part of the stack frame (see the header comment), so the
+  // pseudo has no sp adjustment of its own; drop it.  R18 (sp) is adjusted
+  // once by emitPrologue/emitEpilogue.
+  assert(hasReservedCallFrame(MF) &&
+         "RM call frames are always reserved in the prologue");
+  return MBB.erase(MI);
 }

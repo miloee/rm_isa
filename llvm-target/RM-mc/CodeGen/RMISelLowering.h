@@ -30,6 +30,10 @@ public:
                     SmallVectorImpl<SDValue> &InVals) const override;
   bool isFPImmLegal(const APFloat &Imm, EVT VT,
                     bool ForCodeSize) const override;
+
+private:
+  SDValue LowerVASTART(SDValue Op, SelectionDAG &DAG) const;
+  SDValue LowerVAARG(SDValue Op, SelectionDAG &DAG) const;
 };
 
 } // namespace llvm

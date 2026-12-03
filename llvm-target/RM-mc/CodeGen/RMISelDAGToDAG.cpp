@@ -111,6 +111,35 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     if (Src == MVT::f64) return DH ? RM::FCVT_H_D : DB ? RM::FCVT_BF_D : RM::FCVT_S_D;
     return DH ? RM::FCVT_H_S : DB ? RM::FCVT_BF_S : 0;
   };
+  // 把 add(基址, 常量) 折叠进访存立即数（出栈参数 store、结构体字段访问等
+  // 常见形态），得到单条 "ld/st rd, imm(rs1)"。前提：基址不是 FrameIndex
+  // （帧内对象的最终偏移要 PEI 之后才算得出来），且合并后的立即数在 ±2000
+  // 内（最小访问粒度 x1 的符号 12 位范围）。
+  auto FoldMemAddress = [&](SDValue Base, int64_t NodeOff, SDValue &OutBase,
+                            int64_t &OutOff) {
+    OutBase = Base;
+    OutOff = NodeOff;
+    if (Base.getOpcode() == ISD::FrameIndex || Base.getOpcode() != ISD::ADD)
+      return;
+    SDValue L = Base.getOperand(0), R = Base.getOperand(1);
+    int64_t Add;
+    SDValue FoldBase;
+    if (auto *C = dyn_cast<ConstantSDNode>(R)) {
+      Add = C->getSExtValue();
+      FoldBase = L;
+    } else if (auto *C = dyn_cast<ConstantSDNode>(L)) {
+      Add = C->getSExtValue();
+      FoldBase = R;
+    } else {
+      return;
+    }
+    int64_t Total = NodeOff + Add;
+    if (Total < -2000 || Total > 2000)
+      return;
+    OutBase = FoldBase;
+    OutOff = Total;
+  };
+
   switch (N->getOpcode()) {
   case ISD::Constant: {
     auto *C = cast<ConstantSDNode>(N);
@@ -379,20 +408,29 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     MVT MemVT = LN->getMemoryVT().getSimpleVT();
     unsigned Opc;
     if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::LD;
-    else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::LWU;
+    else if (MemVT == MVT::i32)
+      // i32 loads are promoted to i64; a sign-extending load (e.g. sext of an
+      // int read back through a va_list slot) needs LW, everything else LWU.
+      Opc = LN->getExtensionType() == ISD::SEXTLOAD ? RM::LW : RM::LWU;
+    else if (MemVT == MVT::f32) Opc = RM::LWU;
     else if (MemVT == MVT::i16)
       Opc = LN->getExtensionType() == ISD::SEXTLOAD ? RM::LH : RM::LHU;
     else if (MemVT == MVT::i8)
       Opc = LN->getExtensionType() == ISD::SEXTLOAD ? RM::LB : RM::LBU;
     else break;
-    SDValue Base = N->getOperand(1);
+    int64_t NodeOff = 0;
+    if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2)))
+      NodeOff = C->getSExtValue();
+    SDValue Base;
+    int64_t ImmOff;
+    FoldMemAddress(N->getOperand(1), NodeOff, Base, ImmOff);
     SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
     if (Base.getOpcode() == ISD::FrameIndex) {
       int FI = cast<FrameIndexSDNode>(Base)->getIndex();
       Off = CurDAG->getTargetFrameIndex(FI, MVT::i64);
       Base = CurDAG->getRegister(RM::R18, MVT::i64);
-    } else if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2))) {
-      Off = CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i64);
+    } else if (ImmOff) {
+      Off = CurDAG->getTargetConstant(ImmOff, DL, MVT::i64);
     }
     SDValue Ops[] = {Off, Base, N->getOperand(0)};
     EVT ResTys[] = {N->getValueType(0), MVT::Other};
@@ -402,24 +440,27 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::STORE: {
     auto *SN = cast<StoreSDNode>(N);
     MVT MemVT = SN->getMemoryVT().getSimpleVT();
-    // i32/f32 的合法化会产生“截断存储”（值被提升为 i64）；SW 正好写寄存器低 32 位，
-    // 等价于截断存储，无需额外处理。i16/i8 等更窄的以后再支持。
-    if (SN->isTruncatingStore() && MemVT != MVT::i32 && MemVT != MVT::f32)
-      break;
+    // 窄类型存储（i8/i16/i32/f32）在合法化后是"截断存储"：值被提升为 i64，
+    // 而 SB/SH/SW 只写寄存器的低 8/16/32 位，天然就是截断语义。
     unsigned Opc;
     if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::SD;
     else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::SW;
     else if (MemVT == MVT::i16) Opc = RM::SH;
     else if (MemVT == MVT::i8) Opc = RM::SB;
     else break;
-    SDValue Base = N->getOperand(2);
+    int64_t NodeOff = 0;
+    if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(3)))
+      NodeOff = C->getSExtValue();
+    SDValue Base;
+    int64_t ImmOff;
+    FoldMemAddress(N->getOperand(2), NodeOff, Base, ImmOff);
     SDValue Off = CurDAG->getTargetConstant(0, DL, MVT::i64);
     if (Base.getOpcode() == ISD::FrameIndex) {
       int FI = cast<FrameIndexSDNode>(Base)->getIndex();
       Off = CurDAG->getTargetFrameIndex(FI, MVT::i64);
       Base = CurDAG->getRegister(RM::R18, MVT::i64);
-    } else if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(3))) {
-      Off = CurDAG->getTargetConstant(C->getSExtValue(), DL, MVT::i64);
+    } else if (ImmOff) {
+      Off = CurDAG->getTargetConstant(ImmOff, DL, MVT::i64);
     }
     SDValue Ops[] = {Off, Base, N->getOperand(1), N->getOperand(0)};
     EVT ResTys[] = {MVT::Other};
@@ -457,10 +498,40 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::Other, Ops));
     return;
   }
+  // M6 调用帧伪指令：CALLSEQ_START/END -> ADJCALLSTACKDOWN/UP。
+  // 没有走 TableGen 的 pattern 匹配（本后端用自定义 Select），所以在这里
+  // 手工生成机器节点；伪指令随后由 RMFrameLowering 删除（出栈参数区已算进
+  // 本函数栈帧）。
+  case ISD::CALLSEQ_START: {
+    assert(N->getNumOperands() == 3 && "callseq_start operand count");
+    SDValue Amt1 = N->getOperand(1);
+    SDValue Amt2 = N->getOperand(2);
+    SDValue Chain = N->getOperand(0);
+    SDValue Ops[] = {Amt1, Amt2, Chain};
+    EVT ResTys[] = {MVT::Other, MVT::Glue};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::ADJCALLSTACKDOWN, DL, ResTys, Ops));
+    return;
+  }
+  case ISD::CALLSEQ_END: {
+    SDValue Amt1 = N->getOperand(1);
+    SDValue Amt2 = N->getOperand(2);
+    SDValue Chain = N->getOperand(0);
+    SmallVector<SDValue, 4> Ops = {Amt1, Amt2, Chain};
+    if (N->getNumOperands() > 3)   // InGlue
+      Ops.push_back(N->getOperand(3));
+    EVT ResTys[] = {MVT::Other, MVT::Glue};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::ADJCALLSTACKUP, DL, ResTys, Ops));
+    return;
+  }
   case RMISD::CALL: {
-    SDValue Target = N->getOperand(0);
-    SDValue Chain = N->getOperand(1);
-    SDValue Ops[] = {Target, Chain};
+    // 操作数：callee、隐式使用的参数寄存器...、chain（chain 必须最后）。
+    // 中间那些 RegisterSDNode 由 InstrEmitter 变成调用指令的隐式使用。
+    SmallVector<SDValue, 12> Ops;
+    Ops.push_back(N->getOperand(0));  // callee
+    unsigned E = N->getNumOperands() - 1;
+    for (unsigned I = 1; I != E; ++I)
+      Ops.push_back(N->getOperand(I));
+    Ops.push_back(N->getOperand(E));  // chain
     EVT ResTys[] = {MVT::Other, MVT::Glue};
     ReplaceNode(N, CurDAG->getMachineNode(RM::BL, DL, ResTys, Ops));
     return;
