@@ -50,6 +50,21 @@
 - 系统调用参数扩展到 r21–r26；
 - `_tools/m6-file.sh`：C 程序用 argv[1] 打开宿主文件、读出并 echo，rmsim 与 spike-rm 输出一致（`file content via RM userland`）、退出码 29（长度&0x7f）**PASS**。
 
+## M6 验收汇总
+
+`bash _tools/m6-all.sh` 一次跑 7 个用户态验收脚本（hello/差分/libc/ELF/argv/read/file），全部 PASS：
+
+```
+PASS m6-hello.sh      RESULT: PASS (userland write syscall works)
+PASS m6-hello-diff.sh RESULT: PASS (rmsim/spike-rm userland differential)
+PASS m6-libc.sh       RESULT: PASS (libc-lite differential identical)
+PASS m6-hello-elf.sh  RESULT: PASS (ELF userland differential identical)
+PASS m6-argv.sh       RESULT: PASS (argv stack identical on rmsim and spike-rm, argc=3)
+PASS m6-read.sh       RESULT: PASS (read/echo identical on rmsim and spike-rm)
+PASS m6-file.sh       RESULT: PASS (openat/read/close host file identical on both simulators)
+==== M6 scripts: PASS=7 FAIL=0 ====
+```
+
 ## 后续(更新)
 
 1. read/open/close/fstat/argv 等系统调用；rmsim 增加 ELF 加载；
