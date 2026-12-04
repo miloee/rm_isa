@@ -730,7 +730,7 @@ static bool execute(Sim &s) {
       case 0x10: v = static_cast<uint64_t>(sext(a + b, 32)); break;
       case 0x11: v = static_cast<uint64_t>(sext(a - b, 32)); break;
       case 0x12: v = static_cast<uint64_t>(sext(static_cast<uint32_t>(a) << (b & 31), 32)); break;
-      case 0x13: v = static_cast<uint32_t>(a) >> (b & 31); break;
+      case 0x13: v = static_cast<uint64_t>(sext(static_cast<uint32_t>(a) >> (b & 31), 32)); break;
       case 0x14: v = static_cast<uint64_t>(sext(static_cast<uint32_t>(static_cast<int32_t>(a) >> (b & 31)), 32)); break;
       case 0x15: v = static_cast<uint64_t>(sext(a * b, 32)); break;
       case 0x16: {
@@ -742,7 +742,7 @@ static bool execute(Sim &s) {
       }
       case 0x17: {
         const uint32_t x = static_cast<uint32_t>(a), y = static_cast<uint32_t>(b);
-        v = (y == 0) ? 0xffffffffull : static_cast<uint64_t>(x / y);
+        v = static_cast<uint64_t>(sext((y == 0) ? 0xffffffffu : x / y, 32));
         break;
       }
       case 0x18: {
@@ -756,7 +756,7 @@ static bool execute(Sim &s) {
       }
       case 0x19: {
         const uint32_t x = static_cast<uint32_t>(a), y = static_cast<uint32_t>(b);
-        v = (y == 0) ? static_cast<uint64_t>(x) : static_cast<uint64_t>(x % y);
+        v = static_cast<uint64_t>(sext((y == 0) ? x : x % y, 32));
         break;
       }
       // mulh 家族 + minu/maxu
@@ -976,12 +976,15 @@ static bool execute(Sim &s) {
           else if (x >= k2p31) res = 0x7fffffffull;
           else res = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(std::trunc(x))));
           break;
-        case 1:  // wu：零扩展 32 位
-          if (std::isnan(x)) res = 0xffffffffull;
-          else if (x <= 0.0) res = 0;
-          else if (x >= k2p32) res = 0xffffffffull;
-          else res = static_cast<uint64_t>(static_cast<uint32_t>(std::trunc(x)));
+        case 1: {  // wu：32 位结果，按 32 位符号扩展到 64 位（手册 §2.4）
+          uint32_t r32;
+          if (std::isnan(x)) r32 = 0xffffffffu;
+          else if (x <= 0.0) r32 = 0;
+          else if (x >= k2p32) r32 = 0xffffffffu;
+          else r32 = static_cast<uint32_t>(std::trunc(x));
+          res = static_cast<uint64_t>(sext(r32, 32));
           break;
+        }
         case 2:  // l
           if (std::isnan(x)) res = static_cast<uint64_t>(INT64_MAX);
           else if (x <= -k2p63) res = static_cast<uint64_t>(INT64_MIN);

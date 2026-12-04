@@ -113,12 +113,15 @@ bool exec_fp(Processor& proc, const Insn& d) {
               res = static_cast<uint64_t>(
                   static_cast<int64_t>(static_cast<int32_t>(std::trunc(x))));
             break;
-          case 1:  // wu：零扩展 32 位
-            if (std::isnan(x)) res = 0xffffffffull;
-            else if (x <= 0.0) res = 0;
-            else if (x >= k2p32) res = 0xffffffffull;
-            else res = static_cast<uint64_t>(static_cast<uint32_t>(std::trunc(x)));
+          case 1: {  // wu：32 位结果，按 32 位符号扩展到 64 位（手册 §2.4）
+            uint32_t r32;
+            if (std::isnan(x)) r32 = 0xffffffffu;
+            else if (x <= 0.0) r32 = 0;
+            else if (x >= k2p32) r32 = 0xffffffffu;
+            else r32 = static_cast<uint32_t>(std::trunc(x));
+            res = static_cast<uint64_t>(static_cast<int64_t>(static_cast<int32_t>(r32)));
             break;
+          }
           case 2:  // l
             if (std::isnan(x)) res = static_cast<uint64_t>(INT64_MAX);
             else if (x <= -k2p63) res = static_cast<uint64_t>(INT64_MIN);
