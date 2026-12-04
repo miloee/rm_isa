@@ -72,6 +72,29 @@ void RMFrameLowering::emitPrologue(MachineFunction &MF,
   const MCRegisterInfo &MRI = *STI.getRegisterInfo();
   MachineBasicBlock::iterator MBBI = MBB.begin();
   DebugLoc DL = MBBI != MBB.end() ? MBBI->getDebugLoc() : DebugLoc();
+
+  // 编译器零寄存器 r63：函数里只要有一处使用，就在入口把它清零。
+  // 它被 getReservedRegs 保留，寄存器分配器不会放别的值进去。
+  if (&MBB == &MF.front()) {
+    bool UsesZero = false;
+    for (const MachineBasicBlock &B : MF) {
+      for (const MachineInstr &MI : B) {
+        for (const MachineOperand &MO : MI.operands()) {
+          if (MO.isReg() && MO.getReg() == RM::R63) {
+            UsesZero = true;
+            break;
+          }
+        }
+        if (UsesZero)
+          break;
+      }
+      if (UsesZero)
+        break;
+    }
+    if (UsesZero)
+      BuildMI(MBB, MBBI, DL, TII.get(RM::LU12I), RM::R63).addImm(0);
+  }
+
   uint64_t StackSize = MFI.getStackSize();
   if (!StackSize)
     return;

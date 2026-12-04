@@ -80,7 +80,11 @@ bool exec_sys(Processor& proc, const Insn& d) {
             else if (fd == 2) std::fwrite(chunk, 1, n, stderr);
             else {
               auto it = g_fdtab.find(static_cast<int>(fd));
-              if (it != g_fdtab.end()) std::fwrite(chunk, 1, n, it->second);
+              if (it == g_fdtab.end()) {
+                proc.set_reg(21, static_cast<uint64_t>(-9));  // -EBADF
+                return true;
+              }
+              std::fwrite(chunk, 1, n, it->second);
             }
             done += n;
           }
@@ -112,7 +116,12 @@ bool exec_sys(Processor& proc, const Insn& d) {
             if (c == 0) break;
             p.push_back(static_cast<char>(c));
           }
-          const char *mode = (flags == 1) ? "wb" : ((flags == 2) ? "r+b" : "rb");
+          // 与 rmsim 一致：按 access/creat/trunc 位决定模式。
+          const int fl = static_cast<int>(flags);
+          const bool write = (fl & 3) != 0;
+          const bool create = (fl & 0x40) != 0;
+          const bool trunc = (fl & 0x200) != 0;
+          const char *mode = write ? ((create || trunc) ? "wb" : "r+b") : "rb";
           std::FILE *fp = p.empty() ? nullptr : std::fopen(p.c_str(), mode);
           if (!fp) {
             proc.set_reg(21, static_cast<uint64_t>(-2));  // -ENOENT
@@ -123,6 +132,10 @@ bool exec_sys(Processor& proc, const Insn& d) {
           }
         } else if (nr == 57) {  // close(fd)
           const int fd = static_cast<int>(proc.reg(21));
+          if (fd >= 0 && fd <= 2) {  // 标准流：允许关闭
+            proc.set_reg(21, 0);
+            break;
+          }
           auto it = g_fdtab.find(fd);
           if (it == g_fdtab.end()) {
             proc.set_reg(21, static_cast<uint64_t>(-9));
@@ -144,7 +157,9 @@ bool exec_sys(Processor& proc, const Insn& d) {
             proc.set_reg(21, static_cast<uint64_t>(std::ftell(it->second)));
           }
         } else if (nr == 214) {  // brk(addr)
-          if (proc.reg(21) != 0) proc.set_brk(proc.reg(21));
+          // 与 rmsim 一致：不得越过 mmap 区起点。
+          if (proc.reg(21) != 0 && proc.reg(21) < g_mmap_top)
+            proc.set_brk(proc.reg(21));
           proc.set_reg(21, proc.brk());
         } else if (nr == 94) {  // exit_group(code)
           proc.halt(static_cast<int>(proc.reg(21) & 0xff));
@@ -155,7 +170,9 @@ bool exec_sys(Processor& proc, const Insn& d) {
           } else {
             const uint64_t a = (g_mmap_top + 0xfff) & ~static_cast<uint64_t>(0xfff);
             uint8_t zeros[256] = {};
-            bool ok = (len <= (1u << 20));
+            // 与 rmsim 同策略：实际可写内存范围由 store_mem 判定，不再额外
+            // 限制 1MB（两模拟器对同一程序必须给出相同结果）。
+            bool ok = true;
             for (uint64_t off = 0; ok && off < len; off += sizeof(zeros)) {
               const unsigned n = static_cast<unsigned>(
                   (len - off > sizeof(zeros)) ? sizeof(zeros) : (len - off));
@@ -176,7 +193,8 @@ bool exec_sys(Processor& proc, const Insn& d) {
           proc.set_reg(21, 1);
         } else if (nr == 96) {  // set_tid_address(ptr) -> tid
           proc.set_reg(21, 1);
-        } else if (nr == 98) {  // futex：单线程直接成功
+        } else if (nr == 98) {  // futex
+          // 单线程立即返回 0 = 虚假唤醒；futex 语义允许，musl 会重查条件。
           proc.set_reg(21, 0);
         } else if (nr == 134) {  // rt_sigaction
           proc.set_reg(21, 0);

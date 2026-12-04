@@ -28,7 +28,10 @@ cp "$HERE/M4/ELFRelocs/RM.def" "$LLVM_SRC/llvm/include/llvm/BinaryFormat/ELFRelo
 mkdir -p "$LLVM_SRC/lld/ELF/Arch"
 cp "$HERE/M4/lld/ELF/Arch/RM.cpp" "$LLVM_SRC/lld/ELF/Arch/RM.cpp"
 # M5: relocation resolver support for .debug_* sections (dwarfdump/objcopy).
-python3 "$HERE/M5/apply-dwarf-relocs.py" "$LLVM_SRC" || true
+# 这里绝不能用 "|| true"：补丁脚本失败时若继续，构建出的工具链会缺少
+# R_RM_PCREL_32 / supportsRM，DWARF 和 -funwind-tables 会出现"编译通过但
+# dwarfdump 解析不了"的假成功（历史上就是这样漏掉的）。
+python3 "$HERE/M5/apply-dwarf-relocs.py" "$LLVM_SRC"
 rm -rf "$LLVM_SRC/llvm/lib/Target/RM/M4" \
        "$LLVM_SRC/llvm/lib/Target/RM/patches" \
        "$LLVM_SRC/llvm/lib/Target/RM/utils/check-encodings.mjs" \
@@ -42,6 +45,18 @@ if ! grep -q 'RM (RISC-V MILO)' llvm/include/llvm/TargetParser/Triple.h; then
   git apply "$HERE/patches/llvm-rm-arch.patch"
 fi
 python3 "$HERE/M4/apply-llvm-m4.py" "$LLVM_SRC"
+
+echo "== 2b) verify patches actually landed =="
+# 补丁装错树 / 脚本半途失败是这类工程最常见的事故，安装后立刻断言。
+grep -q 'R_RM_PCREL_32' "$LLVM_SRC/llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def" || {
+  echo "ERROR: RM.def 缺少 R_RM_PCREL_32" >&2; exit 1; }
+grep -q 'supportsRM' "$LLVM_SRC/llvm/lib/Object/RelocationResolver.cpp" || {
+  echo "ERROR: RelocationResolver.cpp 缺少 supportsRM（DWARF 重定位解析不可用）" >&2; exit 1; }
+grep -q 'PCREL_32' "$LLVM_SRC/lld/ELF/Arch/RM.cpp" || {
+  echo "ERROR: lld/ELF/Arch/RM.cpp 缺少 PCREL_32 处理" >&2; exit 1; }
+grep -q 'PCREL_32' "$LLVM_SRC/llvm/lib/Target/RM/MCTargetDesc/RMELFObjectWriter.cpp" || {
+  echo "ERROR: RMELFObjectWriter 缺少 PCREL_32" >&2; exit 1; }
+echo "   patches OK (PCREL_32 + DWARF resolver)"
 
 echo "== 3) configure (RM experimental target + lld project) =="
 cmake -S llvm -B "$BUILD_DIR" \

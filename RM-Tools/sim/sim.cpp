@@ -1124,7 +1124,11 @@ static bool execute(Sim &s) {
           else if (fd == 2) std::fwrite(s.mem.data() + buf, 1, len, stderr);
           else {
             auto it = s.fdtab.find(static_cast<int>(fd));
-            if (it != s.fdtab.end()) std::fwrite(s.mem.data() + buf, 1, len, it->second);
+            if (it == s.fdtab.end()) {
+              s.r[21] = static_cast<uint64_t>(-9);  // -EBADF
+              break;
+            }
+            std::fwrite(s.mem.data() + buf, 1, len, it->second);
           }
           s.r[21] = len;
         } else if (nr == 93) {  // exit(code)
@@ -1151,7 +1155,13 @@ static bool execute(Sim &s) {
             if (c == 0) break;
             p.push_back(c);
           }
-          const char *mode = (flags == 1) ? "wb" : ((flags == 2) ? "r+b" : "rb");
+          // 按 Linux open(2) 的 access/creat/trunc 位决定模式（不是只认 1/2）。
+          // O_WRONLY=1、O_RDWR=2、O_CREAT=0x40、O_TRUNC=0x200。
+          const int fl = static_cast<int>(flags);
+          const bool write = (fl & 3) != 0;
+          const bool create = (fl & 0x40) != 0;
+          const bool trunc = (fl & 0x200) != 0;
+          const char *mode = write ? ((create || trunc) ? "wb" : "r+b") : "rb";
           FILE *fp = std::fopen(p.c_str(), mode);
           if (!fp) {
             s.r[21] = static_cast<uint64_t>(-2);  // -ENOENT
@@ -1162,6 +1172,10 @@ static bool execute(Sim &s) {
           }
         } else if (nr == 57) {  // close(fd)
           const int fd = static_cast<int>(s.r[21]);
+          if (fd >= 0 && fd <= 2) {  // 标准流：允许关闭，当作成功
+            s.r[21] = 0;
+            break;
+          }
           auto it = s.fdtab.find(fd);
           if (it == s.fdtab.end()) {
             s.r[21] = static_cast<uint64_t>(-9);
@@ -1183,7 +1197,8 @@ static bool execute(Sim &s) {
             s.r[21] = static_cast<uint64_t>(std::ftell(it->second));
           }
         } else if (nr == 214) {  // brk(addr)
-          if (s.r[21] != 0) s.brk = s.r[21];
+          // brk 区不得越过 mmap 区起点，否则两套分配器会重叠。
+          if (s.r[21] != 0 && s.r[21] < s.mmapTop) s.brk = s.r[21];
           s.r[21] = s.brk;
         } else if (nr == 94) {  // exit_group(code)
           s.halt = true;
@@ -1194,7 +1209,7 @@ static bool execute(Sim &s) {
             s.r[21] = static_cast<uint64_t>(-22);  // -EINVAL
           } else {
             const uint64_t a = (s.mmapTop + 0xfff) & ~0xfffull;
-            if (a + len > kMemSize) {
+            if (len > kMemSize || a > kMemSize - len) {
               s.r[21] = static_cast<uint64_t>(-12);  // -ENOMEM
             } else {
               std::memset(s.mem.data() + a, 0, len);
@@ -1210,7 +1225,10 @@ static bool execute(Sim &s) {
           s.r[21] = 1;
         } else if (nr == 96) {  // set_tid_address(ptr) -> tid
           s.r[21] = 1;
-        } else if (nr == 98) {  // futex(uaddr,op,val,timeout,...)：单线程，直接成功
+        } else if (nr == 98) {  // futex(uaddr,op,val,timeout,...)
+          // 单线程：立即返回 0。futex 语义允许"虚假唤醒"，musl 会重新检查
+          // 条件并再次 wait，所以这对单线程程序是正确且安全的；真正的阻塞
+          // 语义需要线程支持，这里明确不支持。
           s.r[21] = 0;
         } else if (nr == 134) {  // rt_sigaction
           s.r[21] = 0;
@@ -1624,6 +1642,10 @@ static uint64_t loadElf(Sim &s, const char *path) {
   auto rd64 = [&](size_t off) -> uint64_t {
     uint64_t v; std::memcpy(&v, buf.data() + off, 8); return v;
   };
+  // 只接受 RM 的 ELF（e_machine = EM_RM）。避免把别的架构的 ELF 当 RM 跑，
+  // 得到"看起来跑通但结果无意义"的假象。
+  const uint16_t machine = rd16(18);
+  if (machine != 0x4d52) return ~0ull;  // 'RM'
   const uint64_t entry = rd64(24);
   const uint64_t phoff = rd64(32);
   const uint16_t phentsize = rd16(54);
@@ -1635,7 +1657,9 @@ static uint64_t loadElf(Sim &s, const char *path) {
     if (type != 1) continue;  // PT_LOAD
     const uint64_t off = rd64(ph + 8), vaddr = rd64(ph + 16);
     const uint64_t filesz = rd64(ph + 32), memsz = rd64(ph + 40);
-    if (vaddr + memsz > kMemSize || off + filesz > buf.size()) return ~0ull;
+    // 用减法做边界判断，避免 vaddr+memsz / off+filesz 的整数回绕。
+    if (vaddr > kMemSize || memsz > kMemSize - vaddr) return ~0ull;
+    if (off > buf.size() || filesz > buf.size() - off) return ~0ull;
     if (filesz) std::memcpy(s.mem.data() + vaddr, buf.data() + off, filesz);
     if (memsz > filesz) std::memset(s.mem.data() + vaddr + filesz, 0, memsz - filesz);
   }

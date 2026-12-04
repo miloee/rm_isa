@@ -24,9 +24,18 @@ build_rm() {
   "$BIN/ld.lld" -m elf64rm -e _start -o "$D/$name.rm.elf" $objs || return 1
 }
 
-# ---- RV64 侧 ----
-$GCC -O2 -mcmodel=medany -ffreestanding -fno-builtin -c "$ROOT/_tools/bench-noop-runtime.c" -o "$D/rt.rv.o" || exit 1
-$GCC -mcmodel=medany -c "$ROOT/_tools/rvbench/start.s" -o "$D/start.rv.o" || exit 1
+# ---- RV64 侧：与 RM 侧用同一套 LLVM（clang→llc）和同一个 lld ----
+# 之前用 riscv64-linux-gnu-gcc 编译运行库、GNU ld 链接，与 RM 侧不对称，
+# 混入了编译器/链接器差异，不能当纯 ISA 对比。
+# 必须带 -mabi=lp64d：否则 IR 缺少 target-abi 模块标志，llc 产出的对象
+# e_flags 是软浮点，和 benchmark 对象（lp64d）链接冲突。
+"$CLANG" -O2 -fno-builtin -mabi=lp64d -S -emit-llvm "$ROOT/_tools/bench-noop-runtime.c" -o "$D/rt.rv.ll" || exit 1
+"$BIN/llc" -mtriple=riscv64 -mattr=+m,+a,+f,+d,+c -code-model=medium -O2 \
+    -filetype=obj "$D/rt.rv.ll" -o "$D/rt.rv.o" || exit 1
+# 注意：所有 RV 侧对象都由 llc/llvm-mc 生成，e_flags 一致（软浮点 ABI 标志），
+# 链接时不会冲突；实际调用约定由 llc 的默认 -target-abi 决定，两侧同源。
+"$BIN/llvm-mc" -triple=riscv64 -mattr=+m,+a,+f,+d,+c -filetype=obj \
+    "$ROOT/_tools/rvbench/start.s" -o "$D/start.rv.o" || exit 1
 build_rv() {
   local name="$1"; shift
   local objs="$D/start.rv.o $D/rt.rv.o"
@@ -34,7 +43,7 @@ build_rv() {
     "$BIN/llc" -mtriple=riscv64 -mattr=+m,+a,+f,+d,+c -code-model=medium -O2 -filetype=obj "$f" -o "$D/$(basename "$f" .ll).rv.o" || return 1
     objs="$objs $D/$(basename "$f" .ll).rv.o"
   done
-  $LD -m elf64lriscv -Ttext=0x80001000 -e _start -o "$D/$name.rv.elf" $objs || return 1
+  "$BIN/ld.lld" -m elf64lriscv -T "$ROOT/_tools/rvbench/rv.ld" -o "$D/$name.rv.elf" $objs || return 1
 }
 
 RMIR=$ROOT/RM-Compiler

@@ -39,6 +39,10 @@ BitVector RMRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // 展开为 "mv r15, cond; csel ..., r15"，把任意 GPR 条件值搬进 c0-c15 区。
   // 保留它，避免寄存器分配器在其上放活值。
   Reserved.set(RM::R15);  // c15 条件传送寄存器
+  // r63 作为"编译器零寄存器"：由 emitPrologue 在入口清零，之后只读。
+  // RM 的 r0 不是硬连零，但编译器可以自己保留一个恒为零的寄存器，
+  // 让 li rd, small 变成一条 addi rd, r63, imm（而不是 lu12i+addi 两条）。
+  Reserved.set(RM::R63);
   return Reserved;
 }
 

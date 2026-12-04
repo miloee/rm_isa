@@ -32,6 +32,11 @@ void Processor::reset(uint64_t entry) {
   state_ = State::Running;
   error_ = false;
   exit_code_ = 0;
+  // 动态控制流计数器也必须清零，否则重复 reset+run 会累加统计。
+  dyn_branches_ = 0;
+  dyn_cond_ = 0;
+  dyn_taken_ = 0;
+  dyn_jumps_ = 0;
 }
 
 bool Processor::load_mem(uint64_t addr, unsigned len, uint8_t* dst) {

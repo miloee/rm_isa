@@ -128,6 +128,11 @@ _start:
     .data
     .word undef_sym
     .quad undef_sym
+
+    # .eh_frame 的 pcrel 编码：32 位 PC-relative 数据重定位（R_RM_PCREL_32）。
+    # 这是 M5 DWARF/CFI 能解析 .eh_frame 的前提，之前完全没被 M4 覆盖。
+    .section .eh_frame,"a",@progbits
+    .word undef_sym - .
 """
 
 
@@ -183,6 +188,7 @@ def check_asm_object(tmp):
         "jal -> R_RM_PCREL_21": "R_RM_PCREL_21",
         ".word -> R_RM_32": "R_RM_32",
         ".quad -> R_RM_64": "R_RM_64",
+        ".word sym-. -> R_RM_PCREL_32": "R_RM_PCREL_32",
     }
     types = [t for (_, t, _, _, _) in rels]
     for label, typ in want.items():
@@ -196,6 +202,10 @@ def check_asm_object(tmp):
     if 8 not in la_addends:
         fail("llvm-mc object: la symbol+8 addend missing (addends %s)"
              % la_addends)
+    if not any(t == "R_RM_PCREL_32" and sec == ".rela.eh_frame"
+               for (_, t, _, _, sec) in rels):
+        fail("llvm-mc object: R_RM_PCREL_32 is not in .rela.eh_frame "
+             "(got %s)" % [(t, sec) for (_, t, _, _, sec) in rels])
     print("llvm-mc object: %d relocations: %s" % (len(rels), ", ".join(types)))
     return rels
 

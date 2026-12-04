@@ -75,6 +75,21 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       SDValue O[] = {Base, TC(imm)};
       return SDValue(CurDAG->getMachineNode(RM::SLLI, DL, VT, O), 0);
     };
+    // 编译器零寄存器 r63（入口清零、永不变）：小常量直接一条 addi。
+    if (Q == 0) {
+      SDValue Zero = CurDAG->getRegister(RM::R63, VT);
+      auto MkADDIz = [&](SDValue Base, int64_t imm) {
+        SDValue O[] = {Base, TC(imm)};
+        return SDValue(CurDAG->getMachineNode(RM::ADDI, DL, VT, O), 0);
+      };
+      SDValue Rd = Zero;
+      int64_t Rem = R;
+      while (Rem > 1023) { Rd = MkADDIz(Rd, 1023); Rem -= 1023; }
+      while (Rem < -1024) { Rd = MkADDIz(Rd, -1024); Rem += 1024; }
+      if (Rem || Rd == Zero)
+        Rd = MkADDIz(Rd, Rem);
+      return Rd;
+    }
     if (Q >= -0x20000 && Q <= 0x1FFFF) {
       SDValue Rd = MkLU(Q);
       while (R > 1023) { Rd = MkADDI(Rd, 1023); R -= 1023; }
@@ -485,7 +500,11 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       default: break;
       }
       if (WOpc && SrcN->hasOneUse() && SrcN->getNumOperands() == 2) {
-        SDValue Ops[] = {SrcN->getOperand(0), SrcN->getOperand(1)};
+        auto Z = [&](SDValue V) -> SDValue {
+          auto *C = dyn_cast<ConstantSDNode>(V);
+          return (C && C->isZero()) ? CurDAG->getRegister(RM::R63, MVT::i64) : V;
+        };
+        SDValue Ops[] = {Z(SrcN->getOperand(0)), Z(SrcN->getOperand(1))};
         ReplaceNode(N, CurDAG->getMachineNode(WOpc, DL, MVT::i64, Ops));
         return;
       }
@@ -589,6 +608,16 @@ void RMDAGToDAGISel::Select(SDNode *N) {
         }
       }
     }
+    // 用零寄存器 r63 代替常量 0 操作数：省掉专门的零物化指令
+    // （例如 0 - x 直接变成 sub rd, r63, x，而不是先 li 一个 0）。
+    auto SubstituteZeroReg = [&](SDValue V) -> SDValue {
+      auto *C = dyn_cast<ConstantSDNode>(V);
+      if (C && C->isZero())
+        return CurDAG->getRegister(RM::R63, MVT::i64);
+      return V;
+    };
+    SDValue Op0 = SubstituteZeroReg(N->getOperand(0));
+    SDValue Op1 = SubstituteZeroReg(N->getOperand(1));
     unsigned Opc = 0;
     switch (N->getOpcode()) {
     case ISD::ADD: Opc = RM::ADD; break;
