@@ -271,8 +271,12 @@ int main(int argc, char** argv) {
 
   if (opt.stats) {
     std::fprintf(stderr,
-                 "steps=%llu  time=%.1fms  speed=%.1f Msteps/s  exit=%d  traps=%llu\n",
-                 static_cast<unsigned long long>(proc.steps()), ms,
+                 "steps=%llu  branches=%llu  condbr=%llu  taken=%llu  jumps=%llu  time=%.1fms  speed=%.1f Msteps/s  exit=%d  traps=%llu\n",
+                 static_cast<unsigned long long>(proc.steps()),
+                 static_cast<unsigned long long>(proc.dyn_branches()),
+                 static_cast<unsigned long long>(proc.dyn_cond()),
+                 static_cast<unsigned long long>(proc.dyn_taken()),
+                 static_cast<unsigned long long>(proc.dyn_jumps()), ms,
                  (ms > 0) ? ((static_cast<double>(proc.steps()) / 1e6) / (ms / 1000.0)) : 0.0,
                  proc.exit_code(), static_cast<unsigned long long>(proc.trap_count()));
   }

@@ -53,3 +53,33 @@ llvm-objdump -d --no-show-raw-insn         # 统计 .text 指令数 / 条件分�
 - 无 `.w` 运算，i32 运算/扩展需要额外移位；
 - BranchFolding/块布局钩子未实现，块数偏多。
 
+
+## 动态执行统计（模拟器实测）
+
+模拟器已扩展 `--stats`：在原有 steps 之外输出执行过的 `branches`（条件分支+jal/jalr）、
+`condbr`（条件分支）、`taken`（taken 的条件分支）、`jumps`（jal/jalr）。rmsim 与 spike-rm 计数一致。
+
+RV64GC 基线：同一份 LLVM 23.1.7、同一份 clang 通用 IR、同一 -O2、同一份 no-op 运行库（不打印/不做系统调用），
+`llc -mtriple=riscv64 -mattr=+m,+a,+f,+d,+c -code-model=medium` → riscv64-linux-gnu-ld → spike（rv64gc），
+用 `--log-commits` 日志统计（脚本 `_tools/rv-log-count.py`）。
+
+| 基准（-O2） | RM 指令 | RV64GC 指令 | RM 条件分支 | RV 条件分支 | RM 跳转 | RV 跳转 | RM 分支合计 | RV 分支合计 |
+|---|---|---|---|---|---|---|---|---|
+| CoreMark（10 iter） | 1,539,068 | 879,995 | 172,676 | 167,478 | 106,557 | 32,282 | 279,233 | 199,760 |
+| Dhrystone（300 runs） | 243,013 | 144,995 | 24,969 | 15,609 | 14,251 | 6,875 | 39,220 | 22,484 |
+
+- RM 动态指令数比 RV64GC **多 68%–75%**；
+- 条件分支：CoreMark 多 3%（几乎相同），Dhrystone 多 60%；
+- 跳转（调用+返回+无条件跳转）：RM 多 3–4 倍，主因是机器基本块布局/分支折叠未实现（块数多）与常量/地址物化多出的指令。
+
+**结论：动态执行层面 RM 的指令数和分支数都多于 RV64GC，不存在“比 RV 少”的情况。**
+
+## 复现
+
+```
+bash _tools/build-cmp-bench.sh     # 构建 RM 与 RV64 对比 ELF（同一 IR/优化级别/no-op 运行库）
+bash _tools/run-cmp-bench.sh       # RM 用模拟器 --stats；RV 用 spike --log-commits
+python3 _tools/rv-log-count.py /tmp/rv_coremark.log /tmp/rv_dhrystone.log
+```
+
+（注：RV 侧编译用 riscv64-linux-gnu-gcc 处理运行库，RM 侧运行库经 clang→llc；两边都是 -O2。）

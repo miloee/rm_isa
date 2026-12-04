@@ -229,6 +229,11 @@ struct Sim {
   uint64_t brk = 0x80000;
   uint64_t mmapTop = 0x400000;  // 简易 mmap 分配区（4MB 起）
   int trapCount = 0;
+  // 动态控制流统计（执行过的指令计数）
+  uint64_t dynBranches = 0;  // 条件分支 + jal/jalr
+  uint64_t dynCond = 0;      // 条件分支
+  uint64_t dynTaken = 0;     // taken 的条件分支
+  uint64_t dynJumps = 0;     // jal/jalr（调用/返回/跳转）
   uint64_t pc = 0;
   uint64_t steps = 0;
   bool halt = false;
@@ -1325,10 +1330,17 @@ static bool execute(Sim &s) {
     case 13: take = (((a >> (d.rs2 & 63)) & 1) != 0); break;  // tbnz
     default: fatal("branch funct", pc);
     }
-    if (take) s.pc = pc + static_cast<uint64_t>(d.imm);
+    ++s.dynBranches;
+    ++s.dynCond;
+    if (take) {
+      ++s.dynTaken;
+      s.pc = pc + static_cast<uint64_t>(d.imm);
+    }
     break;
   }
   case 6: {  // JAL / JALR
+    ++s.dynBranches;
+    ++s.dynJumps;
     if (d.sub == 0) {
       const uint64_t target = pc + static_cast<uint64_t>(d.imm);
       if (d.rd != 0) s.r[d.rd] = pc + 4;
@@ -1788,8 +1800,10 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "pc=0x%llx\n", (unsigned long long)s.pc);
   }
   if (stats) {
-    std::fprintf(stderr, "steps=%llu  time=%.1fms  speed=%.1f Msteps/s  exit=%d\n",
-                 (unsigned long long)s.steps, ms,
+    std::fprintf(stderr, "steps=%llu  branches=%llu  condbr=%llu  taken=%llu  jumps=%llu  time=%.1fms  speed=%.1f Msteps/s  exit=%d\n",
+                 (unsigned long long)s.steps, (unsigned long long)s.dynBranches,
+                 (unsigned long long)s.dynCond, (unsigned long long)s.dynTaken,
+                 (unsigned long long)s.dynJumps, ms,
                  ms > 0 ? (s.steps / 1e6) / (ms / 1000.0) : 0.0, s.exitCode);
   }
   return s.exitCode;

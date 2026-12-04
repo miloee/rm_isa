@@ -37,6 +37,20 @@ class Processor {
   uint64_t pc() const { return pc_; }
   void set_pc(uint64_t value) { pc_ = value; }
   uint64_t steps() const { return steps_; }
+  // 动态控制流统计：条件分支 + jal/jalr；taken 仅统计条件分支。
+  void count_branch(bool is_cond, bool taken) {
+    ++dyn_branches_;
+    if (is_cond) {
+      ++dyn_cond_;
+      if (taken) ++dyn_taken_;
+    } else {
+      ++dyn_jumps_;
+    }
+  }
+  uint64_t dyn_branches() const { return dyn_branches_; }
+  uint64_t dyn_cond() const { return dyn_cond_; }
+  uint64_t dyn_taken() const { return dyn_taken_; }
+  uint64_t dyn_jumps() const { return dyn_jumps_; }
   uint64_t csr(unsigned idx) const { return csr_[idx & 0xfff]; }
   void set_csr(unsigned idx, uint64_t value) { csr_[idx & 0xfff] = value; }
   uint64_t trap_count() const { return trap_count_; }
@@ -101,6 +115,10 @@ class Processor {
   uint64_t csr_[4096] = {};   // 0x300 mstatus / 0x305 mtvec / 0x341 mepc / 0x342 mcause
   uint64_t pc_ = 0;
   uint64_t steps_ = 0;
+  uint64_t dyn_branches_ = 0;
+  uint64_t dyn_cond_ = 0;
+  uint64_t dyn_taken_ = 0;
+  uint64_t dyn_jumps_ = 0;
   uint64_t trap_count_ = 0;
   uint64_t max_steps_ = 0;    // 0 = 无限制
   bool limited_ = false;

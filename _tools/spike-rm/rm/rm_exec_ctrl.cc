@@ -39,11 +39,13 @@ bool exec_ctrl(Processor& proc, const Insn& d) {
         case 13: take = (((a >> (d.rs2 & 63)) & 1) != 0); break;  // tbnz
         default: return false;
       }
+      proc.count_branch(true, take);
       if (take) proc.set_pc(d.pc + static_cast<uint64_t>(d.imm));
       return true;
     }
 
     case ExecGroup::Jal: {
+      proc.count_branch(false, true);
       const uint64_t target = d.pc + static_cast<uint64_t>(d.imm);
       if (d.rd != 0) proc.set_reg(d.rd, d.pc + 4);
       proc.set_pc(target);
@@ -51,6 +53,7 @@ bool exec_ctrl(Processor& proc, const Insn& d) {
     }
 
     case ExecGroup::Jalr: {
+      proc.count_branch(false, true);
       const uint64_t target = proc.reg(d.rs1) + static_cast<uint64_t>(d.imm);
       if (d.rd != 0) proc.set_reg(d.rd, d.pc + 4);
       proc.set_pc(target);
