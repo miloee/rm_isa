@@ -1,0 +1,115 @@
+# RM 项目工程 Review 报告（多轮）
+
+> 范围：RM v1.3.1 指令集、官方 LLVM 23.1.7 后端、rmsim / spike-rm 双模拟器、ELF/lld/DWARF、M1–M6 验收体系、RM vs RV64GC 性能对比。
+> 方法：只读源码审查 + 实际工具链验证；所有结论附文件:行号证据。分两路独立审查（后端 CodeGen、模拟器/工具链），本报告为汇总。
+> 日期：2026-12-04。
+
+## 0. 总体判断
+
+- **工程主体扎实**：官方 LLVM 基线 + Spike 框架模拟器 + 双模拟器差分 + 一键验收，M1–M6 全部有可复现脚本（最后一次 `accept-all.sh --full`：PASS=20 FAIL=0）。
+- **但当前不是“完成态”**：存在 4 个高优先级缺口（条件执行未用、分支钩子缺失且 isBarrier 错误、实际工具链未落地 PCREL_32/DWARF resolver、对比方法不严谨），以及若干中优先级问题。
+- 性能结论需更正口径：**RM 静态条件分支条数少于 RV，但动态执行中条件分支并不少、总指令数多 48%（静态）/68–75%（动态）**。
+
+## 1. 后端 CodeGen（P0 问题集中区）
+
+### 1.1 CSEL/CMOV/CSELI 条件执行指令在 CodeGen 中完全未使用【P0】
+
+- 【现象】ISA 与 MC 层定义了 `CSEL/CMOV/CSELI`（`RMInstrInfo.td:132-133,368`；语义见 `RM-ISA-Manual.adoc:561-614`），但 CodeGen 全目录搜索这三个 opcode 零引用；`RMISelLowering.cpp:72-76` 明确写“不用 CSEL（其条件寄存器只有 r0-r15，寄存器分配约束复杂）”。
+- 【实现现状】`SELECT_CC → SETCC + SELECT`（`RMISelLowering.cpp:106-112`）；`SELECT → mask=0-cond; fv^((tv^fv)&mask)`（`RMISelLowering.cpp:113-133`），即一个三元表达式至少 2（比较）+4（掩码）=6 条指令、0 分支。
+- 【影响】ISA 设计目标“尽量用条件执行替代分支”（`RM-ISA-Manual.adoc:16,51,105-110`）在 LLVM 路径未兑现；这正是你说的“跳转很多都能条件执行处理”的直接缺口。
+- 【修复要点】① CSEL 条件寄存器限定 r0-r15，而 GPR 类是 R0-R63（`RMRegisterInfo.td:30-31`），需在 TD 中定义受限 regclass 并用 `Constraint` 绑定，或约定固定使用 c0；② CMOV“条件假保持原值”语义要求 SSA 上先把 rd 初始化为 false value；③ `RMInstrFormats.td:122-129` 的 CSELI 立即数是 7 位（`uimm7`），ISA 文档 6.3 写 imm8，启用前需确认规范一致性。
+
+### 1.2 分支钩子全部缺失，条件分支被误标 isBarrier【P0】
+
+- 【现象】`RMInstrInfo.h:16-47` / `.cpp` 只覆写 copyPhysReg/storeRegToStackSlot/loadRegFromStackSlot；`analyzeBranch/insertBranch/removeBranch/reverseBranchCondition` 全部缺失。
+- 【现象】条件分支类 RM_B2/B1/BT 与 JAL/JALR、B、BRIND、RET 在 `RMInstrFormats.td:195-197,207-209,219-221,235-237,246-248,298-300,316,326` 全部 `isBarrier=1`；**条件分支允许 fall-through，不应是 barrier**。
+- 【影响】MachineBlockPlacement / BranchFolding 无法反转条件、合并 fall-through、消除冗余跳转；静态跳转数 648 vs RV64GC 393（`docs/RM-性能-指令数对比.md`），机器块数 412 vs 265。
+- 【历史失败复盘】本会话两次实现钩子均失败：第一次 verifier 报“MBB exits via unconditional fall-through but ends with a barrier instruction”；第二次 trace 显示 MachineBlockPlacement 把所有条件分支删成无条件跳转导致 CoreMark 死循环。根因正是 isBarrier 错误 + 钩子契约（Cond 返回/insertBranch 时序）。两次均已 `git checkout` 回退，**当前树干净**。
+- 【修复要点】先去掉条件分支的 isBarrier（保留 isTerminator/isBranch），再实现四钩子并维护 MBB successor；必须识别 14 种条件分支与 B/JAL/JALR/CALLR 的不同操作数布局；全程 `-verify-machineinstrs` + CoreMark/Dhrystone 回归。另需规划 ±8KB 条件分支范围外的长分支展开（`docs/RM-待办清单.md:135-136`）。
+
+### 1.3 FCOPYSIGN 声明 Legal 但选择器未实现【P1】
+
+- 【现象】`RMISelLowering.cpp:44-49` 把 FCOPYSIGN 设为 Legal，但 `RMISelDAGToDAG.cpp` 的 FP 分派（241-390）无对应 case；ISA 已有 FSGNJ/FSGNJN/FSGNJX（`RMInstrInfo.td:186-188,196-198`），FpUn helper 已映射 opcode（`RMISelDAGToDAG.cpp:105-111`）却未调用。
+- 【影响】任何含 copysign 的 IR（libm 常见）会 `cannot select`。
+- 【建议】改为 Custom 并实现为 FSGNJ 语义。
+
+### 1.4 i32 的 W 类指令闲置【P1】
+
+- 【现象】ISA 有 `ADDW/SUBW/SLLW/SRLW/SRAW/MULW/DIVW/...`（`RMInstrInfo.td:83-92`），但 `RMISelDAGToDAG.cpp:405-417,486-539` 对 i32 一律发 64 位指令 + 移位截断（`SLLI+SRLI`）。
+- 【影响】i32 运算多 1–3 条指令；这是静态 +48% 的来源之一。
+- 【建议】对 i32 ADD/SUB/MUL/SLL/SRL/SRA/SDIV/UDIV/SREM/UREM 增加 W 模式匹配，注意结果需扩展到 64 位（C 前端 i32 以 signext/zeroext 传递）。
+
+### 1.5 常量/地址物化重复实现与结构性开销【P2】
+
+- 常量拆分在 `RMISelDAGToDAG.cpp:61-93`（MaterializeConst）与 `RMAsmParser.cpp:433-474`（emitLi）重复实现，语义可能漂移（当前一致）。
+- 符号地址固定 `auipc+3×addi`（4 条）对应一个 16 字节 `R_RM_PCREL_ADDR` 重定位（`RMAsmPrinter.cpp:29-74`，`README.md:55-57`）；RV 为 2 条。不支持链接器 relaxation。
+- r0 非恒零（`RM-ISA-Manual.adoc:84,160`）已正确处理：常量物化用 `lu12i rd,0` 建基址，不用 addi rd,r0,imm；此bug曾导致系统调用号错乱、已修（`memory/2026-12-03.md:59`）。
+
+### 1.6 其它
+
+- **大量 ISA 指令闲置【P2】**：NOR/ANDN/ORN/XNOR、CLZ/CTZ/CPOP、REV8/REV16、ORC_B、PACK、BSET/BCLR/BEXT/TBZ/TBNZ、LDP/STP、MULHSU、CAS_D/W 均无 CodeGen 引用。优先补 CLZ/CTZ/CPOP 与 ANDN/ORN/XNOR 标准节点。
+- **TTI 空壳【P2】**：`RMTargetTransformInfo.h:12-28` 无覆写，IR 级 if-conversion 无法感知 CSEL 成本。
+- **原子注释矛盾【P3】**：`RMISelLowering.cpp:61-65` 注释说 libatomic 调用，实际 `RMISelLowering.h:21-56` 用 NotAtomic + i64 AMO；单核语义正确，多核需重做。
+- **本地树与官方源一致**：8 个核心文件 diff 为空；修复需两处同步（或确认官方构建为唯一权威源）。
+
+## 2. 模拟器与 syscall（P0/P1 问题）
+
+### 2.1 动态计数器已实现且两模拟器一致【已验证】
+
+- rmsim 与 spike-rm 的 `--stats` 均输出 `steps/branches/condbr/taken/jumps`，口径一致：branches= condbr + jal/jalr；14 种条件分支 + JAL/JALR 全覆盖（`RM-Tools/sim/sim.cpp:1333-1352`；`_tools/spike-rm/rm/rm_exec_ctrl.cc:19-61`）。实测三个基准逐项一致。
+- 【缺陷】spike-rm `Processor::reset()` 不清零四个动态计数器（`rm_processor.cc:25-35`），重复 reset+run 会累加【P1】。
+- spike-rm 输出末尾多 `traps=` 字段，但脚本按 key 取值，无影响。
+
+### 2.2 syscall 层真实风险【P1】
+
+- **mmap 上限不一致**：spike-rm 硬编码 `len<=1MB`，rmsim 允许到 16MB（`rm_exec_sys.cc:151-170` vs `sim.cpp:1191-1204`）；>1MB 时两模拟器分叉。brk 无上限校验，理论上可推过 mmapTop=0x400000 与 mmap 区重叠。
+- **futex 恒返回 0**：`sim.cpp:1213-1214` / `rm_exec_sys.cc:179-180`；musl 的 FUTEX_WAIT 返回 0 表示已唤醒，恒 0 会让等待循环误判。单线程基准不受影响，多线程不可靠。
+- **openat 标志误判**：`sim.cpp:1145-1155` / `rm_exec_sys.cc:106-116` 用 `flags==1/2` 决定 fopen 模式，忽略 O_CREAT|O_TRUNC 组合（musl 传 0x241），导致可写文件用 "rb" 打开【P1】。
+- signal stub 恒 0、getrandom 确定性（i*37+11）、write 未知 fd 静默成功、close 标准 fd 返回 -EBADF 等：对当前基准无影响，需文档标注限制【P2】。
+
+### 2.3 RM vs RV64GC 对比方法不严谨【P0（报告可信度）】
+
+- **编译器不对称**：文档声称“同一 LLVM 23.1.7，同一 -O2”，但 RM 运行库用 clang→llc，RV 运行库用 `riscv64-linux-gnu-gcc`（`build-cmp-bench.sh:13-14,28`）；两侧 benchmark IR 虽都用 llc，但 RV 额外 `-mattr=... -code-model=medium`，RM 默认。
+- **链接器不对称**：RM 用 ld.lld，RV 用 GNU ld -Ttext=0x80001000。
+- **停机机制不对称**：RV start.s 用 `j 1b` 自旋等 HTIF（`rvbench/start.s:10`），这部分被计入 RV 指令数；RM 用 ecall 直接停机。
+- **原始日志未保存**：`_tmp/cmpbench` 与 `/tmp/rv_*.log` 现场已不存在，表格数值无法复核。
+- 【结论修正】方向（RM 多于 RV）可信，但“多 68–75%”的精确百分比不应作为纯 ISA 对比依据。需统一工具链重测并保存日志，或明确注明差异。
+
+## 3. ELF / lld / DWARF（P0 发现）
+
+### 3.1 实际工具链未落地 R_RM_PCREL_32 与 DWARF resolver【P0】
+
+- 仓库内 `M4/ELFRelocs/RM.def:31-39`、`M4/lld/ELF/Arch/RM.cpp`、`MCTargetDesc/RMELFObjectWriter.cpp` 均含 `R_RM_PCREL_32(8)` 与处理逻辑；但 **WSL 上实际源码树** `/home/milo/rvv-alt/llvm-project` 对应文件只到 7，lld 无 PCREL_32 case，ObjectWriter 仍报 unsupported，RelocationResolver.cpp 无 supportsRM。
+- 根因：`build-rm-lld.sh:31` 用 `python3 apply-dwarf-relocs.py ... || true` **吞掉补丁失败**；M5 CFI 验收用 build-official/bin 工具（已打补丁）与源码树不同步，未暴露该问题。
+- 【影响】从源码树重建的工具链无法处理 `.eh_frame` pcrel 重定位；`-funwind-tables` 代码 llc 报错或 dwarfdump 无法解析。
+- 【修复】去掉 `|| true`，构建后 grep 断言补丁生效；以仓库内 M4/M5 文件为准重新安装。
+
+### 3.2 M4 验收覆盖不全【P1】
+
+- `check-elf-v13.py:116-131,178-191` 未覆盖 `R_RM_PCREL_15`（JALR 对外符号）与 `R_RM_PCREL_32`；9 类重定位未全覆盖。
+- `loadElf()` 不校验 e_machine 与 PT_LOAD 覆盖；`vaddr+memsz`、`off+filesz` 加法可能整数溢出（`sim.cpp:1638-1640`）【P1】。
+
+## 4. 验收体系与文档（P1/P2）
+
+- `accept-all.sh:14-29` 的 run() 用脚本退出码判 PASS/FAIL，逻辑正确；M2 无独立套件（其内容由 M5 C suite 覆盖，报告需说明）【P2】。
+- `m5-c-suite-opt.sh:19` clang 失败打印 SKIP 但 `fail=$((fail+1))`，不会假阳性；退出码按 `& 0xff` 截断与原生 gcc 同口径，可接受。
+- **静态 vs 动态分支口径**：`docs/RM-阶段验收报告.md` 与 `RM-性能-指令数对比.md` 已更正，但早期口头/文档结论“RM 条件分支更少”仅限静态，需统一表述【P1】。
+- **脚本残留**：`_tools/` 共 210 文件，其中 `dump*` 92 个、`m5-grep*` 12 个、`*diag*` 11 个，多为历史调试脚本，建议归档到 `_tools/_archive/`【P2】。
+- `RM-ISA-Manual.adoc` 头部出现“寄存器记法/1. 引言”等章节错位（第 38 行起），教程编写时需以正文规范为准。
+
+## 5. 修复优先级总表
+
+| 优先级 | 项 | 备注 |
+|---|---|---|
+| P0 | CSEL/CMOV/CSELI 启用（SELECT 条件执行） | 需解决 CReg regclass 约束 |
+| P0 | 分支四钩子 + 条件分支 isBarrier=0 | 前两次失败已回退，需按契约重做 |
+| P0 | 构建脚本吞错 → PCREL_32/DWARF resolver 未落地 | 去 `|| true` + 构建断言 |
+| P0 | RM/RV 对比统一工具链重测并保存日志 | 当前精确百分比不可靠 |
+| P1 | FCOPYSIGN、i32 W 指令、CLZ/CTZ/CPOP | 标准节点映射 |
+| P1 | spike reset 计数器、mmap/futex/openat 语义 | 两模拟器统一 |
+| P1 | M4 覆盖 PCREL_15/PCREL_32、loadElf 校验 | 验收补强 |
+| P2 | 常量拆分去重、TTI、指令闲置、脚本归档 | 工程整理 |
+
+## 6. 结论
+
+当前 RM 工具链**功能层面通过 M1–M6 全部验收**，但**性能与工程质量层面仍有明确欠账**：条件执行指令未用、分支优化钩子缺失、实际构建脚本吞错导致 DWARF/PCREL_32 未落地、对比方法不严谨。这些问题不影响“编译器能正确编译并运行 Linux 用户态程序”的结论，但影响“高效利用 RM ISA 特性”的目标。建议按 P0 表逐项修复，每项都带 `-verify-machineinstrs` 与双模拟器回归。
