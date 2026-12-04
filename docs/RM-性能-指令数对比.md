@@ -48,10 +48,11 @@ llvm-objdump -d --no-show-raw-insn         # 统计 .text 指令数 / 条件分�
 ## 仍存在的结构性差距
 
 - 无压缩指令（RM 定长 32 位 vs RV64GC 的 C 扩展）；
-- 无零寄存器 + 无单指令小常量（RV：`li`/`addi rd, zero, imm` 1 条；RM：`lu12i+addi` 2 条）；
-- 地址物化 `auipc+3addi`（4 条）vs RV 的 `auipc/lui+addi`（2 条）；
-- 无 `.w` 运算，i32 运算/扩展需要额外移位；
+- 地址物化 `auipc+3addi`（4 条）vs RV 的 `auipc/lui+addi`（2 条）：静态指令里 addi 有 438 条来自这里，是剩余差距的最大来源；
+- 无 slliw/srliw/sraiw：常量 i32 左移/逻辑右移要补 addiw 或 slli32+srli(32+k)；
 - BranchFolding/块布局钩子未实现，块数偏多。
+
+（i32 已在本轮成为合法类型，W 指令直接选择，详见 docs/RM-i32-legal-分析.md。）
 
 
 ## 动态执行统计（模拟器实测，2026-12-04 统一工具链后）
@@ -73,9 +74,9 @@ llvm-objdump -d --no-show-raw-insn         # 统计 .text 指令数 / 条件分�
 
 | 指标 | RM | RV64GC | 差异 |
 |---|---|---|---|
-| 指令数 | 5729 | 4471 | +28.1%（会话开始时 6628，+48.2%） |
-| 条件分支 | 336 | 371 | −35 |
-| 跳转/调用 | 368 | 393 | −25 |
+| 指令数 | 5258 | 4471 | +17.6%（会话开始时 6628，+48.2%） |
+| 条件分支 | 338 | 371 | −33 |
+| 跳转/调用 | 370 | 393 | −23 |
 
 本轮优化（已提交）累计效果：
 
@@ -88,6 +89,7 @@ llvm-objdump -d --no-show-raw-insn         # 统计 .text 指令数 / 条件分�
 | a14cac6 | GlobalMerge + 地址基址/偏移拆分 | 5918 | 1,298,092 |
 | edcc733 | 常量移位用 SLLI/SRLI/SRAI | 5795 | 1,348,034 |
 | a0d8322 | 常量物化选最短编码（32 位形式/移位因式分解） | 5729 | 1,345,187 |
+| 937919d | i32 合法化（W 指令 + 符号扩展形态，i8/i16 提升到 i32） | 5258 | 1,217,546 |
 
 注：表中的静态数字都来自 `_tools/rm-vs-rv-static.py`（CoreMark+Dhrystone+LINPACK 三项合计，
 同一份 IR、同一 -O2、llc 目标分别为 rm 与 riscv64+GC）。
