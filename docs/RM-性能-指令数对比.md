@@ -102,3 +102,21 @@ python3 _tools/rv-log-count.py /tmp/rv_coremark.log /tmp/rv_dhrystone.log
 ```
 
 （注：RV 侧编译用 riscv64-linux-gnu-gcc 处理运行库，RM 侧运行库经 clang→llc；两边都是 -O2。）
+
+## i32 原生类型（937919d）
+
+i32 现在是合法类型（i8/i16 提升到 i32），寄存器里的 i32 值恒为符号扩展形态：
+
+| 指标 | 改前 | 改后 |
+|---|---|---|
+| 静态指令（三基准合计） | 5729（+28.1% vs RV） | **5258（+17.6%）** |
+| 动态 CoreMark -O2 | 1,345,187 | **1,217,546（−9.5%）** |
+| 动态 Dhrystone -O2 | 265,715 | **240,351（−9.5%）** |
+| 静态条件分支 / 跳转 | 336 / 368 | **338 / 370**（RV 371 / 393） |
+
+关键收益：i32 运算直接用 addw/subw/mulw/sllw/sraw/divw/remw；i32→i64 符号扩展零指令；
+trunc i64→i32 一条 addiw；无符号比较用 sltu/bltu（sext32 是 u32→u64 的保序嵌入，无需补零扩展）。
+
+**遗留**：core_util 133→156（纯 i8/i16 代码，旧的 i64 融合技巧不再命中）；
+rmsim 与 spike-rm 的 srlw/divuw/remuw 只做零扩展（与 ISA 手册“W 结果符号扩展”不符），
+选择器暂时各补一条 addiw 兼容两种行为，修好模拟器后可去掉。
