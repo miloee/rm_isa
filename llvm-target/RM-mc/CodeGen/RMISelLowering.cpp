@@ -163,9 +163,17 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   case ISD::GlobalAddress: {
     const GlobalAddressSDNode *GA = cast<GlobalAddressSDNode>(Op);
     EVT PtrVT = getPointerTy(DAG.getDataLayout());
-    SDValue TGA = DAG.getTargetGlobalAddress(GA->getGlobal(), DL, PtrVT,
-                                             GA->getOffset());
-    return DAG.getNode(RMISD::ADDR, DL, PtrVT, TGA);
+    // 偏移拆出来：基址物化（auipc+3×addi，四条指令）只依赖符号本身，
+    // 于是同一基本块里对同一全局的多次访问可以共享一次 LA_CG；偏移作为
+    // 普通常量加法，随后由 FoldMemAddress 折进 load/store 的缩放立即数。
+    // GlobalMerge 把多个全局合成一个结构体之后，这一步是必需的，否则每个
+    // 字段访问仍然各自物化一遍基址。
+    SDValue TGA = DAG.getTargetGlobalAddress(GA->getGlobal(), DL, PtrVT, 0);
+    SDValue Base = DAG.getNode(RMISD::ADDR, DL, PtrVT, TGA);
+    if (GA->getOffset() == 0)
+      return Base;
+    SDValue Off = DAG.getConstant(GA->getOffset(), DL, PtrVT);
+    return DAG.getNode(ISD::ADD, DL, PtrVT, Base, Off);
   }
   case ISD::VASTART:
     return LowerVASTART(Op, DAG);

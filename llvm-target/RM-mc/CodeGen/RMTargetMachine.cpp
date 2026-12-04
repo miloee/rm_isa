@@ -48,6 +48,18 @@ public:
   RMPassConfig(RMTargetMachine &TM, PassManagerBase &PM)
       : TargetPassConfig(TM, PM) {}
 
+  // 与 RISC-V 后端一致：把若干全局变量合并成一个结构体，这样同一函数里访问
+  // 多个全局时只物化一次基址（RM 的基址物化是 auipc+3×addi 四条指令，比
+  // RISC-V 的 auipc+addi 更贵），其余访问把常量偏移折进 load/store 立即数。
+  // MaxOffset 取 2047 与访问指令的缩放立即数范围（±2047 字节）匹配。
+  bool addPreISel() override {
+    if (getOptLevel() != CodeGenOptLevel::None)
+      addPass(createGlobalMergePass(TM, /*MaxOffset=*/2047,
+                                    /*OnlyOptimizeForSize=*/false,
+                                    /*MergeExternalByDefault=*/true));
+    return false;
+  }
+
   bool addInstSelector() override {
     addPass(createRMISelDag(getTM<RMTargetMachine>(), getOptLevel()));
     return false;
