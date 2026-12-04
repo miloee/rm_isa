@@ -73,7 +73,7 @@ llvm-objdump -d --no-show-raw-insn         # 统计 .text 指令数 / 条件分�
 
 | 指标 | RM | RV64GC | 差异 |
 |---|---|---|---|
-| 指令数 | 5918 | 4471 | +32.4%（会话开始时 6628，+48.2%） |
+| 指令数 | 5795 | 4471 | +30.5%（会话开始时 6628，+48.2%） |
 | 条件分支 | 336 | 371 | −35 |
 | 跳转/调用 | 368 | 393 | −25 |
 
@@ -86,6 +86,7 @@ llvm-objdump -d --no-show-raw-insn         # 统计 .text 指令数 / 条件分�
 | cfbbc61 | W 指令 / addiw=sext.w / fsgnj / clz 等 | 6205 | 1,456,004 |
 | fae0575 | 编译器零寄存器 r63 | 6014 | 1,376,788 |
 | a14cac6 | GlobalMerge + 地址基址/偏移拆分 | 5918 | 1,298,092 |
+| 待提交 | 常量移位用 SLLI/SRLI/SRAI | 5795 | 1,348,034 |
 
 注：表中的静态数字都来自 `_tools/rm-vs-rv-static.py`（CoreMark+Dhrystone+LINPACK 三项合计，
 同一份 IR、同一 -O2、llc 目标分别为 rm 与 riscv64+GC）。
