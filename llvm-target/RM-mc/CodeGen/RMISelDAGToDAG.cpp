@@ -4,6 +4,7 @@
 #include "RMTargetMachine.h"
 #include "RMSubtarget.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
+#include "llvm/Support/MathExtras.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/Support/Debug.h"
@@ -424,9 +425,18 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     unsigned Bits = VTSD->getVT().getSizeInBits();
     if (Bits >= 64)
       Fail("SIGN_EXTEND_INREG bits");
+    SDValue Src = N->getOperand(0);
+    // i8/i16 有单指令扩展；ISA 没有 sext.w，i32 仍用移位对。
+    if (Bits == 8) {
+      ReplaceNode(N, CurDAG->getMachineNode(RM::SEXT_B, DL, MVT::i64, Src));
+      return;
+    }
+    if (Bits == 16) {
+      ReplaceNode(N, CurDAG->getMachineNode(RM::SEXT_H, DL, MVT::i64, Src));
+      return;
+    }
     unsigned Sh = 64 - Bits;
     bool Signed = true;
-    SDValue Src = N->getOperand(0);
     SDValue ShAmt = CurDAG->getTargetConstant(Sh, DL, MVT::i64);
     SDValue S1[] = {Src, ShAmt};
     SDValue Shifted =
@@ -444,8 +454,16 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     unsigned Bits = ResVT.getSizeInBits();
     if (Bits >= 64)
       Fail("TRUNCATE bits");
-    unsigned Sh = 64 - Bits;
     SDValue Src = N->getOperand(0);
+    if (Bits == 8) {
+      ReplaceNode(N, CurDAG->getMachineNode(RM::ZEXT_B, DL, MVT::i64, Src));
+      return;
+    }
+    if (Bits == 16) {
+      ReplaceNode(N, CurDAG->getMachineNode(RM::ZEXT_H, DL, MVT::i64, Src));
+      return;
+    }
+    unsigned Sh = 64 - Bits;
     SDValue S1[] = {Src, CurDAG->getTargetConstant(Sh, DL, MVT::i64)};
     SDValue Shifted = SDValue(CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, S1), 0);
     SDValue S2[] = {Shifted, CurDAG->getTargetConstant(Sh, DL, MVT::i64)};
@@ -467,6 +485,43 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   }
   case ISD::ADD: case ISD::SUB: case ISD::AND: case ISD::OR: case ISD::XOR:
   case ISD::MUL: case ISD::SHL: case ISD::SRA: case ISD::SRL: {
+    // 优化：AND x, (1<<N)-1 是零扩展低 N 位（i8/i16/i32 的 zext 被 legalizer
+    // 展开成这种掩码）。用 SLLI+SRLI 两条移位实现，避免为 0xFFFFFFFF 这类
+    // 掩码物化 10~20 条指令（这是 i32 代码指令数偏多的主因之一）。
+    if (N->getOpcode() == ISD::AND) {
+      SDValue L = N->getOperand(0), R = N->getOperand(1);
+      auto *C = dyn_cast<ConstantSDNode>(R);
+      if (!C) {
+        if ((C = dyn_cast<ConstantSDNode>(L)))
+          std::swap(L, R);
+      }
+      if (C) {
+        uint64_t M = C->getZExtValue();
+        if (M != 0 && M != ~0ULL && (M & (M + 1)) == 0) {
+          unsigned Nbits = 64 - llvm::countl_zero(M);
+          if (Nbits >= 1 && Nbits < 64) {
+            if (Nbits == 8) {
+              ReplaceNode(
+                  N, CurDAG->getMachineNode(RM::ZEXT_B, DL, MVT::i64, L));
+              return;
+            }
+            if (Nbits == 16) {
+              ReplaceNode(
+                  N, CurDAG->getMachineNode(RM::ZEXT_H, DL, MVT::i64, L));
+              return;
+            }
+            unsigned Sh = 64 - Nbits;
+            SDValue Shamt = CurDAG->getTargetConstant(Sh, DL, MVT::i64);
+            SDValue T = SDValue(
+                CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, {L, Shamt}), 0);
+            SDValue Z = SDValue(
+                CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, {T, Shamt}), 0);
+            ReplaceNode(N, Z.getNode());
+            return;
+          }
+        }
+      }
+    }
     unsigned Opc = 0;
     switch (N->getOpcode()) {
     case ISD::ADD: Opc = RM::ADD; break;

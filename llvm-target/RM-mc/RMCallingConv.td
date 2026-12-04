@@ -21,4 +21,7 @@ def RetCC_RM : CallingConv<[
 // 被调用者保存寄存器：只有 sp(r18)。注意 ra(r16) 不是调用间保留寄存器——
 // 调用指令 jal r16 会写入链接地址；每个函数在序言把自己的返回地址存栈、
 // 尾声恢复（见 RMFrameLowering），因此 r16 对调用者而言是破坏寄存器。
+// 被调用者保存寄存器：只有 sp(r18)。实验（CoreMark/Dhrystone 动态步数 +
+// 静态指令数）表明：RM 有 64 个 GPR，寄存器压力很低，额外 callee-saved
+// 寄存器带来的序言/尾声保存开销大于收益，因此保持只有 sp。
 def CSR_RM : CalleeSavedRegs<(add R18)>;

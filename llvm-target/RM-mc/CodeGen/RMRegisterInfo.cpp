@@ -16,14 +16,16 @@ using namespace llvm;
 RMRegisterInfo::RMRegisterInfo() : RMGenRegisterInfo(RM::R16) {}
 
 const uint16_t *RMRegisterInfo::getCalleeSavedRegs(const MachineFunction *MF) const {
-  static const uint16_t CalleeSavedRegs[] = {RM::R18, 0};
-  return CalleeSavedRegs;
+  // 由 RMCallingConv.td 的 CSR_RM 生成（sp + 若干通用寄存器）。
+  // 之前手写为只有 R18，导致跨调用几乎所有值都要溢出到栈。
+  return CSR_RM_SaveList;
 }
 
 const uint32_t *RMRegisterInfo::getCallPreservedMask(const MachineFunction &MF,
                                                      CallingConv::ID) const {
-  static const uint32_t Mask = 0;
-  return &Mask;
+  // 调用保留寄存器掩码与 CSR_RM 保持一致；之前返回全 0（调用破坏一切），
+  // 这是 CoreMark 指令数偏多的另一个主因。
+  return CSR_RM_RegMask;
 }
 
 BitVector RMRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
