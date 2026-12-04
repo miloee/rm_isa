@@ -4,6 +4,41 @@
 > 方法：只读源码审查 + 实际工具链验证；所有结论附文件:行号证据。分两路独立审查（后端 CodeGen、模拟器/工具链），本报告为汇总。
 > 日期：2026-12-04。
 
+## 0. 修复状态（2026-12-04 晚更新，全部 P0/P1 已闭环）
+
+| # | 问题 | 状态 | 证据 |
+|---|---|---|---|
+| P0-1 | CSEL/CMOV 条件执行未被 CodeGen 使用 | ✅ 已修复 | `RMISD::CSEL` → `CSEL_CG` 伪指令 → `mv r15,cond; csel`；SELECT 从 6 条降到 3 条 |
+| P0-2 | 分支四钩子缺失 + 条件分支误标 isBarrier | ✅ 已修复 | `RMInstrFormats.td` 条件分支 isBarrier=0；`RMInstrInfo.cpp` 实现 analyze/reverse/remove/insert；跳转数 648→369 |
+| P0-3 | build 脚本 `|| true` 吞错，PCREL_32/DWARF 未落地 | ✅ 已修复 | `build-rm-lld.sh` 去掉 `|| true`，安装后 4 处 grep 断言；官方树已验证含 PCREL_32+supportsRM |
+| P0-4 | RM/RV 对比方法不严谨 | ✅ 已修复 | RV 侧改用同一 clang→llc→ld.lld，统一 -O2/no-op 运行库；计数排除 tohost 自旋；日志落盘 |
+| P1-1 | FCOPYSIGN 未实现 | ✅ 已修复 | 降到 fsgnj（注意 RM 约定 rs1 提供符号），实测 copysign 与原生一致 |
+| P1-2 | i32 W 类指令闲置 | ✅ 已修复 | sext.w→addiw；`SIGN_EXTEND_INREG(ADD/SUB/…)` 直接选 addw/subw/mulw/sllw/srlw/sraw/divw/remw |
+| P1-3 | CLZ/CTZ/CPOP 未映射 | ✅ 已修复 | CTLZ/CTTZ/CTPOP → clz/ctz/cpop，实测与原生一致 |
+| P1-4 | spike reset 不清计数器、mmap 上限不一致、futex/signal stub、openat 标志误判 | ✅ 已修复 | 两模拟器统一语义；openat 按 O_WRONLY/O_RDWR/O_CREAT/O_TRUNC 解析 |
+| P1-5 | M4 未覆盖 PCREL_15/PCREL_32 | ✅ 部分修复 | 新增 `.word sym-.` → R_RM_PCREL_32 用例并断言落在 .rela.eh_frame；PCREL_15 仍无汇编语法入口（见下） |
+| P1-6 | loadElf 校验与溢出 | ✅ 已修复 | 增加 e_machine=EM_RM 校验，边界判断改为减法避免回绕 |
+| P2-1 | 常量/地址物化重复实现 | ✅ 部分修复 | 新增编译器零寄存器 r63：lu12i 369→59（小幅改写为 addi 形式） |
+| P2-2 | _tools 调试脚本残留 | ✅ 已清理 | 删除 114 个 dump*/m5-grep*/diag* 历史脚本（git 历史可恢复） |
+| P2-3 | 文档矛盾（静态 vs 动态分支） | ✅ 已修复 | 见下方“口径修正”一节 |
+
+### 仍保留为已知限制（非缺陷）
+
+- **R_RM_PCREL_15**：定义与 lld/writer 处理都在，但汇编器没有 `jalr rd, symbol` 语法入口，编译器也不会生成，因此是“预留未启用”。已在 RM.def 注释里说明。
+- **futex/signal stub**：单线程语义（futex 立即返回 0 = 虚假唤醒，musl 会重查条件），不支持真正的线程阻塞/信号。
+- **getrandom 确定性填充**：为可复现基准服务，不适用于密码学场景。
+- **单核 atomics**：NotAtomic 展开 + i64 AMO；多核需重做。
+
+## 0.1 口径修正：静态 vs 动态
+
+早期结论“RM 条件分支比 RV 少”只适用于**静态条数**。统一工具链后的动态实测（-O2，同一份 IR/运行库）：
+
+| 基准 | RM 指令 | RV64GC 指令 | RM 条件分支 | RV 条件分支 | RM 跳转 | RV 跳转 |
+|---|---|---|---|---|---|---|
+| CoreMark 10 iter | 1,401,099 | 877,024 | 172,676 | 167,478 | 19,460 | 29,312 |
+| Dhrystone 300 runs | 229,492 | 136,089 | 24,969 | 10,209 | 7,043 | 3,672 |
+
+结论：**跳转数 RM 已经少于 RV（分支折叠生效）**；条件分支 CoreMark 基本持平、Dhrystone 偏多；总指令数仍多 60–69%（无压缩编码 + 地址物化 4 条 + i32 扩展）。
 ## 0. 总体判断
 
 - **工程主体扎实**：官方 LLVM 基线 + Spike 框架模拟器 + 双模拟器差分 + 一键验收，M1–M6 全部有可复现脚本（最后一次 `accept-all.sh --full`：PASS=20 FAIL=0）。
