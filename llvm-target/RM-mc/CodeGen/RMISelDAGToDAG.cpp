@@ -618,6 +618,21 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     };
     SDValue Op0 = SubstituteZeroReg(N->getOperand(0));
     SDValue Op1 = SubstituteZeroReg(N->getOperand(1));
+    // 移位量是常量时用立即数移位（SLLI/SRLI/SRAI），不要先物化一个寄存器
+    // 再用寄存器版移位——这是核心循环里很常见的两条指令变三条的浪费。
+    // i64 移位语义按 63 取模，与 ISA 的 SLLI/SRLI/SRAI 一致。
+    if (N->getOpcode() == ISD::SHL || N->getOpcode() == ISD::SRL ||
+        N->getOpcode() == ISD::SRA) {
+      if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
+        uint64_t Amt = C->getZExtValue() & 63;
+        unsigned IOp = N->getOpcode() == ISD::SHL   ? RM::SLLI
+                       : N->getOpcode() == ISD::SRL ? RM::SRLI
+                                                    : RM::SRAI;
+        SDValue Ops[] = {Op0, CurDAG->getTargetConstant(Amt, DL, MVT::i64)};
+        ReplaceNode(N, CurDAG->getMachineNode(IOp, DL, MVT::i64, Ops));
+        return;
+      }
+    }
     unsigned Opc = 0;
     switch (N->getOpcode()) {
     case ISD::ADD: Opc = RM::ADD; break;
