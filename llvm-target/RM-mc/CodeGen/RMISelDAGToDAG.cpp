@@ -454,18 +454,13 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     MVT SrcVT = N->getOperand(0).getSimpleValueType();
     bool Sgn = N->getOpcode() == ISD::FP_TO_SINT;
     if (ResVT == MVT::i32) {
-      // fcvt.w.* 直接给出 32 位结果；有符号版按 ISA 符号扩展（1 条）。
-      // 无符号版在模拟器里零扩展 32 位结果，补 addiw 得到符号扩展形态。
+      // fcvt.w.* / fcvt.wu.* 直接给出 32 位结果并符号扩展到 64 位
+      // （ISA 手册 §2.4：带 w 后缀的结果按 32 位符号扩展），
+      // 正好是 i32 的规范形态，一条指令即可。
       unsigned WOpc = SrcVT == MVT::f64 ? (Sgn ? RM::FCVT_W_D : RM::FCVT_WU_D)
                                         : (Sgn ? RM::FCVT_W_S : RM::FCVT_WU_S);
       SDValue Ops[] = {N->getOperand(0)};
-      SDValue V = SDValue(CurDAG->getMachineNode(WOpc, DL, MVT::i32, Ops), 0);
-      if (!Sgn) {
-        SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
-        SDValue Ops2[] = {V, Z};
-        V = SDValue(CurDAG->getMachineNode(RM::ADDIW, DL, MVT::i32, Ops2), 0);
-      }
-      ReplaceNode(N, V.getNode());
+      ReplaceNode(N, CurDAG->getMachineNode(WOpc, DL, MVT::i32, Ops));
       return;
     }
     unsigned Opc = SrcVT == MVT::f64 ? (Sgn ? RM::FCVT_L_D : RM::FCVT_LU_D)
@@ -607,16 +602,10 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     case ISD::SREM: Opc = Is32 ? RM::REMW : RM::REM; break;
     default: Opc = Is32 ? RM::REMUW : RM::REMU; break;
     }
+    // divuw/remuw 与其它 W 指令一样把 32 位结果符号扩展（手册 §2.4），
+    // 结果已经是 i32 的规范形态，不需要再补 addiw。
     SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
-    SDValue Res = SDValue(CurDAG->getMachineNode(Opc, DL, VT, Ops), 0);
-    // divuw/remuw 在模拟器里把 32 位结果零扩展（ISA 手册规定符号扩展），
-    // 补 addiw 统一成符号扩展形态（对符号扩展语义幂等）。
-    if (Is32 && (N->getOpcode() == ISD::UDIV || N->getOpcode() == ISD::UREM)) {
-      SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
-      SDValue Ops2[] = {Res, Z};
-      Res = SDValue(CurDAG->getMachineNode(RM::ADDIW, DL, VT, Ops2), 0);
-    }
-    ReplaceNode(N, Res.getNode());
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
     return;
   }
   // 窄类型扩展（C 前端会给 i8/i16/i32 参数加 signext/zeroext 属性）：
@@ -873,17 +862,9 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     case ISD::SRA: Opc = Is32 ? RM::SRAW : RM::SRA; break;
     default:       Opc = Is32 ? RM::SRLW : RM::SRL; break;
     }
+    // srlw 也按手册把 32 位结果符号扩展，结果已是 i32 规范形态。
     SDValue Ops[] = {Op0, Op1};
-    SDValue Res =
-        SDValue(CurDAG->getMachineNode(Opc, DL, VT, Ops), 0);
-    // i32 逻辑右移：模拟器把 srlw 的 32 位结果零扩展（ISA 手册规定符号
-    // 扩展）。补一条 addiw 让两种语义都得到符号扩展形态（对符号扩展幂等）。
-    if (Is32 && OpcN == ISD::SRL) {
-      SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
-      SDValue Ops2[] = {Res, Z};
-      Res = SDValue(CurDAG->getMachineNode(RM::ADDIW, DL, VT, Ops2), 0);
-    }
-    ReplaceNode(N, Res.getNode());
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
     return;
   }
   // 框架的 InstrEmitter 负责把 CopyFromReg/CopyToReg 变成机器 COPY，
