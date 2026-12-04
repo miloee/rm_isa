@@ -154,7 +154,7 @@
 
 | 指标 | RM | RV64GC | 差距 | 会话开始 |
 |---|---|---|---|---|
-| 静态指令（CoreMark+DH+LP 合计） | 5795 | 4471 | +30.5% | 6628（+48.2%） |
+| 静态指令（CoreMark+DH+LP 合计） | 5729 | 4471 | +28.1% | 6628（+48.2%） |
 | 动态 CoreMark（no-op 运行库） | 1,348,034 | 877,024 | +53.7% | 1,539,068（+75.5%） |
 | 动态 Dhrystone（no-op 运行库） | 221,093 | 136,089 | +62% | 229,492（+69%） |
 | 静态条件分支 | 336 | 371 | −35 | −46 |
@@ -175,3 +175,37 @@
    RV 是 `auipc+addi` 两条。需要改 AsmPrinter + lld 重定位补丁 + 汇编器语法。
 3. **用 csel/cmov 做机器级 if-conversion**：Dhrystone 的分支密度高，`MachineIfConverter` 需要
    `TargetInstrInfo::getIfConvertOpcodes()` 才能把短分支块谓词化；RM 的 `cmov` 正好对应。
+
+### 剩余三项的可行性分析（按 ISA 编码规则）
+
+**① i32/i16/i8 原生类型（最大收益，本次未做完）**
+
+现状：`addRegisterClass` 只登记了 i64/f16/bf16/f32/f64，i8/i16/i32 全部 PromoteInteger 到 i64。
+这导致：i32 运算后必然出现边界 slli/srli 对、32 位掩码要按 64 位常量物化。
+
+改成 i32 合法（与 RV64 同构）需要同步做：
+- `addRegisterClass(MVT::i32, &GPRRegClass)`，i8/i16 自然 Promote 到 i32（比现在 Promotion 到 i64 更省）；
+- 所有 i32 运算选 W 形式（ADDW/SUBW/MULW/SLLW/SRLW/SRAW/DIVW/REMUW…与逻辑运算用 64 位版本，低 32 位语义等价）；
+- **无符号比较必须补零扩展**：W 指令把结果符号扩展，`icmp ult i32` 若直接 SLTU 会错（高 32 位是符号位），
+  需要在 SETCC 上对操作数做 `slli 32 + srli 32`，或者约定 i32 值恒为符号扩展并在 SETCC 自定义下降里处理；
+- 调用约定要按 IR 的 `signext`/`zeroext` 属性对 i32 实参/返回值做扩展；
+- 这是唯一能一次性把静态/动态差距再砍掉一大块（预估 15–25%）的改动，但牵涉 ISel/CC/ABI/测试，需要独立一轮。
+
+**② 地址物化 4 条 → 3 条（已分析：受 addi 11 位立即数限制，见下）**
+
+序列是 `auipc rd, hi18` + 3×`addi rd, rd, lo11`。lld 把偏移拆成三段是因为
+`auipc` 的基址只能是 4096 的倍数，剩余 `Lo = V - (Hi<<12)` 落在 [-2048, 2047]，
+而 `addi` 的立即数是 **11 位有符号**（[-1024,1023]），两个 addi 只能覆盖 [-2048, 2046]，
+恰好 `Lo = 2047` 这一种余数无法用两条 addi 表示。
+
+结论：在**不改编码**的前提下 4→2/3 不能对所有符号成立。要做到 2 条必须改 ISA：
+把 `addi` 立即数扩到 12 位（class2 subop0 的 imm11 → imm12，会挤掉 funct4 的一个编码位），
+或者增加 `movz/movk` 类高立即数指令。这属于 ISA 变更，需要你拍板。
+
+**③ 机器级 if-conversion（用 cmov 谓词化）**
+
+LLVM 的 `MachineIfConverter` 通过 `TargetInstrInfo::getIfConvertOpcodes()` 把指令换成
+**可谓词化形式**。RM 只有 `cmov rd, rs, cr`（条件移动），没有“任意指令带谓词”的形式，
+所以它能转换的只有 `mv`/`addi rd, rs, 0` 这类移动指令，收益有限。
+要真正降低 Dhrystone 的分支密度，需要走 IR/DAG 层的 select 化（把 `if (c) x = a; else x = b;`
+在 SelectionDAG 之前变成 `select`），或者新增带谓词的指令编码——前者可以做，后者是 ISA 变更。
