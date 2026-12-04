@@ -58,7 +58,19 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     errs() << "\n";
     report_fatal_error("RM ISel: cannot select node");
   };
-  auto MaterializeConst = [&](uint64_t Bits, MVT VT) -> SDValue {
+  // 常量物化：按"指令数最短"选择编码，而不是固定套路。
+  // 规则（与 ISA 编码一致）：
+  //   lu12i rd, q   -> rd = sext(q[17:0]) << 12
+  //   addi  rd, rd, r -> rd += sext(r[10:0])
+  //   slli  rd, rd, k -> rd <<= k
+  // 1) 0：一条 addi rd, r63, 0；
+  // 2) |V| 能用 lu12i + 最多 3 条 addi 表示（Q 落在 18 位范围）；
+  // 3) 32 位形式：V == sext32(V32) 或 zext32(V32)，先用上面 2) 物化 V32，
+  //    zext 再补 slli/srli 32（符号扩展由 lu12i 自带的 sext 直接给出）；
+  // 4) 移位因式分解：V == W << k（k=cttz），物化 W 再 slli k；
+  // 5) 兜底：从最高非零 12 位组开始，逐组 slli 12 + addi 块。
+  std::function<SDValue(uint64_t, MVT)> MaterializeConst;
+  MaterializeConst = [&](uint64_t Bits, MVT VT) -> SDValue {
     int64_t V = (int64_t)Bits;
     int64_t Q = V >= 0 ? V / 4096 : -((-V + 4095) / 4096);
     int64_t R = V - Q * 4096;
@@ -96,6 +108,54 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       while (R < -1024) { Rd = MkADDI(Rd, -1024); R += 1024; }
       if (R) Rd = MkADDI(Rd, R);
       return Rd;
+    }
+    // 3) 32 位形式（V 是某个 32 位值的符号/零扩展）
+    {
+      const int64_t V32 = (int64_t)(int32_t)(uint32_t)Bits;
+      if (V32 == V) {
+        // sext32：lu12i 的 sext 已经给出正确的高位，不需要额外指令。
+        int64_t q = V32 >= 0 ? (V32 + 2048) / 4096 : (V32 + 2048) / 4096;
+        int64_t r = V32 - q * 4096;
+        if (q >= -0x20000 && q <= 0x1FFFF) {
+          SDValue Rd = MkLU(q);
+          while (r > 1023) { Rd = MkADDI(Rd, 1023); r -= 1023; }
+          while (r < -1024) { Rd = MkADDI(Rd, -1024); r += 1024; }
+          if (r) Rd = MkADDI(Rd, r);
+          return Rd;
+        }
+      }
+      const uint64_t Z32 = (uint64_t)(uint32_t)Bits;
+      if ((int64_t)Z32 == V) {
+        // zext32：按 32 位模式物化后清零高 32 位（slli+srlI）。
+        int64_t q = (int64_t)(Z32 + 2048) / 4096;
+        if (q >= 0 && q <= 0x1FFFF) {
+          int64_t r = (int64_t)Z32 - q * 4096;
+          if (q > 0) {
+          SDValue Rd = MkLU(q);
+          while (r > 1023) { Rd = MkADDI(Rd, 1023); r -= 1023; }
+          while (r < -1024) { Rd = MkADDI(Rd, -1024); r += 1024; }
+          if (r) Rd = MkADDI(Rd, r);
+          // 高位清零
+          SDValue A = SDValue(CurDAG->getMachineNode(
+              RM::SLLI, DL, VT, {Rd, TC(32)}), 0);
+          return SDValue(CurDAG->getMachineNode(
+              RM::SRLI, DL, VT, {A, TC(32)}), 0);
+          }
+        }
+      }
+    }
+    // 4) 移位因式分解：V = W << k
+    if (Bits != 0) {
+      unsigned K = (unsigned)__builtin_ctzll((unsigned long long)Bits);
+      if (K > 0 && K < 64) {
+        uint64_t W = Bits >> K;
+        if ((W & 0xFFF) == 0 || W <= 0xFFFFFFFFull) {
+          SDValue Wv = MaterializeConst(W, VT);
+          if (Wv.getNode())
+            return SDValue(CurDAG->getMachineNode(
+                RM::SLLI, DL, VT, {Wv, TC((int64_t)K)}), 0);
+        }
+      }
     }
     SDValue Rd = MkLU(0);
     for (int i = 5; i >= 0; --i) {
