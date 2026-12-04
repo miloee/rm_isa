@@ -194,7 +194,8 @@ class RM_B2<bits<4> funct4, dag outs, dag ins, string asmstr>
     : InstRM<5, outs, ins, asmstr> {
   let isBranch = 1;
   let isTerminator = 1;
-  let isBarrier = 1;
+  // 条件分支允许 fall-through，不是 barrier（isBarrier 表示后面不会再有可执行代码）。
+  let isBarrier = 0;
   bits<6> rs1; bits<6> rs2; bits<12> off12;
   let Inst{31-26} = rs1;
   let Inst{25-20} = rs2;
@@ -206,7 +207,8 @@ class RM_B1<bits<4> funct4, dag outs, dag ins, string asmstr>
     : InstRM<5, outs, ins, asmstr> {
   let isBranch = 1;
   let isTerminator = 1;
-  let isBarrier = 1;
+  // 条件分支允许 fall-through，不是 barrier（isBarrier 表示后面不会再有可执行代码）。
+  let isBarrier = 0;
   bits<6> rs1; bits<12> off12;
   let Inst{31-26} = rs1;
   let Inst{25-20} = 0;
@@ -218,7 +220,8 @@ class RM_BT<bits<4> funct4, dag outs, dag ins, string asmstr>
     : InstRM<5, outs, ins, asmstr> {
   let isBranch = 1;
   let isTerminator = 1;
-  let isBarrier = 1;
+  // 条件分支允许 fall-through，不是 barrier（isBarrier 表示后面不会再有可执行代码）。
+  let isBarrier = 0;
   bits<6> rs1; bits<6> bitpos; bits<12> off12;
   let Inst{31-26} = rs1;
   let Inst{25-20} = bitpos;
@@ -293,6 +296,11 @@ def ADJCALLSTACKUP   : RM_Pseudo<(outs), (ins i64imm:$amt1, i64imm:$amt2),
 // the "no link register" / "link to ra" forms are separate codegen pseudos and
 // are expanded to JAL in RMMCInstLower.
 def off21cg : Operand<iPTR>;
+
+// 条件选择（codegen-only）：rd = cond(bit0) ? rs1 : rs2。
+// AsmPrinter 展开为 "mv r15, cond; csel rd, rs1, rs2, r15"；
+// r15(c15) 在 getReservedRegs 里保留，专用于把条件值搬进 c0-c15 区。
+def CSEL_CG : RM_Pseudo<(outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2, GPR:$cond), []>;
 
 def B : RM_Pseudo<(outs), (ins off21cg:$off21), []> {
   let isBranch = 1;

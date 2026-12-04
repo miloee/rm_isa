@@ -110,6 +110,25 @@ void RMAsmPrinter::emitInstruction(const MachineInstr *MI) {
     emitAddressMaterialization(MI);
     return;
   }
+  if (MI->getOpcode() == RM::CSEL_CG) {
+    // 条件选择：先把条件值搬到保留的 c15(r15)，再发 csel。
+    //   mv r15, cond
+    //   csel rd, rs1, rs2, r15
+    MCInst Mv;
+    Mv.setOpcode(RM::MV);
+    Mv.addOperand(MCOperand::createReg(RM::R15));
+    Mv.addOperand(MCOperand::createReg(MI->getOperand(3).getReg()));
+    EmitToStreamer(*OutStreamer, Mv);
+
+    MCInst Cs;
+    Cs.setOpcode(RM::CSEL);
+    Cs.addOperand(MCOperand::createReg(MI->getOperand(0).getReg()));
+    Cs.addOperand(MCOperand::createReg(MI->getOperand(1).getReg()));
+    Cs.addOperand(MCOperand::createReg(MI->getOperand(2).getReg()));
+    Cs.addOperand(MCOperand::createReg(RM::R15));
+    EmitToStreamer(*OutStreamer, Cs);
+    return;
+  }
 
   RMMCInstLower MCInstLowering(OutContext, *this);
   MCInst TmpInst;

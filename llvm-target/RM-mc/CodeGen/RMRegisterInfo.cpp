@@ -35,6 +35,10 @@ BitVector RMRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // 无调用的叶子函数不会保存 ra，任何用到 r16 的虚拟寄存器都会覆盖返回地址，
   // 函数返回时跳到垃圾地址（CoreMark 的 core_init_matrix 暴露了这一点）。
   Reserved.set(RM::R16);  // ra
+  // r15(c15) 作为条件执行（csel/cmov）的"条件传送寄存器"：CSEL_CG 伪指令
+  // 展开为 "mv r15, cond; csel ..., r15"，把任意 GPR 条件值搬进 c0-c15 区。
+  // 保留它，避免寄存器分配器在其上放活值。
+  Reserved.set(RM::R15);  // c15 条件传送寄存器
   return Reserved;
 }
 

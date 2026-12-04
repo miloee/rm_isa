@@ -28,3 +28,10 @@ def RMAddr : SDNode<"RMISD::ADDR", SDT_RMAddr>;
 def SDT_RMCall : SDTypeProfile<0, 1, [SDTCisPtrTy<0>]>;
 def RMCall : SDNode<"RMISD::CALL", SDT_RMCall,
                     [SDNPHasChain, SDNPOutGlue, SDNPInGlue]>;
+
+// 条件选择（利用 ISA 的 csel）：操作数 = (trueVal, falseVal, cond)，cond bit0 为真选 trueVal。
+// 结果 i64；FP 选择先 bitcast 到 i64。选择器把它变成 CSEL_CG 伪指令，由 AsmPrinter
+// 展开为 "mv r15, cond; csel rd, rs1, rs2, r15"（r15/c15 是保留的条件传送寄存器）。
+def SDT_RMCSel : SDTypeProfile<1, 3, [SDTCisVT<0, i64>, SDTCisVT<1, i64>,
+                                     SDTCisVT<2, i64>, SDTCisVT<3, i64>]>;
+def RMCSel : SDNode<"RMISD::CSEL", SDT_RMCSel>;

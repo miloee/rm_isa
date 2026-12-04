@@ -350,7 +350,17 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       SDValue L = Swap ? B : A, R = Swap ? A : B;
       SDValue Cmp;
       if (CmpOpc == 0 || CmpOpc == 1) {
-        SDValue X = SDValue(CurDAG->getMachineNode(RM::XOR, DL, MVT::i64, {L, R}), 0);
+        // 与零比较（x == 0 / x != 0）：直接用 SEQZ/SNEZ，省掉 xor。
+        // 这是 C 里最常见的比较形态（if (p)、if (!x) 等）。
+        auto *CL = dyn_cast<ConstantSDNode>(L);
+        auto *CR = dyn_cast<ConstantSDNode>(R);
+        SDValue X;
+        if (CL && CL->isZero())
+          X = R;
+        else if (CR && CR->isZero())
+          X = L;
+        else
+          X = SDValue(CurDAG->getMachineNode(RM::XOR, DL, MVT::i64, {L, R}), 0);
         unsigned Opc = CmpOpc == 0 ? RM::SEQZ : RM::SNEZ;
         Cmp = SDValue(CurDAG->getMachineNode(Opc, DL, MVT::i64, {X}), 0);
       } else {
@@ -725,6 +735,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     // 机器节点的 chain 必须放在操作数列表最后
     ReplaceNode(N, CurDAG->getMachineNode(RM::B, DL, MVT::Other,
                                           N->getOperand(1), N->getOperand(0)));
+    return;
+  }
+  case RMISD::CSEL: {
+    // (trueVal, falseVal, cond) -> CSEL_CG；AsmPrinter 再展开成 mv+csel。
+    SDValue Ops[] = {N->getOperand(0), N->getOperand(1), N->getOperand(2)};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::CSEL_CG, DL, MVT::i64, Ops));
     return;
   }
   case RMISD::BR_CC: {

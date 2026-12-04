@@ -121,12 +121,12 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
       TV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, TV);
       FV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, FV);
     }
-    SDValue Zero = DAG.getConstant(0, DL, MVT::i64);
-    SDValue Mask = DAG.getNode(ISD::SUB, DL, MVT::i64, Zero, Cond);
-    SDValue Diff = DAG.getNode(ISD::XOR, DL, MVT::i64, TV, FV);
-    SDValue Sel = DAG.getNode(ISD::XOR, DL, MVT::i64, FV,
-                              DAG.getNode(ISD::AND, DL, MVT::i64, Diff, Mask));
+    // 用 ISA 的 csel 做条件执行：CSEL_CG 由 AsmPrinter 展开成
+    //   mv r15, cond ; csel rd, rs1, rs2, r15
+    // 共 2 条指令、无分支（旧实现是 4 条位掩码序列）。条件值恒为 0/1
+    // （来自 SETCC 或 i1 截断），因此 csel 只看 bit0 是安全的。
     (void)OpVT;
+    SDValue Sel = DAG.getNode(RMISD::CSEL, DL, MVT::i64, TV, FV, Cond);
     if (VT.isFloatingPoint())
       Sel = DAG.getNode(ISD::BITCAST, DL, VT, Sel);
     return Sel;
