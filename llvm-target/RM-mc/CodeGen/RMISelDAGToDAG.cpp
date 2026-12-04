@@ -260,6 +260,32 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(FpUn(0, VT), DL, VT, Ops));
     return;
   }
+  case ISD::FCOPYSIGN: {
+    // copysign(a,b) = fsgnj(b, a)：RM 的 fsgnj 约定是
+    //   rd = { 符号(rs1), 尾数(rs2) }
+    // （见 RM-Tools/sim/sim.cpp 与 spike-rm 的 fsgnj 实现），
+    // 所以符号源 b 放 rs1、数值源 a 放 rs2。
+    MVT VT = N->getSimpleValueType(0);
+    SDValue Rs1 = N->getOperand(1), Rs2 = N->getOperand(0);
+    bool D = VT == MVT::f64, H = VT == MVT::f16, BF = VT == MVT::bf16;
+    unsigned Opc = D ? RM::FSGNJ_D : H ? RM::FSGNJ_H : BF ? RM::FSGNJ_BF : RM::FSGNJ_S;
+    SDValue Ops[] = {Rs1, Rs2};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
+    return;
+  }
+  // 位操作一元/二元指令：ISA 有 clz/ctz/cpop/rev8/rev16/bset/bclr/bext，
+  // 直接映射，避免 legalizer 展开成一长串位运算。
+  case ISD::CTLZ: case ISD::CTTZ: case ISD::CTPOP: {
+    MVT VT = N->getSimpleValueType(0);
+    if (VT != MVT::i64)
+      Fail("bit count type");
+    unsigned Opc = N->getOpcode();
+    unsigned MOpc = Opc == ISD::CTLZ ? RM::CLZ
+                   : Opc == ISD::CTTZ ? RM::CTZ : RM::CPOP;
+    SDValue Ops[] = {N->getOperand(0)};
+    ReplaceNode(N, CurDAG->getMachineNode(MOpc, DL, MVT::i64, Ops));
+    return;
+  }
   case ISD::FABS: case ISD::FNEG: {
     MVT VT = N->getSimpleValueType(0);
     unsigned Opc = FpUn(N->getOpcode() == ISD::FABS ? 1 : 2, VT);
@@ -436,7 +462,38 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     if (Bits >= 64)
       Fail("SIGN_EXTEND_INREG bits");
     SDValue Src = N->getOperand(0);
-    // i8/i16 有单指令扩展；ISA 没有 sext.w，i32 仍用移位对。
+    // i8/i16 有单指令扩展；i32 的 sext.w 就是 addiw rd, rs, 0。
+    if (Bits == 32) {
+      // i32 的 sext.w 就是 addiw rd, rs, 0。
+      // 更进一步：若源是 W 形式可覆盖的 64 位二元运算且只被这里使用，直接选
+      // W 指令——addw/subw/mulw/sllw/srlw/sraw/divw/remw 的语义正是
+      // "算 32 位并把 bit31 符号扩展"，于是整条扩展指令都省掉。
+      // 注意：此时源节点尚未被选择（反向拓扑序），取它的两个操作数即可。
+      SDNode *SrcN = Src.getNode();
+      unsigned WOpc = 0;
+      switch (SrcN->getOpcode()) {
+      case ISD::ADD:  WOpc = RM::ADDW;  break;
+      case ISD::SUB:  WOpc = RM::SUBW;  break;
+      case ISD::MUL:  WOpc = RM::MULW;  break;
+      case ISD::SHL:  WOpc = RM::SLLW;  break;
+      case ISD::SRL:  WOpc = RM::SRLW;  break;
+      case ISD::SRA:  WOpc = RM::SRAW;  break;
+      case ISD::SDIV: WOpc = RM::DIVW;  break;
+      case ISD::UDIV: WOpc = RM::DIVUW; break;
+      case ISD::SREM: WOpc = RM::REMW;  break;
+      case ISD::UREM: WOpc = RM::REMUW; break;
+      default: break;
+      }
+      if (WOpc && SrcN->hasOneUse() && SrcN->getNumOperands() == 2) {
+        SDValue Ops[] = {SrcN->getOperand(0), SrcN->getOperand(1)};
+        ReplaceNode(N, CurDAG->getMachineNode(WOpc, DL, MVT::i64, Ops));
+        return;
+      }
+      SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
+      SDValue Ops[] = {Src, Z};
+      ReplaceNode(N, CurDAG->getMachineNode(RM::ADDIW, DL, MVT::i64, Ops));
+      return;
+    }
     if (Bits == 8) {
       ReplaceNode(N, CurDAG->getMachineNode(RM::SEXT_B, DL, MVT::i64, Src));
       return;
