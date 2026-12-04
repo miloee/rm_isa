@@ -4,17 +4,19 @@
 // 溢出的参数走栈；FP 没有专用的参数寄存器或保存区。
 
 def CC_RM : CallingConv<[
-  // 标量参数：r21..r28 依次分配（整数与浮点共用）
-  CCIfType<[i64, f64, f32, f16, bf16],
+  // 标量参数：r21..r28 依次分配（整数与浮点共用）。
+  // i32 是合法类型：按 ABI 约定，i32 实参在寄存器里恒为符号扩展形态
+  // （调用者负责生成该形态；返回值同理）。i8/i16 先被类型合法化提升成 i32。
+  CCIfType<[i64, i32, f64, f32, f16, bf16],
            CCAssignToReg<[R21, R22, R23, R24, R25, R26, R27, R28]>>,
   // 其余参数走栈，8 字节对齐
-  CCIfType<[i64, f64, f32, f16, bf16], CCAssignToStack<8, 8>>
+  CCIfType<[i64, i32, f64, f32, f16, bf16], CCAssignToStack<8, 8>>
 ]>;
 
 // 返回值：与参数同一组寄存器，按顺序使用 r21, r22, ...（结构体按值返回时
 // 会被拆成多个标量部分依次放入）。
 def RetCC_RM : CallingConv<[
-  CCIfType<[i64, f64, f32, f16, bf16],
+  CCIfType<[i64, i32, f64, f32, f16, bf16],
            CCAssignToReg<[R21, R22, R23, R24, R25, R26, R27, R28]>>
 ]>;
 

@@ -27,7 +27,9 @@ def RA : RMReg<16, "ra">, DwarfRegAlias<R16>;
 // 它们绝不能放进可分配寄存器类，否则寄存器分配器会选中别名（$sp/$ra）——这些
 // 别名与 R18/R16 是不同寄存器 ID，getReservedRegs 也管不到，-O2 会把 sp 当普通
 // 值写掉（t5 fib 的 sp 被 MV 覆写）。类的成员只保留唯一规范寄存器 R0..R63。
-def GPR : RegisterClass<"RM", [i64, f64, f32, f16, bf16], 64,
+// i32 也是合法类型（i8/i16 提升到 i32）：i32 值在寄存器里恒为符号扩展形态，
+// 32 位运算用 W 形式（addw/subw/.../sraw），无符号比较由选择器补零扩展。
+def GPR : RegisterClass<"RM", [i64, i32, f64, f32, f16, bf16], 64,
                         (add (sequence "R%u", 0, 63))>;
 def FPR : RegisterClass<"RM", [f64], 64, (sequence "F%u", 0, 63)>;
 def CReg : RegisterClass<"RM", [i1], 16, (sequence "C%u", 0, 15)>;

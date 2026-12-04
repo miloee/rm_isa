@@ -285,6 +285,31 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   };
 
   switch (N->getOpcode()) {
+  // i32 合法之后 i32<->i64 的显式扩展会留在 DAG 里：
+  //  * sign_extend / any_extend i32->i64：寄存器里本来就是符号扩展形态，
+  //    零指令（直接换成操作数）；
+  //  * zero_extend i32->i64：slli 32 + srli 32 清零高 32 位。
+  case ISD::SIGN_EXTEND: case ISD::ANY_EXTEND: {
+    MVT SrcVT = N->getOperand(0).getSimpleValueType();
+    MVT DstVT = N->getSimpleValueType(0);
+    if (DstVT != MVT::i64 || SrcVT != MVT::i32)
+      Fail("integer extend shape");
+    ReplaceNode(N, N->getOperand(0).getNode());
+    return;
+  }
+  case ISD::ZERO_EXTEND: {
+    MVT SrcVT = N->getOperand(0).getSimpleValueType();
+    MVT DstVT = N->getSimpleValueType(0);
+    if (DstVT != MVT::i64 || SrcVT != MVT::i32)
+      Fail("zero extend shape");
+    SDValue Sh = CurDAG->getTargetConstant(32, DL, MVT::i64);
+    SDValue Ops[] = {N->getOperand(0), Sh};
+    SDValue L =
+        SDValue(CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, Ops), 0);
+    SDValue Ops2[] = {L, Sh};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, Ops2));
+    return;
+  }
   case ISD::Constant: {
     auto *C = cast<ConstantSDNode>(N);
     SDValue Rd = MaterializeConst((uint64_t)C->getSExtValue(),
@@ -302,7 +327,16 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     if (!SameWidth)
       break;
     SDValue Ops[] = {N->getOperand(0)};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::MV, DL, DstVT, Ops));
+    SDValue Mv = SDValue(CurDAG->getMachineNode(RM::MV, DL, DstVT, Ops), 0);
+    // f32 值的高 32 位是 FP 指令清零的；bitcast 成 i32 后要恢复
+    // "高 32 位 = bit31" 的符号扩展形态（addiw 一条）。
+    if (SrcVT == MVT::f32 && DstVT == MVT::i32) {
+      SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
+      SDValue Ops2[] = {Mv, Z};
+      ReplaceNode(N, CurDAG->getMachineNode(RM::ADDIW, DL, MVT::i32, Ops2));
+      return;
+    }
+    ReplaceNode(N, Mv.getNode());
     return;
   }
   case ISD::ConstantFP: {
@@ -352,11 +386,38 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   // 直接映射，避免 legalizer 展开成一长串位运算。
   case ISD::CTLZ: case ISD::CTTZ: case ISD::CTPOP: {
     MVT VT = N->getSimpleValueType(0);
-    if (VT != MVT::i64)
-      Fail("bit count type");
     unsigned Opc = N->getOpcode();
     unsigned MOpc = Opc == ISD::CTLZ ? RM::CLZ
                    : Opc == ISD::CTTZ ? RM::CTZ : RM::CPOP;
+    if (VT == MVT::i32) {
+      // ISA 只有 64 位 clz/ctz/cpop。
+      //  * cttz：符号扩展形态的低 32 位就是值本身，ctz64 == cttz32（x != 0）；
+      //  * ctlz：clz64(x << 32) == clz32(x)；
+      //  * cpop：先零扩展到 64 位再 cpop。
+      SDValue Sh32 = CurDAG->getTargetConstant(32, DL, MVT::i64);
+      SDValue Src = N->getOperand(0);
+      if (Opc == ISD::CTTZ) {
+        SDValue Ops[] = {Src};
+        ReplaceNode(N, CurDAG->getMachineNode(RM::CTZ, DL, VT, Ops));
+        return;
+      }
+      SDValue Ops[] = {Src, Sh32};
+      SDValue Wide =
+          SDValue(CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, Ops), 0);
+      if (Opc == ISD::CTLZ) {
+        SDValue Ops2[] = {Wide};
+        ReplaceNode(N, CurDAG->getMachineNode(RM::CLZ, DL, VT, Ops2));
+        return;
+      }
+      SDValue Ops2[] = {Wide, Sh32};
+      SDValue Z = SDValue(
+          CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, Ops2), 0);
+      SDValue Ops3[] = {Z};
+      ReplaceNode(N, CurDAG->getMachineNode(RM::CPOP, DL, VT, Ops3));
+      return;
+    }
+    if (VT != MVT::i64)
+      Fail("bit count type");
     SDValue Ops[] = {N->getOperand(0)};
     ReplaceNode(N, CurDAG->getMachineNode(MOpc, DL, MVT::i64, Ops));
     return;
@@ -373,35 +434,40 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     MVT DstVT = N->getSimpleValueType(0);
     MVT SrcVT = N->getOperand(0).getSimpleValueType();
     bool Sgn = N->getOpcode() == ISD::SINT_TO_FP;
-    unsigned Opc;
+    // i32 源：直接 fcvt.s/d.w(u)（取低 32 位按有/无符号转换），
+    // 省掉原先"先扩成 i64 再 fcvt.l"的移位对。
     if (SrcVT == MVT::i32) {
-      // 先符号/零扩展成 i64（slli 32 + srai 32）
-      unsigned ShOpc = RM::SLLI;
-      SDValue Ops1[] = {N->getOperand(0), CurDAG->getTargetConstant(32, DL, MVT::i64)};
-      SDValue Wide = SDValue(CurDAG->getMachineNode(ShOpc, DL, MVT::i64, Ops1), 0);
-      if (Sgn) {
-        SDValue Ops2[] = {Wide, CurDAG->getTargetConstant(32, DL, MVT::i64)};
-        Wide = SDValue(CurDAG->getMachineNode(RM::SRAI, DL, MVT::i64, Ops2), 0);
-      } else {
-        SDValue Ops2[] = {Wide, CurDAG->getTargetConstant(32, DL, MVT::i64)};
-        Wide = SDValue(CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, Ops2), 0);
-      }
-      SDValue Opc2 = Wide;
-      Opc = DstVT == MVT::f64 ? (Sgn ? RM::FCVT_D_L : RM::FCVT_D_LU)
-                              : (Sgn ? RM::FCVT_S_L : RM::FCVT_S_LU);
-      SDValue Ops[] = {Opc2};
-      ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, DstVT, Ops));
+      unsigned WOpc = DstVT == MVT::f64 ? (Sgn ? RM::FCVT_D_W : RM::FCVT_D_WU)
+                                        : (Sgn ? RM::FCVT_S_W : RM::FCVT_S_WU);
+      SDValue Ops[] = {N->getOperand(0)};
+      ReplaceNode(N, CurDAG->getMachineNode(WOpc, DL, DstVT, Ops));
       return;
     }
-    Opc = DstVT == MVT::f64 ? (Sgn ? RM::FCVT_D_L : RM::FCVT_D_LU)
-                            : (Sgn ? RM::FCVT_S_L : RM::FCVT_S_LU);
+    unsigned Opc = DstVT == MVT::f64 ? (Sgn ? RM::FCVT_D_L : RM::FCVT_D_LU)
+                                     : (Sgn ? RM::FCVT_S_L : RM::FCVT_S_LU);
     SDValue Ops[] = {N->getOperand(0)};
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, DstVT, Ops));
     return;
   }
   case ISD::FP_TO_SINT: case ISD::FP_TO_UINT: {
+    MVT ResVT = N->getSimpleValueType(0);
     MVT SrcVT = N->getOperand(0).getSimpleValueType();
     bool Sgn = N->getOpcode() == ISD::FP_TO_SINT;
+    if (ResVT == MVT::i32) {
+      // fcvt.w.* 直接给出 32 位结果；有符号版按 ISA 符号扩展（1 条）。
+      // 无符号版在模拟器里零扩展 32 位结果，补 addiw 得到符号扩展形态。
+      unsigned WOpc = SrcVT == MVT::f64 ? (Sgn ? RM::FCVT_W_D : RM::FCVT_WU_D)
+                                        : (Sgn ? RM::FCVT_W_S : RM::FCVT_WU_S);
+      SDValue Ops[] = {N->getOperand(0)};
+      SDValue V = SDValue(CurDAG->getMachineNode(WOpc, DL, MVT::i32, Ops), 0);
+      if (!Sgn) {
+        SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
+        SDValue Ops2[] = {V, Z};
+        V = SDValue(CurDAG->getMachineNode(RM::ADDIW, DL, MVT::i32, Ops2), 0);
+      }
+      ReplaceNode(N, V.getNode());
+      return;
+    }
     unsigned Opc = SrcVT == MVT::f64 ? (Sgn ? RM::FCVT_L_D : RM::FCVT_LU_D)
                                      : (Sgn ? RM::FCVT_L_S : RM::FCVT_LU_S);
     SDValue Ops[] = {N->getOperand(0)};
@@ -464,9 +530,26 @@ void RMDAGToDAGISel::Select(SDNode *N) {
           X = SDValue(CurDAG->getMachineNode(RM::XOR, DL, MVT::i64, {L, R}), 0);
         unsigned Opc = CmpOpc == 0 ? RM::SEQZ : RM::SNEZ;
         Cmp = SDValue(CurDAG->getMachineNode(Opc, DL, MVT::i64, {X}), 0);
-      } else {
-        Cmp = SDValue(CurDAG->getMachineNode(CmpOpc, DL, MVT::i64, {L, R}), 0);
+      } else if (auto *CR = dyn_cast<ConstantSDNode>(R)) {
+        // 与常量比较：slti/sltiu 一条指令完成（省掉常量物化）。
+        //  * 有符号：立即数 [-1024,1023] 符号扩展后与 64 位值比较正确；
+        //  * i64 无符号：同一范围（立即数非负）也是正确的 64 位无符号比较；
+        //  * i32 无符号：符号扩展形态里负值映射到巨大无符号数，sltiu 对
+        //    非负立即数 [0,1023] 同样正确（f(u)=sext32(u) 保持 u32 的序）。
+        int64_t Imm = CR->getSExtValue();
+        if (CmpOpc == RM::SLT && Imm >= -1024 && Imm <= 1023)
+          Cmp = SDValue(CurDAG->getMachineNode(RM::SLTI, DL, MVT::i64,
+                                               {L, CurDAG->getTargetConstant(
+                                                       Imm, DL, MVT::i64)}),
+                        0);
+        else if (CmpOpc == RM::SLTU && Imm >= 0 && Imm <= 1023)
+          Cmp = SDValue(CurDAG->getMachineNode(RM::SLTIU, DL, MVT::i64,
+                                               {L, CurDAG->getTargetConstant(
+                                                       Imm, DL, MVT::i64)}),
+                        0);
       }
+      if (!Cmp)
+        Cmp = SDValue(CurDAG->getMachineNode(CmpOpc, DL, MVT::i64, {L, R}), 0);
       if (Invert)
         Cmp = SDValue(CurDAG->getMachineNode(RM::SEQZ, DL, MVT::i64, {Cmp}), 0);
       ReplaceNode(N, Cmp.getNode());
@@ -513,30 +596,53 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(RM::ADDI, DL, MVT::i64, Ops));
     return;
   }
-  // 除法/取余：RM 有 div/divu/rem/remu（i32 值已提升为 i64，结果再截断）
+  // 除法/取余：i64 用 div/divu/rem/remu，i32 用 divw/divuw/remw/remuw。
   case ISD::SDIV: case ISD::UDIV: case ISD::SREM: case ISD::UREM: {
+    MVT VT = N->getSimpleValueType(0);
+    const bool Is32 = (VT == MVT::i32);
     unsigned Opc;
     switch (N->getOpcode()) {
-    case ISD::SDIV: Opc = RM::DIV; break;
-    case ISD::UDIV: Opc = RM::DIVU; break;
-    case ISD::SREM: Opc = RM::REM; break;
-    default: Opc = RM::REMU; break;
+    case ISD::SDIV: Opc = Is32 ? RM::DIVW : RM::DIV; break;
+    case ISD::UDIV: Opc = Is32 ? RM::DIVUW : RM::DIVU; break;
+    case ISD::SREM: Opc = Is32 ? RM::REMW : RM::REM; break;
+    default: Opc = Is32 ? RM::REMUW : RM::REMU; break;
     }
     SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
-    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::i64, Ops));
+    SDValue Res = SDValue(CurDAG->getMachineNode(Opc, DL, VT, Ops), 0);
+    // divuw/remuw 在模拟器里把 32 位结果零扩展（ISA 手册规定符号扩展），
+    // 补 addiw 统一成符号扩展形态（对符号扩展语义幂等）。
+    if (Is32 && (N->getOpcode() == ISD::UDIV || N->getOpcode() == ISD::UREM)) {
+      SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
+      SDValue Ops2[] = {Res, Z};
+      Res = SDValue(CurDAG->getMachineNode(RM::ADDIW, DL, VT, Ops2), 0);
+    }
+    ReplaceNode(N, Res.getNode());
     return;
   }
   // 窄类型扩展（C 前端会给 i8/i16/i32 参数加 signext/zeroext 属性）：
-  // 统一寄存器模型下 i8/i16/i32 值以 i64 承载，扩展 = 左移再算术/逻辑右移。
+  // i8/i16 提升到 i32，扩展 = sext.b/sext.h（写好低 8/16 位即满足符号扩展形态）。
   case ISD::SIGN_EXTEND_INREG: {
     MVT ResVT = N->getSimpleValueType(0);
     auto *VTSD = dyn_cast<VTSDNode>(N->getOperand(1));
-    if (!VTSD || ResVT != MVT::i64)
+    if (!VTSD)
       Fail("SIGN_EXTEND_INREG shape");
     unsigned Bits = VTSD->getVT().getSizeInBits();
+    SDValue Src = N->getOperand(0);
+    if (ResVT == MVT::i32) {
+      if (Bits == 8) {
+        ReplaceNode(N, CurDAG->getMachineNode(RM::SEXT_B, DL, MVT::i32, Src));
+        return;
+      }
+      if (Bits == 16) {
+        ReplaceNode(N, CurDAG->getMachineNode(RM::SEXT_H, DL, MVT::i32, Src));
+        return;
+      }
+      Fail("SIGN_EXTEND_INREG i32 bits");
+    }
+    if (ResVT != MVT::i64)
+      Fail("SIGN_EXTEND_INREG shape");
     if (Bits >= 64)
       Fail("SIGN_EXTEND_INREG bits");
-    SDValue Src = N->getOperand(0);
     // i8/i16 有单指令扩展；i32 的 sext.w 就是 addiw rd, rs, 0。
     if (Bits == 32) {
       // i32 的 sext.w 就是 addiw rd, rs, 0。
@@ -592,28 +698,15 @@ void RMDAGToDAGISel::Select(SDNode *N) {
                        Signed ? RM::SRAI : RM::SRLI, DL, MVT::i64, S2));
     return;
   }
-  // 显式截断（C 的 (int)/(short)/(char) 转换）：保留低 Bits 位并零扩展。
+  // 显式截断（C 的 (int) 转换）：i64 -> i32 用 addiw（sext.w）一条指令，
+  // 结果天然是符号扩展形态。更窄的目标类型（i8/i16）已由类型合法化提升到 i32。
   case ISD::TRUNCATE: {
     MVT ResVT = N->getSimpleValueType(0);
-    if (!ResVT.isInteger() || ResVT != MVT::i64)
+    if (ResVT != MVT::i32)
       Fail("TRUNCATE result type");
-    unsigned Bits = ResVT.getSizeInBits();
-    if (Bits >= 64)
-      Fail("TRUNCATE bits");
-    SDValue Src = N->getOperand(0);
-    if (Bits == 8) {
-      ReplaceNode(N, CurDAG->getMachineNode(RM::ZEXT_B, DL, MVT::i64, Src));
-      return;
-    }
-    if (Bits == 16) {
-      ReplaceNode(N, CurDAG->getMachineNode(RM::ZEXT_H, DL, MVT::i64, Src));
-      return;
-    }
-    unsigned Sh = 64 - Bits;
-    SDValue S1[] = {Src, CurDAG->getTargetConstant(Sh, DL, MVT::i64)};
-    SDValue Shifted = SDValue(CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, S1), 0);
-    SDValue S2[] = {Shifted, CurDAG->getTargetConstant(Sh, DL, MVT::i64)};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, S2));
+    SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
+    SDValue Ops[] = {N->getOperand(0), Z};
+    ReplaceNode(N, CurDAG->getMachineNode(RM::ADDIW, DL, MVT::i32, Ops));
     return;
   }
   // 乘法高位（常数除法的强度削减会用到）：mulhu/mulh
@@ -631,10 +724,14 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   }
   case ISD::ADD: case ISD::SUB: case ISD::AND: case ISD::OR: case ISD::XOR:
   case ISD::MUL: case ISD::SHL: case ISD::SRA: case ISD::SRL: {
-    // 优化：AND x, (1<<N)-1 是零扩展低 N 位（i8/i16/i32 的 zext 被 legalizer
+    MVT VT = N->getSimpleValueType(0);
+    const bool Is32 = (VT == MVT::i32);
+    const unsigned OpcN = N->getOpcode();
+    // 优化：AND x, (1<<N)-1 是零扩展低 N 位（i8/i16 的 zext 被 legalizer
     // 展开成这种掩码）。用 SLLI+SRLI 两条移位实现，避免为 0xFFFFFFFF 这类
-    // 掩码物化 10~20 条指令（这是 i32 代码指令数偏多的主因之一）。
-    if (N->getOpcode() == ISD::AND) {
+    // 掩码物化一长串指令。i32 只在 N < 32 时成立（结果 bit31=0，零扩展与
+    // 符号扩展形态一致）；更高的掩码直接走 64 位 and。
+    if (OpcN == ISD::AND) {
       SDValue L = N->getOperand(0), R = N->getOperand(1);
       auto *C = dyn_cast<ConstantSDNode>(R);
       if (!C) {
@@ -645,15 +742,15 @@ void RMDAGToDAGISel::Select(SDNode *N) {
         uint64_t M = C->getZExtValue();
         if (M != 0 && M != ~0ULL && (M & (M + 1)) == 0) {
           unsigned Nbits = 64 - llvm::countl_zero(M);
-          if (Nbits >= 1 && Nbits < 64) {
+          if (Nbits >= 1 && Nbits < 64 && (!Is32 || Nbits < 32)) {
             if (Nbits == 8) {
               ReplaceNode(
-                  N, CurDAG->getMachineNode(RM::ZEXT_B, DL, MVT::i64, L));
+                  N, CurDAG->getMachineNode(RM::ZEXT_B, DL, VT, L));
               return;
             }
             if (Nbits == 16) {
               ReplaceNode(
-                  N, CurDAG->getMachineNode(RM::ZEXT_H, DL, MVT::i64, L));
+                  N, CurDAG->getMachineNode(RM::ZEXT_H, DL, VT, L));
               return;
             }
             unsigned Sh = 64 - Nbits;
@@ -661,7 +758,7 @@ void RMDAGToDAGISel::Select(SDNode *N) {
             SDValue T = SDValue(
                 CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, {L, Shamt}), 0);
             SDValue Z = SDValue(
-                CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, {T, Shamt}), 0);
+                CurDAG->getMachineNode(RM::SRLI, DL, VT, {T, Shamt}), 0);
             ReplaceNode(N, Z.getNode());
             return;
           }
@@ -673,40 +770,120 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     auto SubstituteZeroReg = [&](SDValue V) -> SDValue {
       auto *C = dyn_cast<ConstantSDNode>(V);
       if (C && C->isZero())
-        return CurDAG->getRegister(RM::R63, MVT::i64);
+        return CurDAG->getRegister(RM::R63, VT);
       return V;
     };
     SDValue Op0 = SubstituteZeroReg(N->getOperand(0));
     SDValue Op1 = SubstituteZeroReg(N->getOperand(1));
-    // 移位量是常量时用立即数移位（SLLI/SRLI/SRAI），不要先物化一个寄存器
-    // 再用寄存器版移位——这是核心循环里很常见的两条指令变三条的浪费。
-    // i64 移位语义按 63 取模，与 ISA 的 SLLI/SRLI/SRAI 一致。
-    if (N->getOpcode() == ISD::SHL || N->getOpcode() == ISD::SRL ||
-        N->getOpcode() == ISD::SRA) {
+    // 常量折叠成立即数形式（addi/addiw/andi/ori/xori），省掉常量物化。
+    // 操作数是符号扩展形态的 i32 值时，andi/ori/xori 的符号扩展立即数
+    // 仍然保持"结果高 32 位 = bit31"的不变量（逐位论证见 docs）。
+    if (OpcN == ISD::ADD || OpcN == ISD::SUB || OpcN == ISD::AND ||
+        OpcN == ISD::OR || OpcN == ISD::XOR) {
+      auto *C1 = dyn_cast<ConstantSDNode>(N->getOperand(1));
+      auto *C0 = dyn_cast<ConstantSDNode>(N->getOperand(0));
+      SDValue Other;
+      int64_t Imm = 0;
+      bool HaveImm = false;
+      if (C1) {
+        Other = N->getOperand(0);
+        Imm = C1->getSExtValue();
+        HaveImm = true;
+        if (OpcN == ISD::SUB)
+          Imm = -Imm;
+      } else if (C0 && OpcN != ISD::SUB) {
+        Other = N->getOperand(1);
+        Imm = C0->getSExtValue();
+        HaveImm = true;
+      }
+      if (HaveImm && Imm >= -1024 && Imm <= 1023) {
+        unsigned IOp = 0;
+        switch (OpcN) {
+        case ISD::ADD: IOp = Is32 ? RM::ADDIW : RM::ADDI; break;
+        case ISD::SUB: IOp = Is32 ? RM::ADDIW : RM::ADDI; break;
+        case ISD::AND: IOp = RM::ANDI; break;
+        case ISD::OR:  IOp = RM::ORI; break;
+        default:       IOp = RM::XORI; break;
+        }
+        SDValue Ops[] = {Other, CurDAG->getTargetConstant(Imm, DL, MVT::i64)};
+        ReplaceNode(N, CurDAG->getMachineNode(IOp, DL, VT, Ops));
+        return;
+      }
+    }
+    // 移位量是常量时用立即数移位，不要先物化一个寄存器再用寄存器版移位。
+    // i64 移位语义按 63 取模，i32 按 31 取模，与 ISA 的 SLLI/SRLI/SRAI 一致。
+    if (OpcN == ISD::SHL || OpcN == ISD::SRL || OpcN == ISD::SRA) {
       if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(1))) {
-        uint64_t Amt = C->getZExtValue() & 63;
-        unsigned IOp = N->getOpcode() == ISD::SHL   ? RM::SLLI
-                       : N->getOpcode() == ISD::SRL ? RM::SRLI
-                                                    : RM::SRAI;
-        SDValue Ops[] = {Op0, CurDAG->getTargetConstant(Amt, DL, MVT::i64)};
-        ReplaceNode(N, CurDAG->getMachineNode(IOp, DL, MVT::i64, Ops));
+        if (!Is32) {
+          uint64_t Amt = C->getZExtValue() & 63;
+          if (Amt == 0) {
+            ReplaceNode(N, Op0.getNode());
+            return;
+          }
+          unsigned IOp = OpcN == ISD::SHL   ? RM::SLLI
+                         : OpcN == ISD::SRL ? RM::SRLI
+                                            : RM::SRAI;
+          SDValue Ops[] = {Op0, CurDAG->getTargetConstant(Amt, DL, MVT::i64)};
+          ReplaceNode(N, CurDAG->getMachineNode(IOp, DL, VT, Ops));
+          return;
+        }
+        // i32 常量移位：
+        //  * SRA：srai 在符号扩展形态上直接给出正确结果（1 条）；
+        //  * SHL：slli 后补 addiw 0 恢复符号扩展形态（2 条）；
+        //  * SRL：slli 32 + srli 32+k（2 条，结果 bit31=0，零扩展即正确形态）。
+        uint64_t Amt = C->getZExtValue() & 31;
+        if (Amt == 0) {
+          ReplaceNode(N, Op0.getNode());
+          return;
+        }
+        SDValue A = CurDAG->getTargetConstant(Amt, DL, MVT::i64);
+        if (OpcN == ISD::SRA) {
+          SDValue Ops[] = {Op0, A};
+          ReplaceNode(N, CurDAG->getMachineNode(RM::SRAI, DL, VT, Ops));
+          return;
+        }
+        if (OpcN == ISD::SHL) {
+          SDValue Ops[] = {Op0, A};
+          SDValue T = SDValue(
+              CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, Ops), 0);
+          SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
+          SDValue Ops2[] = {T, Z};
+          ReplaceNode(N, CurDAG->getMachineNode(RM::ADDIW, DL, VT, Ops2));
+          return;
+        }
+        SDValue Sh32 = CurDAG->getTargetConstant(32, DL, MVT::i64);
+        SDValue Ops[] = {Op0, Sh32};
+        SDValue T = SDValue(
+            CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, Ops), 0);
+        SDValue Sh2 = CurDAG->getTargetConstant(32 + (int64_t)Amt, DL, MVT::i64);
+        SDValue Ops2[] = {T, Sh2};
+        ReplaceNode(N, CurDAG->getMachineNode(RM::SRLI, DL, VT, Ops2));
         return;
       }
     }
     unsigned Opc = 0;
-    switch (N->getOpcode()) {
-    case ISD::ADD: Opc = RM::ADD; break;
-    case ISD::SUB: Opc = RM::SUB; break;
+    switch (OpcN) {
+    case ISD::ADD: Opc = Is32 ? RM::ADDW : RM::ADD; break;
+    case ISD::SUB: Opc = Is32 ? RM::SUBW : RM::SUB; break;
     case ISD::AND: Opc = RM::AND; break;
     case ISD::OR:  Opc = RM::OR; break;
     case ISD::XOR: Opc = RM::XOR; break;
-    case ISD::MUL: Opc = RM::MUL; break;
-    case ISD::SHL: Opc = RM::SLL; break;
-    case ISD::SRA: Opc = RM::SRA; break;
-    case ISD::SRL: Opc = RM::SRL; break;
+    case ISD::MUL: Opc = Is32 ? RM::MULW : RM::MUL; break;
+    case ISD::SHL: Opc = Is32 ? RM::SLLW : RM::SLL; break;
+    case ISD::SRA: Opc = Is32 ? RM::SRAW : RM::SRA; break;
+    default:       Opc = Is32 ? RM::SRLW : RM::SRL; break;
     }
-    SDValue Ops[] = {N->getOperand(0), N->getOperand(1)};
-    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, MVT::i64, Ops));
+    SDValue Ops[] = {Op0, Op1};
+    SDValue Res =
+        SDValue(CurDAG->getMachineNode(Opc, DL, VT, Ops), 0);
+    // i32 逻辑右移：模拟器把 srlw 的 32 位结果零扩展（ISA 手册规定符号
+    // 扩展）。补一条 addiw 让两种语义都得到符号扩展形态（对符号扩展幂等）。
+    if (Is32 && OpcN == ISD::SRL) {
+      SDValue Z = CurDAG->getTargetConstant(0, DL, MVT::i64);
+      SDValue Ops2[] = {Res, Z};
+      Res = SDValue(CurDAG->getMachineNode(RM::ADDIW, DL, VT, Ops2), 0);
+    }
+    ReplaceNode(N, Res.getNode());
     return;
   }
   // 框架的 InstrEmitter 负责把 CopyFromReg/CopyToReg 变成机器 COPY，
@@ -797,18 +974,28 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     if (LN->getAddressingMode() != ISD::UNINDEXED)
       break;
     MVT MemVT = LN->getMemoryVT().getSimpleVT();
+    MVT ResVT = N->getValueType(0).getSimpleVT();
+    const bool SExtLoad = LN->getExtensionType() == ISD::SEXTLOAD;
     unsigned Opc;
-    if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::LD;
-    else if (MemVT == MVT::i32)
-      // i32 loads are promoted to i64; a sign-extending load (e.g. sext of an
-      // int read back through a va_list slot) needs LW, everything else LWU.
-      Opc = LN->getExtensionType() == ISD::SEXTLOAD ? RM::LW : RM::LWU;
-    else if (MemVT == MVT::f32) Opc = RM::LWU;
-    else if (MemVT == MVT::i16)
-      Opc = LN->getExtensionType() == ISD::SEXTLOAD ? RM::LH : RM::LHU;
-    else if (MemVT == MVT::i8)
-      Opc = LN->getExtensionType() == ISD::SEXTLOAD ? RM::LB : RM::LBU;
-    else break;
+    if (MemVT == MVT::i64 || MemVT == MVT::f64) {
+      Opc = RM::LD;
+    } else if (MemVT == MVT::i32) {
+      // i32 结果：lw 的符号扩展正好得到"符号扩展形态"；i64 结果按扩展类型
+      // 选 lw（sext）或 lwu（zext/anyext）。
+      Opc = (ResVT == MVT::i32 || SExtLoad) ? RM::LW : RM::LWU;
+    } else if (MemVT == MVT::f32) {
+      // f32 用 lw 载入：FP 运算只看低 32 位，而符号扩展后的上半部让
+      // f32->i32 的 bitcast 之后仍是符号扩展形态。
+      Opc = RM::LW;
+    } else if (MemVT == MVT::i16) {
+      // zext 载入用 lhu（i32 结果时 bit31=0，零扩展即正确形态）；
+      // sext/anyext 用 lh 得到符号扩展形态。
+      Opc = (LN->getExtensionType() == ISD::ZEXTLOAD) ? RM::LHU : RM::LH;
+    } else if (MemVT == MVT::i8) {
+      Opc = (LN->getExtensionType() == ISD::ZEXTLOAD) ? RM::LBU : RM::LB;
+    } else {
+      break;
+    }
     int64_t NodeOff = 0;
     if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2)))
       NodeOff = C->getSExtValue();
@@ -900,8 +1087,10 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   }
   case RMISD::CSEL: {
     // (trueVal, falseVal, cond) -> CSEL_CG；AsmPrinter 再展开成 mv+csel。
+    // 结果类型跟随值类型（i64 或 i32；FP 已在下降时 bitcast 成 i64）。
     SDValue Ops[] = {N->getOperand(0), N->getOperand(1), N->getOperand(2)};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::CSEL_CG, DL, MVT::i64, Ops));
+    ReplaceNode(N, CurDAG->getMachineNode(RM::CSEL_CG, DL, N->getValueType(0),
+                                          Ops));
     return;
   }
   case RMISD::BR_CC: {

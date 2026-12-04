@@ -30,6 +30,11 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
                                    const RMSubtarget &STI)
     : TargetLowering(TM, STI) {
   addRegisterClass(MVT::i64, &RM::GPRRegClass);
+  // i32 是合法类型（i8/i16 提升到 i32）。统一寄存器模型下的不变量：
+  //   **寄存器里的 i32 值恒为符号扩展形态**（高 32 位 = bit31）。
+  // 32 位运算因此可以直接用 W 指令（addw/subw/mulw/sllw/srlw/sraw/divw/...），
+  // i32<->i64 边界上的 slli/srli 对随之消失；i32->i64 的符号扩展变成零指令。
+  addRegisterClass(MVT::i32, &RM::GPRRegClass);
   addRegisterClass(MVT::f64, &RM::GPRRegClass);
   addRegisterClass(MVT::f32, &RM::GPRRegClass);
   addRegisterClass(MVT::f16, &RM::GPRRegClass);
@@ -39,6 +44,21 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::AND, ISD::OR, ISD::XOR,
                       ISD::MUL, ISD::SHL, ISD::SRA, ISD::SRL})
     setOperationAction(Op, MVT::i64, Legal);
+
+  // i32 的 32 位 ALU：选择到 W 形式（寄存器版）或 64 位等价形式（and/or/xor）。
+  for (unsigned Op : {ISD::ADD, ISD::SUB, ISD::AND, ISD::OR, ISD::XOR,
+                      ISD::MUL, ISD::SHL, ISD::SRA, ISD::SRL,
+                      ISD::SDIV, ISD::UDIV, ISD::SREM, ISD::UREM,
+                      ISD::CTLZ, ISD::CTTZ, ISD::CTPOP})
+    setOperationAction(Op, MVT::i32, Legal);
+  // ISA 里没有 32 位版本、且不适合在 DAG 里手写选择的运算：交给通用展开。
+  for (unsigned Op : {ISD::BSWAP, ISD::ROTL, ISD::ROTR, ISD::MULHU,
+                      ISD::MULHS})
+    setOperationAction(Op, MVT::i32, Expand);
+  // 条件选择/比较分支：i32 与 i64 走同一套自定义下降。
+  setOperationAction(ISD::SELECT, MVT::i32, Custom);
+  setOperationAction(ISD::SELECT_CC, MVT::i32, Custom);
+  setOperationAction(ISD::BR_CC, MVT::i32, Custom);
 
   // M3: FP ops legal on the unified GPR register class (f64/f32 legal types).
   for (MVT VT : {MVT::f64, MVT::f32, MVT::f16, MVT::bf16}) {
@@ -116,7 +136,8 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     if (Cond.getValueType() != MVT::i64)
       Cond = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i64, Cond);
     SDValue TV = Op.getOperand(1), FV = Op.getOperand(2);
-    EVT OpVT = MVT::i64;
+    // i32 值也直接走 csel：两个候选值都是符号扩展形态，选出来仍是符号扩展形态。
+    EVT OpVT = VT.isFloatingPoint() ? MVT::i64 : VT;
     if (VT.isFloatingPoint()) {
       TV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, TV);
       FV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, FV);
@@ -125,8 +146,7 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     //   mv r15, cond ; csel rd, rs1, rs2, r15
     // 共 2 条指令、无分支（旧实现是 4 条位掩码序列）。条件值恒为 0/1
     // （来自 SETCC 或 i1 截断），因此 csel 只看 bit0 是安全的。
-    (void)OpVT;
-    SDValue Sel = DAG.getNode(RMISD::CSEL, DL, MVT::i64, TV, FV, Cond);
+    SDValue Sel = DAG.getNode(RMISD::CSEL, DL, OpVT, TV, FV, Cond);
     if (VT.isFloatingPoint())
       Sel = DAG.getNode(ISD::BITCAST, DL, VT, Sel);
     return Sel;
