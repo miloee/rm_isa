@@ -14,6 +14,24 @@ using namespace llvm;
 void RMMCInstLower::Lower(const MachineInstr *MI, MCInst &OutMI) const {
   unsigned Opc = MI->getOpcode();
 
+  // Volatile load/store forms are codegen-only instructions with the same
+  // encoding as their ordinary counterparts. Map them back so the MC layer
+  // and the assembler print exactly the same instruction text/bytes.
+  switch (Opc) {
+  case RM::LB_V:  Opc = RM::LB;  break;
+  case RM::LBU_V: Opc = RM::LBU; break;
+  case RM::LH_V:  Opc = RM::LH;  break;
+  case RM::LHU_V: Opc = RM::LHU; break;
+  case RM::LW_V:  Opc = RM::LW;  break;
+  case RM::LWU_V: Opc = RM::LWU; break;
+  case RM::LD_V:  Opc = RM::LD;  break;
+  case RM::SB_V:  Opc = RM::SB;  break;
+  case RM::SH_V:  Opc = RM::SH;  break;
+  case RM::SW_V:  Opc = RM::SW;  break;
+  case RM::SD_V:  Opc = RM::SD;  break;
+  default: break;
+  }
+
   // Codegen-only pseudos are expanded here (the MC layer has no encoding for
   // them): JAL/JALR carry rd as an explicit operand, so the fixed-rd forms are
   // materialised at this point.

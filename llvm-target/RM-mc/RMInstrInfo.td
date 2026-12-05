@@ -341,6 +341,20 @@ def SB : RM_STORE<0x8, (ins memimm1:$imm, GPR:$rs1, GPR:$rd), "sb $rd, ${imm}(${
 def SH : RM_STORE<0x9, (ins memimm2:$imm, GPR:$rs1, GPR:$rd), "sh $rd, ${imm}(${rs1})">;
 def SW : RM_STORE<0xA, (ins memimm4:$imm, GPR:$rs1, GPR:$rd), "sw $rd, ${imm}(${rs1})">;
 def SD : RM_STORE<0xB, (ins memimm8:$imm, GPR:$rs1, GPR:$rd), "sd $rd, ${imm}(${rs1})">;
+// Volatile load/store variants: same encoding/asmstring, but hasSideEffects=1
+// so MachineLICM / CSE / scheduling cannot touch them. Selected only for
+// volatile MemSDNodes; MC lowering maps them to the ordinary opcode.
+def LB_V  : RM_LOAD_V<0x0, (outs GPR:$rd), (ins memimm1:$imm, GPR:$rs1), "lb $rd, ${imm}(${rs1})">;
+def LBU_V : RM_LOAD_V<0x1, (outs GPR:$rd), (ins memimm1:$imm, GPR:$rs1), "lbu $rd, ${imm}(${rs1})">;
+def LH_V  : RM_LOAD_V<0x2, (outs GPR:$rd), (ins memimm2:$imm, GPR:$rs1), "lh $rd, ${imm}(${rs1})">;
+def LHU_V : RM_LOAD_V<0x3, (outs GPR:$rd), (ins memimm2:$imm, GPR:$rs1), "lhu $rd, ${imm}(${rs1})">;
+def LW_V  : RM_LOAD_V<0x4, (outs GPR:$rd), (ins memimm4:$imm, GPR:$rs1), "lw $rd, ${imm}(${rs1})">;
+def LWU_V : RM_LOAD_V<0x5, (outs GPR:$rd), (ins memimm4:$imm, GPR:$rs1), "lwu $rd, ${imm}(${rs1})">;
+def LD_V  : RM_LOAD_V<0x6, (outs GPR:$rd), (ins memimm8:$imm, GPR:$rs1), "ld $rd, ${imm}(${rs1})">;
+def SB_V  : RM_STORE_V<0x8, (ins memimm1:$imm, GPR:$rs1, GPR:$rd), "sb $rd, ${imm}(${rs1})">;
+def SH_V  : RM_STORE_V<0x9, (ins memimm2:$imm, GPR:$rs1, GPR:$rd), "sh $rd, ${imm}(${rs1})">;
+def SW_V  : RM_STORE_V<0xA, (ins memimm4:$imm, GPR:$rs1, GPR:$rd), "sw $rd, ${imm}(${rs1})">;
+def SD_V  : RM_STORE_V<0xB, (ins memimm8:$imm, GPR:$rs1, GPR:$rd), "sd $rd, ${imm}(${rs1})">;
 def CSRRW : RM_CSR<0, (outs GPR:$rd), (ins csr12:$csr, GPR:$rs1), "csrrw $rd, $csr, $rs1">;
 def CSRRS : RM_CSR<2, (outs GPR:$rd), (ins csr12:$csr, GPR:$rs1), "csrrs $rd, $csr, $rs1">;
 def CSRRC : RM_CSR<4, (outs GPR:$rd), (ins csr12:$csr, GPR:$rs1), "csrrc $rd, $csr, $rs1">;

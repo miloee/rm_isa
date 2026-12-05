@@ -180,6 +180,16 @@ class RM_LOAD<bits<4> funct4, dag outs, dag ins, string asmstr>
   let hasSideEffects = 0;
 }
 
+// Volatile loads/stores use the same encoding as ordinary loads/stores but
+// carry hasSideEffects=1 so the optimizer never moves, merges or removes them.
+// These are codegen-only instruction forms: RMMCInstLower maps them back to
+// the ordinary opcode before MC emission, so assembly/MC output is identical.
+class RM_LOAD_V<bits<4> funct4, dag outs, dag ins, string asmstr>
+    : RM_LOAD<funct4, outs, ins, asmstr> {
+  let hasSideEffects = 1;
+  let isCodeGenOnly = 1;
+}
+
 class RM_STORE<bits<4> funct4, dag ins, string asmstr>
     : InstRM<3, (outs), ins, asmstr> {
   // The rd field holds the value being stored: it is an input, not a def.
@@ -190,6 +200,12 @@ class RM_STORE<bits<4> funct4, dag ins, string asmstr>
   let Inst{15-4} = imm;
   let mayStore = 1;
   let hasSideEffects = 0;
+}
+
+class RM_STORE_V<bits<4> funct4, dag ins, string asmstr>
+    : RM_STORE<funct4, ins, asmstr> {
+  let hasSideEffects = 1;
+  let isCodeGenOnly = 1;
 }
 
 //===----------------------------------------------------------------------===//

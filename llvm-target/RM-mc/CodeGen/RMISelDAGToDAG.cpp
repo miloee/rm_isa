@@ -4,6 +4,7 @@
 #include "RMTargetMachine.h"
 #include "RMSubtarget.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
+#include "llvm/CodeGen/SelectionDAGNodes.h"
 #include "llvm/Support/MathExtras.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/IR/Intrinsics.h"
@@ -1118,6 +1119,20 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     } else {
       break;
     }
+    // Volatile loads must use the hasSideEffects=1 form so the optimizer
+    // cannot move, merge, or remove them.
+    if (cast<MemSDNode>(N)->isVolatile()) {
+      switch (Opc) {
+      case RM::LB: Opc = RM::LB_V; break;
+      case RM::LBU: Opc = RM::LBU_V; break;
+      case RM::LH: Opc = RM::LH_V; break;
+      case RM::LHU: Opc = RM::LHU_V; break;
+      case RM::LW: Opc = RM::LW_V; break;
+      case RM::LWU: Opc = RM::LWU_V; break;
+      case RM::LD: Opc = RM::LD_V; break;
+      default: break;
+      }
+    }
     int64_t NodeOff = 0;
     if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2)))
       NodeOff = C->getSExtValue();
@@ -1143,6 +1158,15 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     else if (MemVT == MVT::i16) Opc = RM::SH;
     else if (MemVT == MVT::i8) Opc = RM::SB;
     else break;
+    if (cast<MemSDNode>(N)->isVolatile()) {
+      switch (Opc) {
+      case RM::SB: Opc = RM::SB_V; break;
+      case RM::SH: Opc = RM::SH_V; break;
+      case RM::SW: Opc = RM::SW_V; break;
+      case RM::SD: Opc = RM::SD_V; break;
+      default: break;
+      }
+    }
     int64_t NodeOff = 0;
     if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(3)))
       NodeOff = C->getSExtValue();
