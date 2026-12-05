@@ -135,6 +135,10 @@ RMRedundantExtensionElim::computeFact(const MachineInstr &MI) const {
   case RM::ZEXT_H: return {ExtKind::Zero, 16};
   case RM::SEXT_B: return {ExtKind::Sign, 8};
   case RM::SEXT_H: return {ExtKind::Sign, 16};
+  // 比较结果恒为 0/1（i64 形式），已经满足 i32 的符号扩展规范形态。
+  case RM::SLT: case RM::SLTU: case RM::SLTI: case RM::SLTIU:
+  case RM::SEQZ: case RM::SNEZ:
+    return {ExtKind::Zero, 1};
   case RM::ANDI: {
     // rd = rs & sext(imm11)：掩码形如 2^n-1 时结果是零扩展到 n 位。
     if (MI.getNumOperands() < 3 || !MI.getOperand(2).isImm())
@@ -291,6 +295,16 @@ bool RMRedundantExtensionElim::runOnMachineFunction(MachineFunction &MF) {
         continue;
       if (MRI->use_empty(Dst))
         continue; // 死定义留给后面的 pass
+      // 源已经满足 i32 的符号扩展规范形态（0/1 的比较结果、或 sext32 生产者），
+      // 这条 sext.w 就是恒等，与消费者无关。
+      ExtFact SrcF = factOfReg(Src);
+      bool AlreadyCanonical =
+          (SrcF.Kind == ExtKind::Zero && SrcF.Width <= 31) ||
+          (SrcF.Kind == ExtKind::Sign && SrcF.Width == 32);
+      if (AlreadyCanonical) {
+        DeadSext.push_back(&MI);
+        continue;
+      }
       bool AllLow32 = true;
       for (MachineInstr &U : MRI->use_nodbg_instructions(Dst)) {
         if (!readsOnlyLow32(U, Dst)) {
