@@ -291,9 +291,28 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
                          DAG.getTargetConstant(ISD::SETNE, DL, MVT::i64), BB);
     }
     ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
+    SDValue LHS = Op.getOperand(2), RHS = Op.getOperand(3);
+    // 分支没有"立即数比较"形式，比较对象必须先物化到寄存器。SelectionDAG 会把
+    // x > 0 规范成 x >= 1（x < 0 规范成 x <= -1），于是每轮都要物化一个 1/0/-1。
+    // 用整数恒等式把 ±1 的边界常量折回 0，之后就能直接用编译器零寄存器 r63：
+    //   x >= 1  <=>  x > 0      x > -1  <=>  x >= 0
+    //   x <= -1 <=>  x < 0      x < 1   <=>  x <= 0
+    // （无符号的同理：x >=u 1 <=> x >u 0。）
+    auto IsConst = [](SDValue V, int64_t C) {
+      if (auto *CN = dyn_cast<ConstantSDNode>(V))
+        return CN->getSExtValue() == C;
+      return false;
+    };
+    if (IsConst(RHS, 1)) {
+      if (CC == ISD::SETGE) { CC = ISD::SETGT; RHS = DAG.getConstant(0, DL, RHS.getValueType()); }
+      else if (CC == ISD::SETLT) { CC = ISD::SETLE; RHS = DAG.getConstant(0, DL, RHS.getValueType()); }
+      else if (CC == ISD::SETUGE) { CC = ISD::SETUGT; RHS = DAG.getConstant(0, DL, RHS.getValueType()); }
+    } else if (IsConst(RHS, -1)) {
+      if (CC == ISD::SETGT) { CC = ISD::SETGE; RHS = DAG.getConstant(0, DL, RHS.getValueType()); }
+      else if (CC == ISD::SETLE) { CC = ISD::SETLT; RHS = DAG.getConstant(0, DL, RHS.getValueType()); }
+    }
     return DAG.getNode(RMISD::BR_CC, DL, MVT::Other, Op.getOperand(0),
-                       useZeroReg(Op.getOperand(2), DAG),
-                       useZeroReg(Op.getOperand(3), DAG),
+                       useZeroReg(LHS, DAG), useZeroReg(RHS, DAG),
                        DAG.getTargetConstant(CC, DL, MVT::i64),
                        Op.getOperand(4));
   }
