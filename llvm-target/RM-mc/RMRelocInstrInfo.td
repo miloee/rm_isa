@@ -20,8 +20,21 @@ def ptraddr : Operand<iPTR> { let ParserMatchClass = ImmAsmOperand; }
 
 // CodeGen pseudo, expanded by RMAsmPrinter::emitInstruction into the four
 // instructions above.  Size = 16 so frame/scheduling estimates are correct.
+//
+// hasSideEffects = 0 是热循环的关键：地址物化是纯粹的"常量计算"（auipc + 3x
+// addi 都只读 PC/自身，无内存/系统副作用）。不显式置 0 时，RM_Pseudo 的
+// hasSideEffects 未定义，TableGen 的 guessInstructionProperties（RM 仍开着）
+// 会保守地把它当成有副作用 —— MachineLICM 的 isSafeToMove 直接返回 false，
+// 于是循环里每个基本块每轮都要重新物化一次 4 条指令。Dhrystone main 的
+// 循环体每轮重复物化 ~7 次（28 条指令/轮），这是 main 相对 RV64GC 多出
+// 56 条/轮的最大单一来源。
+//
+// 安全性：LA_CG 只 def 一个 GPR、只读符号立即数，不读/写内存，可安全地
+// 提升、调度、DCE；重定位是整条伪指令级别（AsmPrinter 一次性展开成相邻的
+// auipc+3xaddi），所以移动伪指令本身不会破坏"四条必须相邻"的约束。
 def LA_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
   let Size = 16;
+  let hasSideEffects = 0;
 }
 
 // Assembler pseudo, expanded by RMAsmParser::emitLa.
