@@ -12,6 +12,7 @@ add_llvm_component_library(LLVMRMCodeGen
   RMISelDAGToDAG.cpp
   RMISelLowering.cpp
   RMMCInstLower.cpp
+  RMRedundantExtensionElim.cpp
   RMRegisterInfo.cpp
   RMSubtarget.cpp
   RMTargetMachine.cpp

@@ -1,6 +1,7 @@
 //===- RMTargetMachine.cpp - RM Target Machine -------------*- C++ -*-===//
 #include "RMTargetMachine.h"
 #include "RMMachineFunctionInfo.h"
+#include "RMRedundantExtensionElim.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
 #include "llvm/Target/TargetMachine.h"
 #include "RM.h"
@@ -63,6 +64,13 @@ public:
   bool addInstSelector() override {
     addPass(createRMISelDag(getTM<RMTargetMachine>(), getOptLevel()));
     return false;
+  }
+
+  // 寄存器分配前（机器函数仍是 SSA）删掉冗余的 i8/i16 扩展指令。
+  // 这类冗余来自 PHI 携带的窄值：DAG 层看到的是 CopyFromReg，无法证明高位
+  // 已为零，但在机器 SSA 里可以看到定义点（lbu/lhu/zext...）。
+  void addPreRegAlloc() override {
+    addPass(createRMRedundantExtensionElimPass());
   }
 
   // 把 C11 atomics 展开成 libatomic 风格调用（见 RMISelLowering.h 的
