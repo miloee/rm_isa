@@ -71,6 +71,13 @@ public:
   // 重定位问题（绝对地址表需要 .rodata 里引用 .text 的 .LBB 临时符号）。
   unsigned getJumpTableEncoding() const override;
 
+  // RM 访存只有 "基址 + 按访问宽度缩放的 12 位立即数"；基址+变址要先算一条
+  // add，所以不能像默认 TTI 那样把 Scale==1 的 r+r 当成合法（免费）寻址，
+  // 否则 LSR 会把指针增量改写成 base+index，循环体里白白多一条 add。
+  bool isLegalAddressingMode(const DataLayout &DL, const AddrMode &AM,
+                             Type *Ty, unsigned AS,
+                             Instruction *I = nullptr) const override;
+
   bool isFPImmLegal(const APFloat &Imm, EVT VT,
                     bool ForCodeSize) const override;
 

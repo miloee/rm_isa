@@ -291,6 +291,28 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   }
 }
 
+bool RMTargetLowering::isLegalAddressingMode(const DataLayout &DL,
+                                               const AddrMode &AM, Type *Ty,
+                                               unsigned AS,
+                                               Instruction *I) const {
+  // 没有绝对地址访存，必须有基址寄存器。
+  if (AM.BaseGV || !AM.HasBaseReg)
+    return false;
+  // 不支持可伸缩偏移（向量）。
+  if (AM.ScalableOffset)
+    return false;
+  // 有变址寄存器就要额外一条 add：不算合法（免费）寻址。
+  if (AM.Scale != 0)
+    return false;
+  // 立即数按访问宽度缩放（lb x1 / lh x2 / lw x4 / ld x8），
+  // 12 位有符号、必须按宽度对齐。
+  int64_t Size = (int64_t)DL.getTypeAllocSize(Ty);
+  if (Size <= 0)
+    Size = 1;
+  int64_t Max = 2047 * Size;
+  return AM.BaseOffs % Size == 0 && AM.BaseOffs >= -Max && AM.BaseOffs <= Max;
+}
+
 SDValue RMTargetLowering::LowerReturn(
     SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,
     const SmallVectorImpl<ISD::OutputArg> &Outs,
