@@ -141,17 +141,17 @@ def FENCE_I : RM_SYS<2, 4, "fence.i">;
 def PAUSE : RM_SYS<2, 5, "pause">;
 def RDCYCLE : RM_SYS<2, 6, "rdcycle">;
 def RDTIME : RM_SYS<2, 7, "rdtime">;
-def LBX : RM_R3<0, 0x60, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lbx $rd, $rs1, $rs2">;
-def LBUX : RM_R3<0, 0x61, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lbux $rd, $rs1, $rs2">;
-def LHX : RM_R3<0, 0x62, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lhx $rd, $rs1, $rs2">;
-def LHUX : RM_R3<0, 0x63, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lhux $rd, $rs1, $rs2">;
-def LWX : RM_R3<0, 0x64, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lwx $rd, $rs1, $rs2">;
-def LWUX : RM_R3<0, 0x65, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lwux $rd, $rs1, $rs2">;
-def LDX : RM_R3<0, 0x66, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "ldx $rd, $rs1, $rs2">;
-def SBX : RM_R3<0, 0x67, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sbx $rd, $rs1, $rs2">;
-def SHX : RM_R3<0, 0x68, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "shx $rd, $rs1, $rs2">;
-def SWX : RM_R3<0, 0x69, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "swx $rd, $rs1, $rs2">;
-def SDX : RM_R3<0, 0x6A, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sdx $rd, $rs1, $rs2">;
+def LBX : RM_R3Load<0, 0x60, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lbx $rd, $rs1, $rs2">;
+def LBUX : RM_R3Load<0, 0x61, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lbux $rd, $rs1, $rs2">;
+def LHX : RM_R3Load<0, 0x62, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lhx $rd, $rs1, $rs2">;
+def LHUX : RM_R3Load<0, 0x63, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lhux $rd, $rs1, $rs2">;
+def LWX : RM_R3Load<0, 0x64, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lwx $rd, $rs1, $rs2">;
+def LWUX : RM_R3Load<0, 0x65, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lwux $rd, $rs1, $rs2">;
+def LDX : RM_R3Load<0, 0x66, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "ldx $rd, $rs1, $rs2">;
+def SBX : RM_R3Store<0, 0x67, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sbx $rd, $rs1, $rs2">;
+def SHX : RM_R3Store<0, 0x68, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "shx $rd, $rs1, $rs2">;
+def SWX : RM_R3Store<0, 0x69, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "swx $rd, $rs1, $rs2">;
+def SDX : RM_R3Store<0, 0x6A, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sdx $rd, $rs1, $rs2">;
 // atomic RMW：读改写，带内存副作用（atomic 节点需要 chain）。
 let mayLoad = 1, mayStore = 1 in {
 def AMOADD_D : RM_R3Mem<0, 0x80, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.d $rd, $rs2, (${rs1})">;

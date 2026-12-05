@@ -219,7 +219,8 @@ for i in range(len(words) - 2):
         lo += sext((w2 >> 4) & 0x7FF, 11)
     elif is_bseti(w2) and rd(w2) == d and rs1(w2) == d and bseti_bit(w2) == 10:
         # lo == 2047 case: addi 1023 ; bseti rd, rd, 10  => +1024
-        lo += 1023 + (1 << 10)
+        # w1 已是 +1023，bseti bit10 只需再加 +1024
+        lo += (1 << 10)
     else:
         continue
     v = (hi << 12) + lo

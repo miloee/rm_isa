@@ -20,7 +20,7 @@ def RMBrCC : SDNode<"RMISD::BR_CC", SDT_RMBrCC, [SDNPHasChain]>;
 
 // 符号地址物化（M4）：操作数 = TargetGlobalAddress，结果 = i64 指针值。
 // ISel 把它变成 LA_CG 机器伪指令，由 RMAsmPrinter 展开成
-// auipc + 3 x addi（4 条指令、16 字节、一个 R_RM_PCREL_ADDR 重定位）。
+// auipc + 2 x addi（3 条指令、12 字节、一个 R_RM_PCREL_ADDR 重定位）。
 def SDT_RMAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
 def RMAddr : SDNode<"RMISD::ADDR", SDT_RMAddr>;
 

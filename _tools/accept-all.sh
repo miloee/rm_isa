@@ -43,6 +43,8 @@ echo '--- M5: 差分测试 / 调试信息 / 生产化'
 run 'M5 C suite -O0' bash _tools/m5-c-suite.sh
 run 'M5 C suite -O2' bash _tools/m5-c-suite-opt.sh
 run 'M5 random diff' python3 _tools/m5-random-diff.py 20 20261204
+run 'M5 uint'       bash _tools/uint-check.sh
+run 'M5 i32 ops'    bash _tools/i32-ops-check.sh
 run 'M5 DWARF'       bash _tools/m5-dwarf-accept.sh
 run 'M5 CFI/.eh_frame' bash _tools/m5-cfi-accept.sh
 run 'M5 jump-table'  bash _tools/m5-jumpswitch.sh

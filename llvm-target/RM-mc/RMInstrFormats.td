@@ -69,6 +69,21 @@ class RM_R3Mem<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
   let hasSideEffects = 1;
 }
 
+// 索引访存：编码与 RM_R3 相同，但确实访问内存。必须在 TableGen 里声明
+// mayLoad/mayStore——否则 hasSideEffects=0 + 没有任何内存标记会让 LLVM 把它们
+// 当成纯 ALU：MachineLICM 可把 load 提出循环、machine CSE 可合并两次 load、
+// 调度器可把它们越过 store 重排。AMO/CAS 另有 RM_R3Mem（读写 + 有副作用）。
+class RM_R3Load<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
+                string asmstr>
+    : RM_R3<cls, funct8, flags, outs, ins, asmstr> {
+  let mayLoad = 1;
+}
+class RM_R3Store<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
+                 string asmstr>
+    : RM_R3<cls, funct8, flags, outs, ins, asmstr> {
+  let mayStore = 1;
+}
+
 // Two-operand form (rs2 field forced to 0): unary, fp compare, fcvt, ...
 class RM_R2<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
             string asmstr>

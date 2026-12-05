@@ -52,7 +52,7 @@ pseudo/alias: 31/31 pass
 - 重定位类型：`llvm/include/llvm/BinaryFormat/ELFRelocs/RM.def`
   （PCREL_12/21/15、32/64、ADDR、PCREL_ADDR）；对象文件为 ELF64 小端 RELA，
   `e_machine = EM_RM = 0x4D52`。
-- 符号地址物化：`auipc rd, hi` + 3×`addi`（16 字节），一个 `R_RM_PCREL_ADDR`
+- 符号地址物化：`auipc rd, hi` + 3×`addi`（12 字节），一个 `R_RM_PCREL_ADDR`
   重定位由 lld 一次性补丁四条指令的立即数字段；汇编器提供 `la rd, symbol`，
   CodeGen 用 `LA_CG` 伪指令走同一序列。
 - lld：新增 `lld/ELF/Arch/RM.cpp`（静态链接 target），`-m elf64rm` 或从

@@ -10,7 +10,7 @@ RMSIM=$ROOT/RM-Tools/sim/rmsim
 mkdir -p "$D"
 gcc -O2 "$ROOT/RM-Compiler/tests/c/t9_switch.c" -o "$D/native"
 "$CLANG" -O2 -fno-builtin -S -emit-llvm "$ROOT/RM-Compiler/tests/c/t9_switch.c" -o "$D/t9.ll"
-"$BIN/llc" -mtriple=rm -O0 -filetype=obj "$D/t9.ll" -o "$D/t9.o"
+"$BIN/llc" -mtriple=rm -O2 -verify-machineinstrs -filetype=obj "$D/t9.ll" -o "$D/t9.o"
 printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  ecall\n' > "$D/start.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/start.s" -o "$D/start.o"
 "$BIN/ld.lld" -m elf64rm -e _start -o "$D/t9.elf" "$D/start.o" "$D/t9.o"
