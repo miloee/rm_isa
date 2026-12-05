@@ -302,6 +302,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     MVT DstVT = N->getSimpleValueType(0);
     if (DstVT != MVT::i64 || SrcVT != MVT::i32)
       Fail("zero extend shape");
+    // 源已知零扩展到 32 位以内（高 32 位本来就是 0）时 zext 是恒等：寄存器
+    // 里已经是零扩展形态。CoreMark crc16 的 (zext (and x,255)) 就属于这种。
+    if (rmIsKnownZeroExtended(N->getOperand(0), 32)) {
+      ReplaceNode(N, N->getOperand(0).getNode());
+      return;
+    }
     SDValue Sh = CurDAG->getTargetConstant(32, DL, MVT::i64);
     SDValue Ops[] = {N->getOperand(0), Sh};
     SDValue L =
@@ -876,6 +882,15 @@ void RMDAGToDAGISel::Select(SDNode *N) {
             if (ZE.getOpcode() == ISD::ZERO_EXTEND &&
                 ZE.getOperand(0).getValueType() == MVT::i32) {
               SDValue X = ZE.getOperand(0);
+              // 源已经零扩展（高 32 位为 0）时不需要 slli 32 清高位，
+              // (zext x) << k 直接就是 x << k 一条。
+              if (rmIsKnownZeroExtended(X, 32)) {
+                ReplaceNode(N, CurDAG->getMachineNode(
+                                   RM::SLLI, DL, MVT::i64,
+                                   {X, CurDAG->getTargetConstant(Amt, DL,
+                                                                 MVT::i64)}));
+                return;
+              }
               SDValue Sh32 = CurDAG->getTargetConstant(32, DL, MVT::i64);
               SDValue T = SDValue(CurDAG->getMachineNode(
                                       RM::SLLI, DL, MVT::i64, {X, Sh32}), 0);
@@ -916,6 +931,48 @@ void RMDAGToDAGISel::Select(SDNode *N) {
           SDValue Ops2[] = {T, Z};
           ReplaceNode(N, CurDAG->getMachineNode(RM::ADDIW, DL, VT, Ops2));
           return;
+        }
+        // 位域提取的对称形式：(X & M) >>u32 C == (X >>u64 C) & (M >> C)。
+        // M 的最高位不超过 bit31 时，64 位逻辑右移从 X 的符号扩展高位带进来
+        // 的位全部落在掩码之外；结果 < 2^popcount(M>>C) <= 1024 非负，天然是
+        // i32 的符号扩展规范形态。crc16/crcu16 的 `lshr i16 (x ^ crc), 8` 被
+        // 合法化成 (and X, 0xFF00) >> 8（0xFF00 还要 lu12i+addi 物化），这个
+        // 融合把它变成 srli + zext.b 两条（原来 5 条）。
+        if (OpcN == ISD::SRL) {
+          SDValue Src = N->getOperand(0);
+          if (Src.getOpcode() == ISD::AND && Src.getNumOperands() == 2) {
+            auto *CM = dyn_cast<ConstantSDNode>(Src.getOperand(1));
+            SDValue A0 = Src.getOperand(0);
+            if (!CM) {
+              CM = dyn_cast<ConstantSDNode>(Src.getOperand(0));
+              A0 = Src.getOperand(1);
+            }
+            if (CM) {
+              uint64_t M = CM->getZExtValue();
+              uint64_t Mask = M >> Amt;
+              unsigned MBits = M ? (64 - llvm::countl_zero(M)) : 0;
+              if (M && MBits <= 32 && Mask && Mask <= 1023) {
+                SDValue S = SDValue(CurDAG->getMachineNode(
+                                        RM::SRLI, DL, MVT::i64, {A0, A}), 0);
+                if (Mask == 255) {
+                  ReplaceNode(N,
+                              CurDAG->getMachineNode(RM::ZEXT_B, DL, VT, S));
+                  return;
+                }
+                SDValue Mv = CurDAG->getTargetConstant(Mask, DL, MVT::i64);
+                ReplaceNode(N,
+                            CurDAG->getMachineNode(RM::ANDI, DL, VT, {S, Mv}));
+                return;
+              }
+            }
+          }
+          // 操作数已知零扩展到 32 位以内（例如 lhu 的结果）：64 位逻辑右移
+          // 不会从高位带进任何符号垃圾，一条 srli 就是完整的 i32 逻辑右移。
+          if (rmIsKnownZeroExtended(N->getOperand(0), 32)) {
+            SDValue Ops[] = {Op0, A};
+            ReplaceNode(N, CurDAG->getMachineNode(RM::SRLI, DL, VT, Ops));
+            return;
+          }
         }
         SDValue Sh32 = CurDAG->getTargetConstant(32, DL, MVT::i64);
         SDValue Ops[] = {Op0, Sh32};
@@ -1048,7 +1105,7 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     } else if (MemVT == MVT::i16) {
       // sext 载入用 lh；zext 与 anyext 都用 lhu（与 RISC-V "prefer unsigned"
       // 一致）：lhu 把高位定为零，DAG 层就能证明 zext 掩码多余
-      // （见 isKnownZeroExtended / PerformDAGCombine）。anyext 的高位本无定义，
+      // （见 rmIsKnownZeroExtended / PerformDAGCombine）。anyext 的高位本无定义，
       // 选零扩展是合法细化，且 0..65535 在寄存器里就是规范形态。
       Opc = (LN->getExtensionType() == ISD::SEXTLOAD) ? RM::LH : RM::LHU;
     } else if (MemVT == MVT::i8) {

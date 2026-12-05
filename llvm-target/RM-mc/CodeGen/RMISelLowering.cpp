@@ -147,7 +147,7 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
 // 也选 lbu/lhu（与 RISC-V 后端的 "prefer unsigned" 一致），因此一个 i8/i16
 // 载入在寄存器里恒为 0..255 / 0..65535。据此可以证明某些值的高位为零，
 // 从而删掉合法化生成的 zext 掩码 (and X, 2^N-1)。
-static bool isKnownZeroExtended(SDValue V, unsigned Bits, unsigned Depth = 0) {
+bool llvm::rmIsKnownZeroExtended(SDValue V, unsigned Bits, unsigned Depth) {
   if (Depth > 8)
     return false;
   if (auto *C = dyn_cast<ConstantSDNode>(V))
@@ -157,11 +157,33 @@ static bool isKnownZeroExtended(SDValue V, unsigned Bits, unsigned Depth = 0) {
     auto *C = dyn_cast<ConstantSDNode>(V.getOperand(1));
     if (!C)
       C = dyn_cast<ConstantSDNode>(V.getOperand(0));
+    if (C) {
+      APInt M = C->getAPIntValue();
+      if (M.getActiveBits() <= Bits && M.isMask())
+        return true;
+    }
+    // 与任意值相与只会清位：有一侧已知 < 2^Bits 就够。
+    return rmIsKnownZeroExtended(V.getOperand(0), Bits, Depth + 1) ||
+           rmIsKnownZeroExtended(V.getOperand(1), Bits, Depth + 1);
+  }
+  case ISD::XOR:
+  case ISD::OR:
+    // 两侧都 < 2^Bits 时按位运算的高位仍然全零。
+    return rmIsKnownZeroExtended(V.getOperand(0), Bits, Depth + 1) &&
+           rmIsKnownZeroExtended(V.getOperand(1), Bits, Depth + 1);
+  case ISD::SRL: {
+    // i32 的逻辑右移结果最高位为零，寄存器里就是零扩展形态：
+    // (u32)X >> Sh < 2^(32-Sh)。（i64 不做此推理，Bits 语义以 32 位为准。）
+    if (V.getValueType() != MVT::i32)
+      return false;
+    auto *C = dyn_cast<ConstantSDNode>(V.getOperand(1));
     if (!C)
       return false;
-    APInt M = C->getAPIntValue();
-    return M.getActiveBits() <= Bits && M.isMask();
+    unsigned Sh = C->getZExtValue();
+    return Sh >= 1 && Sh <= 31 && 32 - Sh <= Bits;
   }
+  case ISD::SETCC:
+    return 1 <= Bits;
   case ISD::ZERO_EXTEND:
     return V.getOperand(0).getValueType().getSizeInBits() <= Bits;
   case ISD::AssertZext: {
@@ -178,8 +200,8 @@ static bool isKnownZeroExtended(SDValue V, unsigned Bits, unsigned Depth = 0) {
            LN->getExtensionType() == ISD::EXTLOAD;
   }
   case ISD::SELECT:
-    return isKnownZeroExtended(V.getOperand(1), Bits, Depth + 1) &&
-           isKnownZeroExtended(V.getOperand(2), Bits, Depth + 1);
+    return rmIsKnownZeroExtended(V.getOperand(1), Bits, Depth + 1) &&
+           rmIsKnownZeroExtended(V.getOperand(2), Bits, Depth + 1);
   default:
     return false;
   }
@@ -199,7 +221,7 @@ SDValue RMTargetLowering::PerformDAGCombine(SDNode *N,
     if (C) {
       const APInt &M = C->getAPIntValue();
       if (M.isMask() && M.getActiveBits() <= 32 &&
-          isKnownZeroExtended(X, M.getActiveBits()))
+          rmIsKnownZeroExtended(X, M.getActiveBits()))
         return X;
     }
   }

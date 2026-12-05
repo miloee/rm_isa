@@ -13,12 +13,17 @@
 namespace llvm {
 class RMSubtarget;
 
+// 值 V 已知零扩展到 Bits 位（V < 2^Bits）时为真。定义在 RMISelLowering.cpp，
+// 选择器（RMISelDAGToDAG）复用同一份推理：zext/零扩展掩码可以据此删掉。
+bool rmIsKnownZeroExtended(SDValue V, unsigned Bits, unsigned Depth = 0);
+
 class RMTargetLowering : public TargetLowering {
 public:
   RMTargetLowering(const TargetMachine &TM, const RMSubtarget &STI);
 
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
   SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
+
   // 单核模拟器：把所有 C11 atomics 在 IR 级展开成非原子操作
   // （AtomicExpand 的 NotAtomic 路径：普通 load/store、load-op-store、
   // cmpxchg -> load/cmp/store）。多核场景应改为 AMO/fence 或 libatomic 调用，
