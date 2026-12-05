@@ -729,6 +729,60 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       }
       if (C) {
         uint64_t M = C->getZExtValue();
+        // 融合 (and (srl (shl X, 32), 32+C), M) -> (srl X, C) & M。
+        // i32 的 lshr 被合法化成 ((X<<32)>>(32+C)) 的 64 位移位对；只要掩码 M
+        // 的最高位低于 32-C，64 位逻辑右移从 X 高位（符号位）带进来的位一定
+        // 落在掩码之外，可以直接对原始 64 位值右移。CoreMark matrix_test 的
+        // bit_extract 就是这种形状，每条从 4 条指令降到 2 条。
+        // 融合 (and (srl X, C), M) -> ((srl64 X, C) & M)。
+        // 后端把 i32 值以"64 位符号扩展形态"存放，i32 的 lshr 被选择器展开成
+        // (X<<32)>>(32+C) 两条（零扩展后再右移）。只要掩码 M 的最高位低于
+        // 32-C，64 位逻辑右移从 X 高位（符号位）带进来的那些位一定落在掩码之外，
+        // 所以可以直接对 X 右移 C 再与 M —— 2 条指令，比 3~4 条便宜。
+        // 这也自动覆盖了 DAG 里已经是移位对形态（SRL(SHL(X,32),32+C)）的情况。
+        auto GetShiftConst = [](SDValue V, uint64_t &Out) -> bool {
+          if (auto *C = dyn_cast<ConstantSDNode>(V.getNode())) {
+            Out = C->getZExtValue();
+            return true;
+          }
+          return false;
+        };
+        {
+          SDValue X;
+          uint64_t C = 0;
+          bool Matched = false;
+          if (L.getOpcode() == ISD::SRL && L.getNumOperands() == 2 &&
+              GetShiftConst(L.getOperand(1), C)) {
+            X = L.getOperand(0);
+            // 若 DAG 已经是 (X<<32)>>(32+C) 的移位对，剥掉内层左移。
+            if (C >= 33 && C <= 63 && X.getOpcode() == ISD::SHL &&
+                X.getNumOperands() == 2) {
+              uint64_t Sh = 0;
+              if (GetShiftConst(X.getOperand(1), Sh) && Sh == 32) {
+                X = X.getOperand(0);
+                C -= 32;
+              }
+            }
+            Matched = (C >= 1 && C <= 31);
+          }
+          unsigned Mbits = M ? (64 - llvm::countl_zero(M)) : 0;
+          // ANDI 的立即数是 11 位有符号（装得下 0..1023）；更大的掩码留给下面
+          // 的通用路径处理，别在这里物化常量。
+          if (Matched && C >= 1 && C <= 31 && M != 0 && M <= 1023 &&
+              Mbits + C <= 32) {
+            SDValue ShC = CurDAG->getTargetConstant(C, DL, MVT::i64);
+            SDValue S = SDValue(
+                CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64, {X, ShC}), 0);
+            if (M == 255) {
+              ReplaceNode(N, CurDAG->getMachineNode(RM::ZEXT_B, DL, VT, S));
+              return;
+            }
+            SDValue Mv = CurDAG->getTargetConstant(M, DL, MVT::i64);
+            ReplaceNode(N,
+                        CurDAG->getMachineNode(RM::ANDI, DL, VT, {S, Mv}));
+            return;
+          }
+        }
         if (M != 0 && M != ~0ULL && (M & (M + 1)) == 0) {
           unsigned Nbits = 64 - llvm::countl_zero(M);
           if (Nbits >= 1 && Nbits < 64 && (!Is32 || Nbits < 32)) {
@@ -742,14 +796,18 @@ void RMDAGToDAGISel::Select(SDNode *N) {
                   N, CurDAG->getMachineNode(RM::ZEXT_H, DL, VT, L));
               return;
             }
-            unsigned Sh = 64 - Nbits;
-            SDValue Shamt = CurDAG->getTargetConstant(Sh, DL, MVT::i64);
-            SDValue T = SDValue(
-                CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, {L, Shamt}), 0);
-            SDValue Z = SDValue(
-                CurDAG->getMachineNode(RM::SRLI, DL, VT, {T, Shamt}), 0);
-            ReplaceNode(N, Z.getNode());
-            return;
+            // 立即数装得下的掩码（<= 1023）直接用一条 ANDI，比 slli+srli 少一条。
+            // 只有大掩码（例如 0xFFFFFFFF / 0x3FFFFFFF）才值得用移位对实现。
+            if (M > 1023) {
+              unsigned Sh = 64 - Nbits;
+              SDValue Shamt = CurDAG->getTargetConstant(Sh, DL, MVT::i64);
+              SDValue T = SDValue(
+                  CurDAG->getMachineNode(RM::SLLI, DL, MVT::i64, {L, Shamt}), 0);
+              SDValue Z = SDValue(
+                  CurDAG->getMachineNode(RM::SRLI, DL, VT, {T, Shamt}), 0);
+              ReplaceNode(N, Z.getNode());
+              return;
+            }
           }
         }
       }
