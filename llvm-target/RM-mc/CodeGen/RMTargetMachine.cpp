@@ -1,6 +1,7 @@
 //===- RMTargetMachine.cpp - RM Target Machine -------------*- C++ -*-===//
 #include "RMTargetMachine.h"
 #include "RMMachineFunctionInfo.h"
+#include "RMPreCoalesceSink.h"
 #include "RMRedundantExtensionElim.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
 #include "llvm/Target/TargetMachine.h"
@@ -69,8 +70,13 @@ public:
   // 寄存器分配前（机器函数仍是 SSA）删掉冗余的 i8/i16 扩展指令。
   // 这类冗余来自 PHI 携带的窄值：DAG 层看到的是 CopyFromReg，无法证明高位
   // 已为零，但在机器 SSA 里可以看到定义点（lbu/lhu/zext...）。
+  //
+  // 另外在 PHI elimination 之前把"单 use 的纯 ALU 定义"沉到它的 phi 回边/
+  // COPY 使用者旁边：这样 RegisterCoalescer 才能把它合并成 in-place 更新
+  // （见 RMPreCoalesceSink.cpp 里 strcmp 循环的例子）。
   void addPreRegAlloc() override {
     addPass(createRMRedundantExtensionElimPass());
+    addPass(createRMPreCoalesceSinkPass());
   }
 
   // 把 C11 atomics 展开成 libatomic 风格调用（见 RMISelLowering.h 的
