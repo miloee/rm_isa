@@ -60,6 +60,41 @@ static ExtFact meetFacts(ExtFact A, ExtFact B) {
   return ExtFact{};
 }
 
+// "ADDIW rd, rs, 0"（i32 的 sext.w）只被"只关心低 32 位"的消费者使用时是
+// 冗余的：W 形式 ALU 指令自己会把结果规范化成 sext32，窄存储只写低 8/16/32
+// 位，zext/sext.b/h 也只看低位。返回 true 表示 R 在这个指令里只以"低 32 位"
+// 的身份被读。注意 SW/SH/SB 的基址操作数需要完整 64 位，不能算。
+static bool readsOnlyLow32(const MachineInstr &MI, Register R) {
+  // 允许的操作数下标（rs1 / rs2 都只看低 32 位的二元 W 指令；窄存储只写低位的
+  // 值操作数；zext/sext.b/h 只看低 8/16 位）。SW/SH/SB 的操作数 1 是基址，
+  // 需要完整 64 位，不能出现在这里。
+  unsigned Lo = 0, Hi = 0;
+  switch (MI.getOpcode()) {
+  case RM::ADDW: case RM::SUBW: case RM::MULW: case RM::SLLW:
+  case RM::SRLW: case RM::SRAW: case RM::DIVW: case RM::DIVUW:
+  case RM::REMW: case RM::REMUW:
+    Lo = 1; Hi = 2;
+    break;
+  case RM::ADDIW:
+    Lo = 1; Hi = 1;
+    break;
+  case RM::SW: case RM::SH: case RM::SB:
+    Lo = 2; Hi = 2;
+    break;
+  case RM::ZEXT_B: case RM::ZEXT_H: case RM::SEXT_B: case RM::SEXT_H:
+    Lo = 1; Hi = 1;
+    break;
+  default:
+    return false;
+  }
+  for (unsigned I = 0; I < MI.getNumOperands(); ++I) {
+    const MachineOperand &MO = MI.getOperand(I);
+    if (MO.isReg() && MO.getReg() == R && MO.isUse())
+      return I >= Lo && I <= Hi;
+  }
+  return true;
+}
+
 class RMRedundantExtensionElim : public MachineFunctionPass {
 public:
   static char ID;
@@ -222,9 +257,6 @@ bool RMRedundantExtensionElim::runOnMachineFunction(MachineFunction &MF) {
     }
   }
 
-  if (Dead.empty())
-    return false;
-
   // 关键：replaceRegWith 只改寄存器号，不会维护 kill 标志。被删扩展的源寄存器
   // 可能因此被标成"本块内最后一次使用"，而它后面（其它块）还有使用——机器
   // 校验器会报 "Virtual register killed in block, but needed live out"，寄存器
@@ -242,7 +274,46 @@ bool RMRedundantExtensionElim::runOnMachineFunction(MachineFunction &MF) {
   }
   for (Register R : Touched)
     MRI->clearKillFlags(R);
-  return true;
+
+  // 第二阶段：消掉只喂给"低 32 位消费者"的 ADDIW rd, rs, 0。
+  // matrix_test 的矩阵下标链 (trunc i64 -> i32) 后接 addw 是典型形态。
+  // 必须在第一阶段删完扩展指令之后做：那时使用集合才是最终的。
+  SmallVector<MachineInstr *, 16> DeadSext;
+  for (MachineBasicBlock &MBB : MF) {
+    for (MachineInstr &MI : MBB) {
+      if (MI.getOpcode() != RM::ADDIW || MI.getNumOperands() < 3)
+        continue;
+      if (!MI.getOperand(2).isImm() || MI.getOperand(2).getImm() != 0)
+        continue;
+      Register Dst = MI.getOperand(0).getReg();
+      Register Src = MI.getOperand(1).getReg();
+      if (!Dst.isVirtual() || !Src.isVirtual())
+        continue;
+      if (MRI->use_empty(Dst))
+        continue; // 死定义留给后面的 pass
+      bool AllLow32 = true;
+      for (MachineInstr &U : MRI->use_nodbg_instructions(Dst)) {
+        if (!readsOnlyLow32(U, Dst)) {
+          AllLow32 = false;
+          break;
+        }
+      }
+      if (AllLow32)
+        DeadSext.push_back(&MI);
+    }
+  }
+  Touched.clear();
+  for (MachineInstr *MI : DeadSext) {
+    Register Dst = MI->getOperand(0).getReg();
+    Register Src = MI->getOperand(1).getReg();
+    MRI->replaceRegWith(Dst, Src);
+    if (!is_contained(Touched, Src))
+      Touched.push_back(Src);
+    MI->eraseFromParent();
+  }
+  for (Register R : Touched)
+    MRI->clearKillFlags(R);
+  return !Dead.empty() || !DeadSext.empty();
 }
 
 FunctionPass *llvm::createRMRedundantExtensionElimPass() {
