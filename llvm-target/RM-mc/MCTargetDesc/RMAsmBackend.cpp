@@ -6,9 +6,15 @@
 //   JAL       off21[24:4] = disp / 4
 //   JALR      imm15[18:4] = disp
 //
-//   auipc/lu12i + 3 x addi address materialisation (16 bytes):
+//   auipc/lu12i + 2 x addi address materialisation (12 bytes):
 //     auipc|lu12i imm18[21:4] = hi = (V + 2048) >> 12
-//     addi imm11[14:4] at +4/+8/+12 = lo1/lo2/lo3 of lo = V - (hi << 12)
+//     addi imm11[14:4] at +4/+8 = lo1/lo2 of lo = V - (hi << 12) in [-2048, 2047]
+//     (lo == 2047 is encoded as addi 1023 + bseti rd, rd, 10 because the
+//      two-chunk sum of 11-bit signed addends only reaches [-2048, 2046])
+//
+// The patch is exactly 12 bytes: applying the old 16-byte form to a 12-byte
+// sequence overwrote bits[14:4] (the scaled imm12) of the *following*
+// instruction, which silently zeroed a spill slot offset in the object file.
 //
 // Absolute symbols are always relocated by the linker; PC-relative references
 // to same-section local symbols can be resolved by the assembler because their
@@ -38,17 +44,27 @@ static void patchImm(uint8_t *Data, uint32_t Mask, uint32_t Value) {
   support::endian::write32le(Data, Inst);
 }
 
-// Patch one 16-byte address materialisation sequence with the value V.
+// Patch one 12-byte address materialisation sequence with the value V.
+// lo = V - (hi << 12) is in [-2048, 2047]; two 11-bit signed addends cover
+// [-2048, 2046], so the single missing residual 2047 is emitted as
+//   addi rd, rd, 1023 ; bseti rd, rd, 10
+// rd's low 12 bits are zero after lu12i/auipc and become 0x3FF after the addi,
+// so bit 10 is clear and the bseti sets it without carrying into bit 12.
 static void patchAddrSeq(uint8_t *Data, int64_t V) {
+  constexpr uint32_t BSETI_FUNCT8 = 0x36; // class 0, rd |= 1 << imm6
   int64_t Hi = (V + 2048) >> 12;
   int64_t Lo = V - (Hi << 12);
-  int64_t Lo1 = Lo / 3;
-  int64_t Lo2 = (Lo - Lo1) / 2;
-  int64_t Lo3 = Lo - Lo1 - Lo2;
   patchImm(Data, 0x3FFFF, static_cast<uint32_t>(Hi));
+  if (Lo == 2047) {
+    patchImm(Data + 4, 0x7FF, 1023);
+    uint32_t Rd = (support::endian::read32le(Data + 8) >> 26) & 0x3F;
+    support::endian::write32le(
+        Data + 8, (Rd << 26) | (Rd << 20) | (10u << 14) | (BSETI_FUNCT8 << 6));
+    return;
+  }
+  int64_t Lo1 = Lo / 2;
   patchImm(Data + 4, 0x7FF, static_cast<uint32_t>(Lo1));
-  patchImm(Data + 8, 0x7FF, static_cast<uint32_t>(Lo2));
-  patchImm(Data + 12, 0x7FF, static_cast<uint32_t>(Lo3));
+  patchImm(Data + 8, 0x7FF, static_cast<uint32_t>(Lo - Lo1));
 }
 
 class RMAsmBackend : public MCAsmBackend {

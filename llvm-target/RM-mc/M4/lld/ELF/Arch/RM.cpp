@@ -15,13 +15,15 @@
 //
 //   R_RM_PCREL_12/21/15  PC-relative control transfers (disp or disp/4)
 //   R_RM_32 / R_RM_64    absolute data words
-//   R_RM_ADDR            lu12i + 3 x addi absolute address materialisation
-//   R_RM_PCREL_ADDR      auipc + 3 x addi PC-relative address materialisation
+//   R_RM_ADDR            lu12i + 2 x addi absolute address materialisation
+//   R_RM_PCREL_ADDR      auipc + 2 x addi PC-relative address materialisation
 //
-// The address relocations patch a fixed 16-byte sequence:
+// The address relocations patch a fixed 12-byte sequence:
 //   first instruction imm18 = hi = (V + 2048) >> 12
-//   following addi imm11    = lo1/lo2/lo3 of lo = V - (hi << 12)
-// with V = S + A (R_RM_ADDR) or V = S + A - P (R_RM_PCREL_ADDR).
+//   following addi imm11    = lo1/lo2 of lo = V - (hi << 12) in [-2048, 2047]
+// with V = S + A (R_RM_ADDR) or V = S + A - P (R_RM_PCREL_ADDR).  lo == 2047
+// (the only residual two 11-bit signed addends cannot form) is emitted as
+// addi 1023 + bseti rd, rd, 10 (see RMAsmBackend::patchAddrSeq).
 //
 // Only static linking is supported; there is no GOT/PLT/TLS/dynamic loader.
 //
@@ -119,17 +121,24 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     int64_t V = static_cast<int64_t>(val);
     int64_t Hi = (V + 2048) >> 12;
     int64_t Lo = V - (Hi << 12);
-    int64_t Lo1 = Lo / 3;
-    int64_t Lo2 = (Lo - Lo1) / 2;
-    int64_t Lo3 = Lo - Lo1 - Lo2;
     checkInt(ctx, loc, Hi, 18, rel);
+    patchImm(loc, 0x3FFFF, static_cast<uint32_t>(Hi));
+    if (Lo == 2047) {
+      // 1023 + 1024 does not fit the 11-bit addi immediate; bseti rd, rd, 10
+      // sets bit 10 of (hi << 12) + 1023, which is exactly +1024 more.
+      constexpr uint32_t BSETI_FUNCT8 = 0x36;
+      patchImm(loc + 4, 0x7FF, 1023);
+      uint32_t Rd = (read32le(loc + 8) >> 26) & 0x3F;
+      write32le(loc + 8, (Rd << 26) | (Rd << 20) | (10u << 14) |
+                             (BSETI_FUNCT8 << 6));
+      break;
+    }
+    int64_t Lo1 = Lo / 2;
+    int64_t Lo2 = Lo - Lo1;
     checkInt(ctx, loc, Lo1, 11, rel);
     checkInt(ctx, loc, Lo2, 11, rel);
-    checkInt(ctx, loc, Lo3, 11, rel);
-    patchImm(loc, 0x3FFFF, static_cast<uint32_t>(Hi));
     patchImm(loc + 4, 0x7FF, static_cast<uint32_t>(Lo1));
     patchImm(loc + 8, 0x7FF, static_cast<uint32_t>(Lo2));
-    patchImm(loc + 12, 0x7FF, static_cast<uint32_t>(Lo3));
     break;
   }
   default:

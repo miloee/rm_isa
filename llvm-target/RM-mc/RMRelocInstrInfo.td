@@ -3,14 +3,13 @@
 // Symbol address materialisation for the RM ELF backend (M4).
 //
 // The ISA can only form a full address from an 18-bit page plus 11-bit signed
-// addends, so the backend always emits the fixed four-instruction sequence
+// addends, so the backend always emits the fixed three-instruction sequence
 //
 //   auipc rd, hi          (R_RM_PCREL_ADDR relocation on this instruction)
 //   addi  rd, rd, lo1
-//   addi  rd, rd, lo2
-//   addi  rd, rd, lo3
+//   addi  rd, rd, lo2     (or "bseti rd, rd, 10" when lo == 2047)
 //
-// The linker patches the four immediate fields from the single relocation on
+// The linker patches the three immediate fields from the single relocation on
 // the auipc (see RMFixupKinds.h / lld/ELF/Arch/RM.cpp).
 //
 //===----------------------------------------------------------------------===//
@@ -18,10 +17,10 @@
 // Operand of the codegen pseudo: a symbol address expression.
 def ptraddr : Operand<iPTR> { let ParserMatchClass = ImmAsmOperand; }
 
-// CodeGen pseudo, expanded by RMAsmPrinter::emitInstruction into the four
-// instructions above.  Size = 16 so frame/scheduling estimates are correct.
+// CodeGen pseudo, expanded by RMAsmPrinter::emitInstruction into the three
+// instructions above.  Size = 12 so frame/scheduling estimates are correct.
 //
-// hasSideEffects = 0 是热循环的关键：地址物化是纯粹的"常量计算"（auipc + 3x
+// hasSideEffects = 0 是热循环的关键：地址物化是纯粹的"常量计算"（auipc + 2x
 // addi 都只读 PC/自身，无内存/系统副作用）。不显式置 0 时，RM_Pseudo 的
 // hasSideEffects 未定义，TableGen 的 guessInstructionProperties（RM 仍开着）
 // 会保守地把它当成有副作用 —— MachineLICM 的 isSafeToMove 直接返回 false，
@@ -31,9 +30,9 @@ def ptraddr : Operand<iPTR> { let ParserMatchClass = ImmAsmOperand; }
 //
 // 安全性：LA_CG 只 def 一个 GPR、只读符号立即数，不读/写内存，可安全地
 // 提升、调度、DCE；重定位是整条伪指令级别（AsmPrinter 一次性展开成相邻的
-// auipc+3xaddi），所以移动伪指令本身不会破坏"四条必须相邻"的约束。
+// auipc+2xaddi），所以移动伪指令本身不会破坏"三条必须相邻"的约束。
 def LA_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
-  let Size = 16;
+  let Size = 12;
   let hasSideEffects = 0;
 }
 

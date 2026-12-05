@@ -4,7 +4,7 @@
 Checks (all through the freshly built WSL LLVM):
 
   1. llc -mtriple=rm -filetype=obj on an IR module with
-       - a global array load          -> R_RM_PCREL_ADDR (auipc + 3 x addi)
+       - a global array load          -> R_RM_PCREL_ADDR (auipc + 2 x addi)
        - a call to an external func   -> R_RM_PCREL_21
        - a global pointer initialiser -> R_RM_64
      and verifies e_machine = EM_RM (0x4D52), ELF64 little-endian, ET_REL,
@@ -157,7 +157,7 @@ def check_llc_object(tmp):
              % ", ".join(sorted(syms)))
     if "ext" not in syms:
         fail("llc object: no relocation against external symbol 'ext'")
-    # The global array address must be materialised by one 16-byte ADDR reloc
+    # The global array address must be materialised by one 12-byte ADDR reloc
     # in .text; the pointer initialiser is one 64-bit data relocation.
     for (off, typ, sym, addend, sec) in rels:
         if typ == "R_RM_64" and sec == ".rela.data":

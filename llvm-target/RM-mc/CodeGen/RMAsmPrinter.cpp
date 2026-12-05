@@ -26,9 +26,9 @@ char RMAsmPrinter::ID = 0;
 INITIALIZE_PASS(RMAsmPrinter, "rm-asm-printer", "RM Assembly Printer",
                 false, false)
 
-// Expand the LA_CG pseudo into the canonical four-instruction address
+// Expand the LA_CG pseudo into the canonical three-instruction address
 // materialisation sequence.  Only the AUIPC carries a symbol operand and
-// therefore a relocation; the linker patches all four immediate fields
+// therefore a relocation; the linker patches all three immediate fields
 // (see RMFixupKinds.h / lld/ELF/Arch/RM.cpp).
 void RMAsmPrinter::emitAddressMaterialization(const MachineInstr *MI) {
   const MachineOperand &MO = MI->getOperand(1);
@@ -63,7 +63,7 @@ void RMAsmPrinter::emitAddressMaterialization(const MachineInstr *MI) {
   Auipc.addOperand(MCOperand::createExpr(AddrExpr));
   EmitToStreamer(*OutStreamer, Auipc);
 
-  for (unsigned I = 0; I != 3; ++I) {
+  for (unsigned I = 0; I != 2; ++I) {
     MCInst Addi;
     Addi.setOpcode(RM::ADDI);
     Addi.addOperand(MCOperand::createReg(Rd));

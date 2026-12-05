@@ -12,8 +12,9 @@ Checks:
   * ELF64 little-endian ET_EXEC with e_machine = EM_RM (0x4D52)
   * entry == _start, and a PT_LOAD (executable) covers it
   * no .rela.* sections remain
-  * every 16-byte auipc+3xaddi address materialisation decodes to the symbol
-    table value of one of _stack_top / _out / _value / value
+  * every 12-byte auipc+2xaddi address materialisation decodes to the symbol
+    table value of one of _stack_top / _out / _value / value  (the lo==2047
+    case is encoded as "addi 1023; bseti rd, rd, 10")
   * a JAL points at helper (llc-generated object code linked in)
 
 Prints (for the shell driver):
@@ -189,26 +190,38 @@ def is_addi(w):
     return cls(w) == 2 and ((w >> 19) & 1) == 0 and ((w >> 15) & 0xF) == 0
 
 
+def is_bseti(w):
+    # class 0 (R3 group), funct8 = 0x36: rd |= 1 << imm6
+    return cls(w) == 0 and ((w >> 6) & 0xFF) == 0x36
+
+
+def bseti_bit(w):
+    return (w >> 14) & 0x3F
+
+
 def is_jal(w):
     return cls(w) == 6 and ((w >> 25) & 1) == 0
 
 
 want_addr = {symbols[n] for n in ("_stack_top", "_out", "_value", "value", "result")}
 found_addr = set()
-for i in range(len(words) - 3):
+for i in range(len(words) - 2):
     _, w0 = words[i]
     if not (is_auipc(w0) or is_lu12i(w0)):
         continue
-    w1, w2, w3 = words[i + 1][1], words[i + 2][1], words[i + 3][1]
-    if not (is_addi(w1) and is_addi(w2) and is_addi(w3)):
-        continue
+    w1, w2 = words[i + 1][1], words[i + 2][1]
     d = rd(w0)
-    if not (rd(w1) == rd(w2) == rd(w3) == d):
-        continue
-    if not (rs1(w1) == rs1(w2) == rs1(w3) == d):
+    if not (is_addi(w1) and rd(w1) == d and rs1(w1) == d):
         continue
     hi = sext((w0 >> 4) & 0x3FFFF, 18)
-    lo = sum(sext((w >> 4) & 0x7FF, 11) for w in (w1, w2, w3))
+    lo = sext((w1 >> 4) & 0x7FF, 11)
+    if is_addi(w2) and rd(w2) == d and rs1(w2) == d:
+        lo += sext((w2 >> 4) & 0x7FF, 11)
+    elif is_bseti(w2) and rd(w2) == d and rs1(w2) == d and bseti_bit(w2) == 10:
+        # lo == 2047 case: addi 1023 ; bseti rd, rd, 10  => +1024
+        lo += 1023 + (1 << 10)
+    else:
+        continue
     v = (hi << 12) + lo
     found_addr.add(words[i][0] + v if is_auipc(w0) else v)
 for a in sorted(want_addr):

@@ -479,8 +479,8 @@ void RMAsmParser::emitLi(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc) {
 }
 
 // la rd, symbol: materialise the (PC-relative) address with the fixed
-// auipc + 3 x addi sequence.  The single R_RM_PCREL_ADDR relocation on the
-// auipc is filled in by the encoder; the linker patches all four immediates.
+// auipc + 2 x addi sequence.  The single R_RM_PCREL_ADDR relocation on the
+// auipc is filled in by the encoder; the linker patches all three immediates.
 void RMAsmParser::emitLa(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc) {
   if (Inst.getNumOperands() != 2 || !Inst.getOperand(0).isReg() ||
       !Inst.getOperand(1).isExpr()) {
@@ -506,7 +506,7 @@ void RMAsmParser::emitLa(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc) {
   AUIPCInst.addOperand(MCOperand::createExpr(Addr));
   Out.emitInstruction(AUIPCInst, getSTI());
 
-  for (unsigned I = 0; I != 3; ++I) {
+  for (unsigned I = 0; I != 2; ++I) {
     MCInst Addi;
     Addi.setOpcode(RM::ADDI);
     Addi.addOperand(MCOperand::createReg(Rd));
