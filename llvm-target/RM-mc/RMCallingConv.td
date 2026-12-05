@@ -37,4 +37,5 @@ def RetCC_RM : CallingConv<[
 //
 // 选 r8-r14 + r19：避开 r15(csel 条件寄存器)、r16(ra)、r18(sp)、r63(零寄存器)、
 // r21-r28(参数/返回寄存器)，以及 r53（序言/尾声 adjustSP 的 scratch）。
-def CSR_RM : CalleeSavedRegs<(add R18, (sequence "R%u", 8, 14), R19)>;
+def CSR_RM : CalleeSavedRegs<(add R18, (sequence "R%u", 8, 14), R19,
+                                (sequence "R%u", 29, 32))>;
