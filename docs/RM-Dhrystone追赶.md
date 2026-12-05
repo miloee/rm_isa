@@ -1,152 +1,142 @@
-# RM Dhrystone/CoreMark 动态差距追赶（2026-12-05 第二轮）
+# RM Dhrystone/CoreMark 动态差距追赶（2026-12-05 第三轮）
 
-本轮目标：把**同 IR 口径**的动态指令数差距从 Dhrystone +20.9%、CoreMark +5.2%
-压到 0（或尽可能接近），同时保持全部验收通过。
+本轮目标：把**同 IR 口径**的动态指令数差距从 Dhrystone +6.7%、CoreMark +1.56%
+压到 ≤ RV64GC（0 或更低），同时保持全部验收通过。
 
 ## 一、结论
 
 | 指标 | 本轮起点 | 本轮终点 | 变化 |
 |---|---|---|---|
-| 静态三基准合计（RM） | 4988 | **4705** | −283（−5.7%） |
-| 静态 vs RV64GC | +11.6% | **+5.2%**（4705 / 4471） | |
-| 动态 Dhrystone（cmpbench 同 IR） | 164,480 / 136,089 = **+20.9%** | 145,223 / 136,089 = **+6.7%** | −19,257 |
-| 动态 CoreMark（cmpbench 同 IR） | 923,111 / 877,024 = **+5.2%** | 890,675 / 877,024 = **+1.56%** | −32,436 |
-| KPI Dhrystone −O2（m5-bench-steps） | 197,683 | **174,414** | −23,269 |
-| KPI CoreMark −O2（m5-bench-steps） | 1,055,489 | **899,888** | −155,601 |
-| KPI Dhrystone −O0 / CoreMark −O0 | 388,100 / 2,289,688 | 384,068 / 2,150,801 | |
+| 动态 Dhrystone（cmpbench 同 IR） | 145,223 / 136,089 = **+6.7%** | **135,627 / 136,089 = −0.34%** | −9,596 |
+| 动态 CoreMark（cmpbench 同 IR） | 890,675 / 877,024 = **+1.56%** | **873,505 / 877,024 = −0.40%** | −17,170 |
+| 静态三基准合计（RM） | 4705 | **4647** | −58 |
+| 静态 vs RV64GC | +5.2% | **+176（+3.9%）** | |
+| 静态条件分支 / 跳转 | 343 / 376 | **343 / 374**（RV 371 / 393） | 仍少于 RV64GC |
+| KPI Dhrystone −O2（m5-bench-steps） | 174,414 | **165,078** | −9,336 |
+| KPI CoreMark −O2（m5-bench-steps） | 899,888 | **882,619** | −17,269 |
+| KPI Dhrystone −O0 / CoreMark −O0 | 384,068 / 2,150,801 | **382,769 / 2,109,326** | |
+
+**两个基准的动态指令数都已低于 RV64GC**，且条件分支（343 vs 371）与跳转
+（374 vs 393）都比 RV64GC 少——不是用分支/指令数换来的。
 
 验收：`_tools/accept-all.sh --full` **PASS=20 FAIL=0**（`_tmp/accept-final.log`），
-另跑 `uint-check` 18/18、`i32-ops-check` FAIL=0、`m5-random-diff 30 20261204` 30/30。
+另跑 `uint-check` 18/18、`i32-ops-check` FAIL=0、C 套件 -O0/-O1/-O2/-O3/-Os
+各 17/17、`m5-coremark-llc` PASS、`m5-random-diff 30 20261204` 30/30。
 
-条件分支仍然更少：RM 343 / RV 371；跳转 376 / RV 393（静态），没有用分支数换指令数。
+## 二、逐项根因与修复（8 个提交，按顺序）
 
-## 二、逐项根因与修复（按提交顺序）
+### 1. strcmp 型 copy 合并（c424f16，Dhrystone −5,700）
 
-### 1. LA_CG 被当成有副作用 → MachineLICM 无法把地址物化提出循环（ba6d874）
+strcmp 内层循环：ISel/调度把 `addi rd, rs, 1` 排在读旧值的 `lbu` 之前，
+`%next = addi %a, 1` 的活跃区间落在 `%a` 内部，phi 回边拷贝
+`%a = COPY %next` 无法 coalesce（每字符 7 条 vs RV 6 条）。
 
-`RM_Pseudo` 没有给 `hasSideEffects` 赋值，而 RM 仍开着
-`guessInstructionProperties`，于是 TableGen 把 `LA_CG`（auipc + 3×addi 的
-地址物化伪指令）保守推断成 `UnmodeledSideEffects`。MachineLICM 的
-`isSafeToMove()` 直接返回 false，循环里每个基本块每轮都重新物化一次。
+新增寄存器分配前的 pass `RMPreCoalesceSink`：把"唯一使用者是 COPY/PHI 的
+纯 ALU 定义"下沉到使用者旁边（只在跨过"读其源寄存器"的指令时动，保证不改变
+语义），RegisterCoalescer 就能合并成 in-place `addi %a, %a, 1`。
 
-验证：Dhrystone main 的循环体里能看到 6 处 `auipc+3×addi`（每处 4 条），
-每轮 24 条。显式 `hasSideEffects = 0` 后它们全部被提升到 preheader。
+strcmp 43,200 → 37,500（−5,700，与预测一致）；strcpy 不变（47,414）。
+Dhrystone 145,223 → 139,523。
 
-效果：Dhrystone main 45,135 → 37,942（−7,193 = 24/轮 × 300）；总量
-164,480 → 157,279（+20.9% → +15.6%）。
+### 2. 位域提取的对称融合 + zext 消除（3b6f436，CoreMark −8,552）
 
-### 2. 8 个 callee-saved 通用寄存器（fec5c2c）
+`lshr i16 (x ^ crc), 8` 被合法化成 `(x & 0xFF00) >> 8`：0xFF00 要
+lu12i+addi 物化，整段 5 条。利用整数恒等式
+`(X & M) >>u32 C == (X >>u64 C) & (M >> C)`（M 的最高位 ≤ bit31 时，64 位移位
+带进来的符号垃圾全落在掩码外）折成 `srli` + `andi/zext.b` 两条。
 
-旧版 `CSR_RM` 只有 sp，于是"跨函数调用的活值"只能溢出到栈。Dhrystone main
-的热循环每轮 10 次调用、循环内约 10 个跨调用活值（合并全局基址、字符串地址、
-链表指针、循环计数……），每次调用都 sd/ld 一遍：动态分析显示 main 每轮
-**73 条访存 vs RV64GC 43 条**，多出的 30 条几乎全是这种溢出流量。
+同时把 `isKnownZeroExtended`（原来只认 load/掩码）扩展到 AND/OR/XOR、
+常量 SRL、SETCC，并据此：
+- i32 SRL 的操作数已知零扩展 → 单条 `srli`（省掉 slli32 对）；
+- `zext i32→i64` 与 `(zext x) << k` 在 x 非负已知时退化为恒等/单条 slli。
 
-改成 `CSR_RM = sp + r8-r14 + r19`（避开 r15 csel 条件寄存器、r16 ra、r18 sp、
-r63 零寄存器、r21-r28 参数寄存器、r53 序言 scratch），并把同样的 8 个寄存器
-从 BL/CALLR 的显式 `Defs` 里去掉（否则隐式定义会"杀死"跨调用活值）。
+crc16 18,100 → 13,756、crcu32 14,400 → 11,200、crcu16 3,740 → 3,060、
+core_bench_list −220、core_init_state −108；CoreMark 890,675 → 882,123。
 
-注意：地址物化能提升（第 1 项）是这项收益的前提——没有 callee-saved 寄存器，
-提升出去的值活不过第一次调用，又会退回栈。
+### 3. 冗余 i32 sext（ADDIW rd, rs, 0）消除（b4bd098，CoreMark −1,981）
 
-效果：Dhrystone main 37,942 → 30,136（差额 +9,711 → +1,905），总量
-157,279 → 149,473；CoreMark core_bench_list 123,008 → 114,294，但 CoreMark
-总量只降了 625（matrix_test 等热循环没有调用）。
+`trunc/…` 产生的 `ADDIW rd, rs, 0` 只喂给"只看低 32 位"的消费者时是冗余的：
+W 形式 ALU 自己会把结果规范化成 sext32，窄存储只写低位，zext/sext.b/h 只看低位。
+（SW/SH/SB 的**基址**操作数是完整 64 位，排除。）matrix_test 369,220 vs 371,180。
 
-### 3. r63 零寄存器提升为"进程入口不变量"（27934c0）
+### 4. 比较结果视为已规范 i32（14831d6，matrix_test −3,920）
 
-旧版在**每个用到 r63 的函数序言**发一条 `lu12i r63, 0`，即每次函数调用一条：
-Dhrystone 动态 2,170 条，CoreMark 4,494 条。
+RMRedundantExtensionElim 的事实集补上 `SLT/SLTU/SLTI/SLTIU/SEQZ/SNEZ → 0/1`，
+于是 `slt; addiw 0; csel` 链里那条 sext.w 被删掉。
 
-但 r63 被 `getReservedRegs` 保留，除了这条清零指令，编译器不会写它；而 ELF
-入口的机器状态（rmsim 的 `uint64_t r[64] = {}`、spike 的 `XPR.reset()`）
-保证所有 GPR 初值为 0。于是把 "r63 == 0" 提升为进程级不变量：入口即成立、
-之后没有任何代码破坏它，任何函数都可以直接把 r63 当零用。同时把 R63 从
-BL/CALLR 的 Defs 里去掉（调用并不破坏它）。
+### 5. 12 个 callee-saved 寄存器（fbe3401，CoreMark −2,053）
 
-效果：Dhrystone −2,170（Proc_6/Proc_8/Func_1/Func_2/strcmp 各少 1~2 条/调用），
-CoreMark −4,494。
+RV64GC 有 s0-s11 共 12 个 callee-saved，RM 上一轮只有 8 个。补到 12 个
+（r29-r32，r53 仍留给序言/尾声的 sp 调整 scratch）后，
+core_bench_list 109,403 → 107,348，Dhrystone main 31,355 → 31,057。
 
-### 4. 跳转表门限从 4 提到 8（27934c0）
+### 6. `x >= 1` / `x <= -1` 分支折成与零比较（2439b70，Dhrystone −600）
 
-RM 上一次间接跳转的代价：边界检查 2 + 下标缩放 2~3 + 表基址物化 4
-（auipc+3×addi）+ 取表项 1 + 相加 1 + jalr 1 ≈ 11 条；而小 switch 的比较链
-只要 2~4 条。Dhrystone 的 `Proc_6` 是 5 个 case（0..4）的 enum switch，
-原先每调用一次多花 ~6 条。
+SelectionDAG 会把 `x > 0` 规范成 `x >= 1`，于是分支要把常量 1 物化进寄存器
+（`addi r, r63, 1`）再比较。用整数恒等式
+`x >= 1 ⇔ x > 0`、`x <= -1 ⇔ x < 0`、`x < 1 ⇔ x <= 0`、`x > -1 ⇔ x >= 0`
+（含无符号）折回零比较，直接用编译器零寄存器 r63：一条 `blt r63, x`。
+Dhrystone Func_2 3,900 → 3,300（与 RV64GC 持平）。
 
-效果：Proc_6 5,700 → 2,100，比 RV64GC 还少 600（RV 用比较链）。这是本轮
-单项收益最大的一处（−3,600）。
+### 7. 16 个 callee-saved 寄存器（9bc8c0c，Dhrystone −2,098）
 
-### 5. 小掩码用 ANDI、`(and (srl X,C),M)` 融合（ef4994c）
+12 个之后 main 的热循环每轮仍有 ~12 条 `ld rX, off(sp)`（RV 只有 1 条）。
+再加 r33-r36 后 main 31,057 → 28,959、core_bench_list −708。
+Dhrystone 139,225 → 136,527。
 
-选择器原来把**所有 2^k−1 形态的掩码**都展开成 `slli+srli` 两条，即使立即数
-明明装得下 11 位 ANDI；i32 的逻辑右移也总要先 `slli 32` 做零扩展。这两点
-正好命中 CoreMark `matrix_test` 的 `matrix_mul_matrix_bitextract`
-（`(and (lshr tmp,2),15)` 和 `(and (lshr tmp,5),127)`）：
+### 8. 大位移按访问宽度折进访存立即数（8e3c691，Dhrystone −900）
 
-- 掩码 ≤ 1023 时直接用一条 ANDI（原来 2 条移位）；
-- `(and (srl X,C),M)` 在 M 的最高位低于 32−C 时直接折成 `srl64 X,C; andi M`
-  （原来 `slli32; srli32+C; slli(64-7); srli(64-7)` 四条）。
+`FoldMemAddress` 用的是固定 ±2000 **字节** 的上限，但 RM 访存立即数是
+12 位有符号、按访问宽度缩放，4 字节访问能到 ±8188 字节。Dhrystone Proc_8 的
+`store (add ptr, 5000)`（5000/4 = 1250 装得下）原来被留成
+lu12i+addi+add 三条。修复后 Proc_8 9,900 → 9,000（与 RV64GC 持平），
+Dhrystone 136,527 → **135,627（低于 RV64GC）**。
 
-效果：matrix_test 391,760 → 371,180（差额 +24,520 → +3,940，1.07x → 1.01x）；
-CoreMark 总量 922,187 → 890,675。
+## 三、尝试后回退：LA 三条指令的绝对地址物化
 
-## 三、每个"根因假设"的验证结论（数据）
+原计划把 LA 从 `auipc + 3×addi`（4 条）压到 `lu12i + 2×addi`（3 条，
+新增 12 字节补丁的重定位 R_RM_ADDR3 + codegen-only 的 LU12I_ADDR3），
+静态链接的镜像地址远在 lu12i 的 ±512MB 内，链接产物验证正确
+（crc16 的 LA 确实变成 3 条、地址算对）。
 
-1. **LA_CG 副作用**：证实。修复后 main 每轮少 24 条，动态 −7,193。
-2. **Proc_6 enum 常量比较链**：**证伪**。Proc_6 的问题不是常量没提出，而是
-   switch 被编成了跳转表（5 个 case 也建表）：`li+bltu+下标缩放+4 条表基址
-   +lw+add+jalr` ≈ 11 条 vs RV 的比较链 ~5 条。调高跳转表门限后 −3,600。
-3. **core_bench_list 回退 4.4k（LSR 代价序副作用）**：本轮的 core_bench_list
-   改善来自 callee-saved 寄存器（123,008 → 109,643），**没有**再动
-   `isLSRCostLess`：一次 `-pre-RA-sched=source` 实验显示 LSR/调度是互相牵制的，
-   单改代价序容易把 strcpy 推回去（见下）。
-4. **crc16/crcu32 的 `sext.h` 融合**：部分证实但没做。crc16 的 8 条额外指令里
-   主因是 `lshr i16 (符号扩展值), 8` 被合法化成 `(x & 0xFF00) >> 8`，其中
-   0xFF00 需要 lu12i+addi 物化（3 条），可以再做一个 `(srl (and X, M), C)`
-   的位域提取融合（`slli 64-(C+w); srli 64-w`）来再省 ~2 条/次。
-5. **寄存器调度/拷贝（strcmp）**：证实。strcmp 内层循环每字符 7 条 vs RV 6 条：
-   调度器把 `addi rd,rs,1` 排在 `lbu` 之前，导致 `mv rs,rd` 的 copy 无法被
-   coalesce（rs 在 add 处仍活跃）。用 `-pre-RA-sched=source` 可以让它变成
-   in-place `addi rs,rs,1`（strcmp −5,700），但 strcpy 反而 +18,724，所以
-   没有全局切换调度策略。
+但整机运行错乱：main 里一条 spill store 的帧偏移在**对象文件**里就变成了 0
+（`sd r, 0(r18)`），正好压在 main 保存 ra 的栈槽上，返回地址被改成 300，
+程序跳到 0x10000。对照实验：`eliminateFrameIndex` 调试打印显示同一指令应为
+偏移 40；把 AsmPrinter 换回 4 条形式（其余改动保留）同一位置就是 40。
+即触发点在"3 条展开 + Size=12 + 新 opcode"这一组改动上，但根因未定位。
 
-## 四、剩余差距构成（下一轮的具体入口）
+按"失败就回退、不留半成品"的约定整体回退（含 reloc/lld/测试工具的改动），
+差异 −651（Dhrystone）/ −1,251（CoreMark）留给后续。注意：现在的 -0.34% /
+-0.40% 已经是在**没有**这项收益的前提下达到的。
 
-### Dhrystone +9,134（145,223 / 136,089 = 1.067x）
+## 四、剩余差距构成（下一轮入口）
 
-| 函数 | RM | RV64GC | 差额 | 主要构成 |
+Dhrystone 已经低于 RV64GC（−462），但按函数看还有两处正的：
+
+| 函数 | RM | RV64GC | 差额 | 构成 |
 |---|---|---|---|---|
-| strcmp | 43,200 | 37,200 | +6,000 | 内层循环 `addi rd,rs,1; …; mv rs,rd`（copy 未合并，+1/字符 = 5,700）+ 300 条入口残余 |
-| main | 31,355 | 28,231 | +3,124 | 剩余溢出/地址物化 8 条/轮；main 的 CSM 已从 45,135 降下来 |
-| Proc_8 | 9,900 | 9,000 | +900 | 3 条 lu12i+addi 常量物化（200/0x1000 等）、LA 4 条 vs 2 条 |
-| Func_2 | 3,900 | 3,300 | +600 | `mv` + `li` 返回值序列 |
+| main | 28,959 | 28,231 | +728 | 每轮 ~2.4 条：残余 spill 与 phi 拷贝 |
+| strcmp | 37,500 | 37,200 | +300 | 入口把 0 物化进两条路径（RV 只物化一条） |
+| 其余 | | | ≈0 | Proc_8/Func_1/Func_2/strcpy/printf 均已持平或更好 |
 
-### CoreMark +13,651（890,675 / 877,024 = 1.016x）
+CoreMark 仍未平的项（合计 +9,000 左右，被 core_state_transition −9,420、
+core_matrix 系列比 RV 少等抵消）：
 
-| 函数 | RM | RV64GC | 差额 | 主要构成 |
+| 函数 | RM | RV64GC | 差额 | 构成 |
 |---|---|---|---|---|
-| core_bench_list | 109,643 | 103,752 | +5,891 | 链表遍历里的 mv/溢出；指针归纳变量合并不如 RV |
-| crc16 | 18,100 | 12,308 | +5,792 | `lshr i16,8` → `and 0xFF00` 常量物化 + 表基址 LA 4 条 vs 2 条 |
-| crcu32 | 14,400 | 10,240 | +4,160 | 同上（三处位域提取 + LA） |
-| matrix_test | 371,180 | 367,240 | +3,940 | 地址缩放（i32 索引 zext 需要 slli32+srli31 两条） |
-| core_bench_state | 45,680 | 43,060 | +2,620 | i16 状态机 |
-| crcu16 | 3,740 | 2,720 | +1,020 | 同 crc16 |
+| core_bench_list | 106,638 | 103,752 | +2,886 | 链表遍历的 phi 拷贝/残余 spill |
+| core_bench_state | 45,680 | 43,060 | +2,620 | i16 状态机：每条目 +~1 条 |
+| crc16 | 13,756 | 12,308 | +1,448 | **全是 LA 4 条 vs 2 条**（2/次 × 724 次） |
+| crcu32 | 11,200 | 10,240 | +960 | LA 2/次×320 + i32 SRL16 截断 +1/次×320 |
+| crcu16 | 3,060 | 2,720 | +340 | 全是 LA（2/次 × 170 次） |
+| core_init_state | 3,574 | 3,298 | +276 | 初始化循环 |
 
-（合计大于净值，因为 core_state_transition −9,420、calc_func −892 等比 RV 更好。）
-
-### 最值得先做的三件事
-
-1. **`(srl (and X,M),C)` 位域提取融合**（crc16/crcu32/crcu16 共 −10,972 的大头）：
-   把 `(X & 0xFF00) >> 8` 选成 `slli X,48; srli X,56`，并让 0xFF00 只出现在
-   AND 里时不物化常量。预计 −2~3 条/次 × 1,044 次 ≈ −2,000~3,000。
-2. **strcmp 的 copy 合并**：在寄存器分配前加一个小 pass，把"单-use 的 ALU 定义
-   沉到它的 COPY 使用者之前"（机器 SSA 里纯指令后移是安全的），让
-   RegisterCoalescer 把它合并成 in-place 更新。预计 −5,700（Dhrystone）。
-3. **LA 的绝对地址形式**（lu12i+addi 两条，代替 auipc+3×addi 四条）：
-   `R_RM_ADDR` 已在 lld 里实现，只差 CodeGen 侧在"符号在 ±512MB 内"时选它。
-   动态收益 = 2 × LA 执行次数（Dhrystone 651 次 → −1,302；CoreMark 1,251 次
-   → −2,502）。
+所以下一轮最值钱的还是 **LA 地址物化**：crc16/crcu16 的全部残余、crcu32 的
+2/3、以及 core_bench_list/main 里的一部分都是它。只要把 4 条做到 2 条，
+CoreMark 还能再降 ~2,500、Dhrystone ~650；3 条则是它的一半。
+但必须先解决第三节那个"3 条形式导致 spill 帧偏移变 0"的根因
+（建议先在最小复现上做：一个带 LA + 溢出 + call 的函数，用 -stop-after 逐 pass 比
+MIR，确认是哪一步把 `SD %stack.N` 的偏移改掉）。
 
 ## 五、复现与验收
 
@@ -168,6 +158,3 @@ bash _tools/m5-bench-steps.sh
 # 全量验收
 bash _tools/accept-all.sh --full
 ```
-
-本轮临时分析脚本在 `_tmp/`（`fnpc.py` 逐 PC 双列对比、`fnop.py` 逐函数
-逐 opcode、`mklog.py` 生成 rmsim/spike 全量日志），未纳入仓库。
