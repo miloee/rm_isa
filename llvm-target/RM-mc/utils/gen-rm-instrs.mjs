@@ -238,7 +238,7 @@ for (const row of rows) {
         expect(mn, "rs2", S(w, 19, 14), rs2);
         expect(mn, "rs1", S(w, 25, 20), rs1);
         encCheck = (cls << 1) | (rd << 26) | (rs1 << 20) | (rs2 << 14) | (funct8 << 6) | (flags << 4);
-        defText = "def " + NAME(mn) + " : RM_R3<" + cls + ", " + hex(funct8) + ", " + flags +
+        defText = "def " + NAME(mn) + " : RM_R3Mem<" + cls + ", " + hex(funct8) + ", " + flags +
           ", (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), \"" + mn + " $rd, $rs2, (${rs1})\">;";
       } else if (ops.length === 3 && ops[2].kind === "imm") {
         // R2I: rd, rs1, imm6 in rs2 field

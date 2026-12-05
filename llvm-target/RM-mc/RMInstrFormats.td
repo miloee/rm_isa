@@ -47,6 +47,10 @@ class InstRM<bits<3> cls, dag outs, dag ins, string asmstr> : Instruction {
 class RM_R3<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
             string asmstr>
     : InstRM<cls, outs, ins, asmstr> {
+  // 纯运算（含 FP）：无副作用，可以被 MachineLICM 提升、被调度器重排。
+  // 注意 AMO/CAS 也派生自本类，但它们在 RMInstrInfo.td 里显式
+  // mayLoad/mayStore（以及 hasSideEffects=1），安全性由那些标记保证。
+  let hasSideEffects = 0;
   bits<6> rd; bits<6> rs1; bits<6> rs2;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
@@ -55,10 +59,21 @@ class RM_R3<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
   let Inst{5-4} = flags;
 }
 
+// AMO / CAS：读写内存的原子操作，必须保留副作用，不能继承 RM_R3 的
+// hasSideEffects = 0。
+class RM_R3Mem<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
+               string asmstr>
+    : RM_R3<cls, funct8, flags, outs, ins, asmstr> {
+  let mayLoad = 1;
+  let mayStore = 1;
+  let hasSideEffects = 1;
+}
+
 // Two-operand form (rs2 field forced to 0): unary, fp compare, fcvt, ...
 class RM_R2<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
             string asmstr>
     : InstRM<cls, outs, ins, asmstr> {
+  let hasSideEffects = 0;
   bits<6> rd; bits<6> rs1;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
@@ -71,6 +86,7 @@ class RM_R2<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
 class RM_R2I<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
              string asmstr>
     : InstRM<cls, outs, ins, asmstr> {
+  let hasSideEffects = 0;
   bits<6> rd; bits<6> rs1; bits<6> imm;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
@@ -85,6 +101,7 @@ class RM_R2I<bits<3> cls, bits<8> funct8, bits<2> flags, dag outs, dag ins,
 
 class RM_I<bits<4> funct4, dag outs, dag ins, string asmstr>
     : InstRM<2, outs, ins, asmstr> {
+  let hasSideEffects = 0;
   bits<6> rd; bits<6> rs1; bits<11> imm;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
@@ -95,6 +112,7 @@ class RM_I<bits<4> funct4, dag outs, dag ins, string asmstr>
 
 class RM_CSEL<dag outs, dag ins, string asmstr>
     : InstRM<2, outs, ins, asmstr> {
+  let hasSideEffects = 0;
   bits<6> rd; bits<6> rs1; bits<6> rs2; bits<4> cr;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
@@ -107,6 +125,7 @@ class RM_CSEL<dag outs, dag ins, string asmstr>
 
 class RM_CMOV<dag outs, dag ins, string asmstr>
     : InstRM<2, outs, ins, asmstr> {
+  let hasSideEffects = 0;
   bits<6> rd; bits<6> rs1; bits<4> cr;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
@@ -119,6 +138,7 @@ class RM_CMOV<dag outs, dag ins, string asmstr>
 
 class RM_CSELI<dag outs, dag ins, string asmstr>
     : InstRM<2, outs, ins, asmstr> {
+  let hasSideEffects = 0;
   bits<6> rd; bits<6> rs1; bits<7> imm; bits<4> cr;
   let Inst{31-26} = rd;
   let Inst{25-20} = rs1;
@@ -142,6 +162,7 @@ class RM_LOAD<bits<4> funct4, dag outs, dag ins, string asmstr>
   let Inst{19-16} = funct4;
   let Inst{15-4} = imm;
   let mayLoad = 1;
+  let hasSideEffects = 0;
 }
 
 class RM_STORE<bits<4> funct4, dag ins, string asmstr>
@@ -153,6 +174,7 @@ class RM_STORE<bits<4> funct4, dag ins, string asmstr>
   let Inst{19-16} = funct4;
   let Inst{15-4} = imm;
   let mayStore = 1;
+  let hasSideEffects = 0;
 }
 
 //===----------------------------------------------------------------------===//
@@ -179,6 +201,7 @@ class RM_SYS<bits<3> funct3, bits<18> imm18, string asmstr>
 
 class RM_U<bits<3> funct3, dag outs, dag ins, string asmstr>
     : InstRM<4, outs, ins, asmstr> {
+  let hasSideEffects = 0;
   bits<6> rd; bits<18> imm18;
   let Inst{31-26} = rd;
   let Inst{25} = 1;

@@ -154,27 +154,27 @@ def SWX : RM_R3<0, 0x69, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "swx $rd, 
 def SDX : RM_R3<0, 0x6A, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sdx $rd, $rs1, $rs2">;
 // atomic RMW：读改写，带内存副作用（atomic 节点需要 chain）。
 let mayLoad = 1, mayStore = 1 in {
-def AMOADD_D : RM_R3<0, 0x80, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.d $rd, $rs2, (${rs1})">;
-def AMOADD_W : RM_R3<0, 0x81, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.w $rd, $rs2, (${rs1})">;
-def AMOSWAP_D : RM_R3<0, 0x82, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoswap.d $rd, $rs2, (${rs1})">;
-def AMOSWAP_W : RM_R3<0, 0x83, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoswap.w $rd, $rs2, (${rs1})">;
-def AMOAND_D : RM_R3<0, 0x84, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoand.d $rd, $rs2, (${rs1})">;
-def AMOAND_W : RM_R3<0, 0x85, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoand.w $rd, $rs2, (${rs1})">;
-def AMOOR_D : RM_R3<0, 0x86, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoor.d $rd, $rs2, (${rs1})">;
-def AMOOR_W : RM_R3<0, 0x87, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoor.w $rd, $rs2, (${rs1})">;
-def AMOXOR_D : RM_R3<0, 0x88, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoxor.d $rd, $rs2, (${rs1})">;
-def AMOXOR_W : RM_R3<0, 0x89, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoxor.w $rd, $rs2, (${rs1})">;
-def AMOMIN_D : RM_R3<0, 0x8A, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomin.d $rd, $rs2, (${rs1})">;
-def AMOMIN_W : RM_R3<0, 0x8B, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomin.w $rd, $rs2, (${rs1})">;
-def AMOMAX_D : RM_R3<0, 0x8C, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomax.d $rd, $rs2, (${rs1})">;
-def AMOMAX_W : RM_R3<0, 0x8D, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomax.w $rd, $rs2, (${rs1})">;
-def AMOMINU_D : RM_R3<0, 0x8E, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amominu.d $rd, $rs2, (${rs1})">;
-def AMOMINU_W : RM_R3<0, 0x8F, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amominu.w $rd, $rs2, (${rs1})">;
-def AMOMAXU_D : RM_R3<0, 0x90, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.d $rd, $rs2, (${rs1})">;
-def AMOMAXU_W : RM_R3<0, 0x91, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.w $rd, $rs2, (${rs1})">;
+def AMOADD_D : RM_R3Mem<0, 0x80, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.d $rd, $rs2, (${rs1})">;
+def AMOADD_W : RM_R3Mem<0, 0x81, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.w $rd, $rs2, (${rs1})">;
+def AMOSWAP_D : RM_R3Mem<0, 0x82, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoswap.d $rd, $rs2, (${rs1})">;
+def AMOSWAP_W : RM_R3Mem<0, 0x83, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoswap.w $rd, $rs2, (${rs1})">;
+def AMOAND_D : RM_R3Mem<0, 0x84, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoand.d $rd, $rs2, (${rs1})">;
+def AMOAND_W : RM_R3Mem<0, 0x85, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoand.w $rd, $rs2, (${rs1})">;
+def AMOOR_D : RM_R3Mem<0, 0x86, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoor.d $rd, $rs2, (${rs1})">;
+def AMOOR_W : RM_R3Mem<0, 0x87, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoor.w $rd, $rs2, (${rs1})">;
+def AMOXOR_D : RM_R3Mem<0, 0x88, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoxor.d $rd, $rs2, (${rs1})">;
+def AMOXOR_W : RM_R3Mem<0, 0x89, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoxor.w $rd, $rs2, (${rs1})">;
+def AMOMIN_D : RM_R3Mem<0, 0x8A, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomin.d $rd, $rs2, (${rs1})">;
+def AMOMIN_W : RM_R3Mem<0, 0x8B, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomin.w $rd, $rs2, (${rs1})">;
+def AMOMAX_D : RM_R3Mem<0, 0x8C, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomax.d $rd, $rs2, (${rs1})">;
+def AMOMAX_W : RM_R3Mem<0, 0x8D, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomax.w $rd, $rs2, (${rs1})">;
+def AMOMINU_D : RM_R3Mem<0, 0x8E, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amominu.d $rd, $rs2, (${rs1})">;
+def AMOMINU_W : RM_R3Mem<0, 0x8F, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amominu.w $rd, $rs2, (${rs1})">;
+def AMOMAXU_D : RM_R3Mem<0, 0x90, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.d $rd, $rs2, (${rs1})">;
+def AMOMAXU_W : RM_R3Mem<0, 0x91, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.w $rd, $rs2, (${rs1})">;
 }
-def CAS_D : RM_R3<0, 0x92, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.d $rd, $rs2, (${rs1})">;
-def CAS_W : RM_R3<0, 0x93, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.w $rd, $rs2, (${rs1})">;
+def CAS_D : RM_R3Mem<0, 0x92, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.d $rd, $rs2, (${rs1})">;
+def CAS_W : RM_R3Mem<0, 0x93, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.w $rd, $rs2, (${rs1})">;
 def LDP : RM_LOAD<0x7, (outs GPR:$rd), (ins memimm8:$imm, GPR:$rs1), "ldp $rd, ${imm}(${rs1})">;
 def STP : RM_STORE<0xC, (ins memimm8:$imm, GPR:$rs1, GPR:$rd), "stp $rd, ${imm}(${rs1})">;
 def FADD_S : RM_R3<1, 0x0, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "fadd.s $rd, $rs1, $rs2">;
