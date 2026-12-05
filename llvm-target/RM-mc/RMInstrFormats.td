@@ -331,10 +331,14 @@ def B : RM_Pseudo<(outs), (ins off21cg:$off21), []> {
   let isBarrier = 1;
 }
 let isCall = 1,
-    // 调用破坏除 sp(r18) 之外的所有寄存器。注意 ra(r16) 也是调用破坏的：
-    // 调用用 jal r16 写入链接地址，所以 r16 不能在调用间保存值；callee
-    // 的返回地址由序言保存到栈槽、尾声恢复。
-    Defs = [R0, R1, R2, R3, R4, R5, R6, R7, R8, R9, R10, R11, R12, R13, R14, R15, R16, R17, R19, R20, R21, R22, R23, R24, R25, R26, R27, R28, R29, R30, R31, R32, R33, R34, R35, R36, R37, R38, R39, R40, R41, R42, R43, R44, R45, R46, R47, R48, R49, R50, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R63] in {
+    // 调用破坏除 sp(r18) 与 CSR_RM 里那 8 个 callee-saved 寄存器之外的
+    // 所有寄存器。这里必须与 RMCallingConv.td 的 CSR_RM 精确互补：
+    // 如果某个 callee-saved 寄存器仍出现在下面这个显式 Defs 列表里，它的
+    // 隐式定义会"杀死"跨调用活值的活跃区间（寄存器分配器会把它当成死值，
+    // 或者每次调用后重新加载），callee-saved 就完全失效了。
+    // 注意 ra(r16) 也是调用破坏的：调用用 jal r16 写入链接地址，所以 r16
+    // 不能在调用间保存值；callee 的返回地址由序言保存到栈槽、尾声恢复。
+    Defs = [R0, R1, R2, R3, R4, R5, R6, R7, R15, R16, R17, R20, R21, R22, R23, R24, R25, R26, R27, R28, R29, R30, R31, R32, R33, R34, R35, R36, R37, R38, R39, R40, R41, R42, R43, R44, R45, R46, R47, R48, R49, R50, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62, R63] in {
 // 直接调用：jal r16, target（target 为符号）
 def BL : RM_Pseudo<(outs), (ins off21cg:$off21), []> {
   // 调用不是终止指令：它返回后继续执行。
