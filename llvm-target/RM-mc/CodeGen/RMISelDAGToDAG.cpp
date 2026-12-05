@@ -208,8 +208,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   // va_list 游标前向替换成保存区固定栈对象的地址，于是 va_arg 的
   // "load (add frameindex, 8*slot)" 正是这种形态。合并后由
   // MaterializeMemOperands 决定立即数里放帧索引还是常量。
-  auto FoldMemAddress = [&](SDValue Base, int64_t NodeOff, SDValue &OutBase,
-                            int64_t &OutOff) {
+  // 立即数域是 12 位有符号、按访问宽度缩放，所以可折进访存指令的字节范围是
+  // [-2048*Size, 2047*Size]（不是固定的 ±2000；那是 1 字节访问的范围）。
+  // Dhrystone Proc_8 的 "store (add ptr, 5000)" 是 4 字节访问：5000/4=1250
+  // 完全装得下，但固定 ±2000 的旧判据把它留成了 lu12i+addi+add 三条指令。
+  auto FoldMemAddress = [&](SDValue Base, int64_t NodeOff, unsigned Size,
+                            SDValue &OutBase, int64_t &OutOff) {
     OutBase = Base;
     OutOff = NodeOff;
     if (Base.getOpcode() != ISD::ADD)
@@ -227,7 +231,8 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       return;
     }
     int64_t Total = NodeOff + Add;
-    if (Total < -2000 || Total > 2000)
+    const int64_t Sz = (int64_t)std::max(1u, Size);
+    if (Total % Sz != 0 || Total < -2048 * Sz || Total > 2047 * Sz)
       return;
     OutBase = FoldBase;
     OutOff = Total;
@@ -1118,10 +1123,10 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       NodeOff = C->getSExtValue();
     SDValue FoldedBase;
     int64_t ImmOff;
-    FoldMemAddress(N->getOperand(1), NodeOff, FoldedBase, ImmOff);
+    unsigned MemBytes = (unsigned)(MemVT.getSizeInBits() / 8);
+    FoldMemAddress(N->getOperand(1), NodeOff, MemBytes, FoldedBase, ImmOff);
     SDValue Base, Off;
-    MaterializeMemOperands(FoldedBase, ImmOff,
-                           (unsigned)(MemVT.getSizeInBits() / 8), Base, Off);
+    MaterializeMemOperands(FoldedBase, ImmOff, MemBytes, Base, Off);
     SDValue Ops[] = {Off, Base, N->getOperand(0)};
     EVT ResTys[] = {N->getValueType(0), MVT::Other};
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, ResTys, Ops));
@@ -1143,10 +1148,10 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       NodeOff = C->getSExtValue();
     SDValue FoldedBase;
     int64_t ImmOff;
-    FoldMemAddress(N->getOperand(2), NodeOff, FoldedBase, ImmOff);
+    unsigned MemBytes = (unsigned)(MemVT.getSizeInBits() / 8);
+    FoldMemAddress(N->getOperand(2), NodeOff, MemBytes, FoldedBase, ImmOff);
     SDValue Base, Off;
-    MaterializeMemOperands(FoldedBase, ImmOff,
-                           (unsigned)(MemVT.getSizeInBits() / 8), Base, Off);
+    MaterializeMemOperands(FoldedBase, ImmOff, MemBytes, Base, Off);
     SDValue Ops[] = {Off, Base, N->getOperand(1), N->getOperand(0)};
     EVT ResTys[] = {MVT::Other};
     ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, ResTys, Ops));
