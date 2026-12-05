@@ -18,6 +18,7 @@ public:
   RMTargetLowering(const TargetMachine &TM, const RMSubtarget &STI);
 
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
+  SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
   // 单核模拟器：把所有 C11 atomics 在 IR 级展开成非原子操作
   // （AtomicExpand 的 NotAtomic 路径：普通 load/store、load-op-store、
   // cmpxchg -> load/cmp/store）。多核场景应改为 AMO/fence 或 libatomic 调用，

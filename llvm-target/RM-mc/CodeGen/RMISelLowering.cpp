@@ -10,6 +10,16 @@
 
 using namespace llvm;
 
+// 比较/分支的常量 0 操作数改用编译器零寄存器 r63：RM 的分支和比较指令都只有
+// 寄存器形式，没有立即数形式；不替换的话每处都要先执行一条 addi rd, r63, 0
+// 物化零（循环里这条指令会被反复执行，是动态指令数的主要浪费之一）。
+static SDValue useZeroReg(SDValue V, SelectionDAG &DAG) {
+  if (auto *C = dyn_cast<ConstantSDNode>(V))
+    if (C->isZero())
+      return DAG.getRegister(RM::R63, V.getValueType());
+  return V;
+}
+
 // LLVM 23.1.7 gates -gen-callingconv behind GET_CALLING_CONV_IMPL; older
 // snapshots ignore the extra macro, so define both for source compatibility.
 #define GET_CALLING_CONV
@@ -117,7 +127,75 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   setOperationAction(ISD::VAEND, MVT::Other, Expand);
   setOperationAction(ISD::VACOPY, MVT::Other, Expand);
 
+  // 目标 combine：消掉 i8/i16 的 zext 掩码 (and X, 2^N-1)。合法化会把
+  // zext i8->i32 变成这种掩码；RM 的 lbu/lhu（选择器对 anyext 载入也选它们）
+  // 已经把结果零扩展，所以只要操作数的每条来源都已知零扩展就能整条删掉。
+  setTargetDAGCombine(ISD::AND);
+
   computeRegisterProperties(STI.getRegisterInfo());
+}
+
+// RM 的 lbu/lhu 把结果零扩展到 64 位；选择器对 i8/i16 的 anyext(EXTLOAD)
+// 也选 lbu/lhu（与 RISC-V 后端的 "prefer unsigned" 一致），因此一个 i8/i16
+// 载入在寄存器里恒为 0..255 / 0..65535。据此可以证明某些值的高位为零，
+// 从而删掉合法化生成的 zext 掩码 (and X, 2^N-1)。
+static bool isKnownZeroExtended(SDValue V, unsigned Bits, unsigned Depth = 0) {
+  if (Depth > 8)
+    return false;
+  if (auto *C = dyn_cast<ConstantSDNode>(V))
+    return C->getAPIntValue().getActiveBits() <= Bits;
+  switch (V.getOpcode()) {
+  case ISD::AND: {
+    auto *C = dyn_cast<ConstantSDNode>(V.getOperand(1));
+    if (!C)
+      C = dyn_cast<ConstantSDNode>(V.getOperand(0));
+    if (!C)
+      return false;
+    APInt M = C->getAPIntValue();
+    return M.getActiveBits() <= Bits && M.isMask();
+  }
+  case ISD::ZERO_EXTEND:
+    return V.getOperand(0).getValueType().getSizeInBits() <= Bits;
+  case ISD::AssertZext: {
+    auto *VTSD = dyn_cast<VTSDNode>(V.getOperand(1));
+    return VTSD && VTSD->getVT().getSizeInBits() <= Bits;
+  }
+  case ISD::LOAD: {
+    auto *LN = cast<LoadSDNode>(V);
+    if (LN->getMemoryVT().getSizeInBits() > Bits)
+      return false;
+    // EXTLOAD 的高位形式上未定义，但 RM 选择器固定选 lbu/lhu（零扩展），
+    // 所以运行时的值就是零扩展的。
+    return LN->getExtensionType() == ISD::ZEXTLOAD ||
+           LN->getExtensionType() == ISD::EXTLOAD;
+  }
+  case ISD::SELECT:
+    return isKnownZeroExtended(V.getOperand(1), Bits, Depth + 1) &&
+           isKnownZeroExtended(V.getOperand(2), Bits, Depth + 1);
+  default:
+    return false;
+  }
+}
+
+SDValue RMTargetLowering::PerformDAGCombine(SDNode *N,
+                                            DAGCombinerInfo &DCI) const {
+  SelectionDAG &DAG = DCI.DAG;
+  if (N->getOpcode() == ISD::AND && N->getValueType(0).isInteger() &&
+      N->getValueType(0).getSizeInBits() <= 32) {
+    auto *C = dyn_cast<ConstantSDNode>(N->getOperand(1));
+    SDValue X = N->getOperand(0);
+    if (!C) {
+      C = dyn_cast<ConstantSDNode>(N->getOperand(0));
+      X = N->getOperand(1);
+    }
+    if (C) {
+      const APInt &M = C->getAPIntValue();
+      if (M.isMask() && M.getActiveBits() <= 32 &&
+          isKnownZeroExtended(X, M.getActiveBits()))
+        return X;
+    }
+  }
+  return SDValue();
 }
 
 SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
@@ -127,7 +205,8 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     SDValue LHS = Op.getOperand(0), RHS = Op.getOperand(1);
     SDValue TV = Op.getOperand(2), FV = Op.getOperand(3);
     ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(4))->get();
-    SDValue Cmp = DAG.getSetCC(DL, MVT::i64, LHS, RHS, CC);
+    SDValue Cmp = DAG.getSetCC(DL, MVT::i64, useZeroReg(LHS, DAG),
+                               useZeroReg(RHS, DAG), CC);
     return DAG.getNode(ISD::SELECT, DL, Op.getValueType(), Cmp, TV, FV);
   }
   case ISD::SELECT: {
@@ -138,6 +217,11 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     SDValue TV = Op.getOperand(1), FV = Op.getOperand(2);
     // i32 值也直接走 csel：两个候选值都是符号扩展形态，选出来仍是符号扩展形态。
     EVT OpVT = VT.isFloatingPoint() ? MVT::i64 : VT;
+    if (!VT.isFloatingPoint()) {
+      // 候选值是常量 0 时直接用零寄存器，省掉一次零物化。
+      TV = useZeroReg(TV, DAG);
+      FV = useZeroReg(FV, DAG);
+    }
     if (VT.isFloatingPoint()) {
       TV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, TV);
       FV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, FV);
@@ -155,9 +239,11 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     SDValue Chain = Op.getOperand(0);
     SDValue Cond = Op.getOperand(1);
     SDValue BB = Op.getOperand(2);
-    if (Cond.getValueType() != MVT::i64)
+    // i32 条件值是符号扩展形态：与零比较 != 0 在 32 位值域上等价，
+    // 不需要先 zext 到 i64（那要两条移位指令）。
+    if (Cond.getValueType() != MVT::i64 && Cond.getValueType() != MVT::i32)
       Cond = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i64, Cond);
-    SDValue Zero = DAG.getConstant(0, DL, MVT::i64);
+    SDValue Zero = DAG.getRegister(RM::R63, MVT::i64);
     return DAG.getNode(RMISD::BR_CC, DL, MVT::Other, Chain, Cond, Zero,
                        DAG.getTargetConstant(ISD::SETNE, DL, MVT::i64), BB);
   }
@@ -170,13 +256,14 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
       SDValue BB = Op.getOperand(4);
       ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
       SDValue Cmp = DAG.getSetCC(DL, MVT::i64, LHS, RHS, CC);
-      SDValue Zero = DAG.getConstant(0, DL, MVT::i64);
+      SDValue Zero = DAG.getRegister(RM::R63, MVT::i64);
       return DAG.getNode(RMISD::BR_CC, DL, MVT::Other, Chain, Cmp, Zero,
                          DAG.getTargetConstant(ISD::SETNE, DL, MVT::i64), BB);
     }
     ISD::CondCode CC = cast<CondCodeSDNode>(Op.getOperand(1))->get();
     return DAG.getNode(RMISD::BR_CC, DL, MVT::Other, Op.getOperand(0),
-                       Op.getOperand(2), Op.getOperand(3),
+                       useZeroReg(Op.getOperand(2), DAG),
+                       useZeroReg(Op.getOperand(3), DAG),
                        DAG.getTargetConstant(CC, DL, MVT::i64),
                        Op.getOperand(4));
   }

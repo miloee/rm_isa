@@ -809,6 +809,25 @@ void RMDAGToDAGISel::Select(SDNode *N) {
             ReplaceNode(N, Op0.getNode());
             return;
           }
+          // 融合 (shl (zext i32 x), k)：zext 的 "slli 32 + srli 32" 与外层
+          // 左移合并成 "slli 32 + srli 32-k" 两条，而不是三条。
+          // 算术：((x<<32)>>32)<<k == (x<<32)>>(32-k)，k 在 1..31 时成立
+          // （高位符号垃圾在 <<32 时被丢掉，右移 32-k 后正好落在 k..31+k）。
+          if (OpcN == ISD::SHL && Amt < 32) {
+            SDValue ZE = N->getOperand(0);
+            if (ZE.getOpcode() == ISD::ZERO_EXTEND &&
+                ZE.getOperand(0).getValueType() == MVT::i32) {
+              SDValue X = ZE.getOperand(0);
+              SDValue Sh32 = CurDAG->getTargetConstant(32, DL, MVT::i64);
+              SDValue T = SDValue(CurDAG->getMachineNode(
+                                      RM::SLLI, DL, MVT::i64, {X, Sh32}), 0);
+              SDValue Sh2 =
+                  CurDAG->getTargetConstant(32 - (int64_t)Amt, DL, MVT::i64);
+              ReplaceNode(N, CurDAG->getMachineNode(RM::SRLI, DL, MVT::i64,
+                                                    {T, Sh2}));
+              return;
+            }
+          }
           unsigned IOp = OpcN == ISD::SHL   ? RM::SLLI
                          : OpcN == ISD::SRL ? RM::SRLI
                                             : RM::SRAI;
@@ -969,11 +988,13 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       // f32->i32 的 bitcast 之后仍是符号扩展形态。
       Opc = RM::LW;
     } else if (MemVT == MVT::i16) {
-      // zext 载入用 lhu（i32 结果时 bit31=0，零扩展即正确形态）；
-      // sext/anyext 用 lh 得到符号扩展形态。
-      Opc = (LN->getExtensionType() == ISD::ZEXTLOAD) ? RM::LHU : RM::LH;
+      // sext 载入用 lh；zext 与 anyext 都用 lhu（与 RISC-V "prefer unsigned"
+      // 一致）：lhu 把高位定为零，DAG 层就能证明 zext 掩码多余
+      // （见 isKnownZeroExtended / PerformDAGCombine）。anyext 的高位本无定义，
+      // 选零扩展是合法细化，且 0..65535 在寄存器里就是规范形态。
+      Opc = (LN->getExtensionType() == ISD::SEXTLOAD) ? RM::LH : RM::LHU;
     } else if (MemVT == MVT::i8) {
-      Opc = (LN->getExtensionType() == ISD::ZEXTLOAD) ? RM::LBU : RM::LB;
+      Opc = (LN->getExtensionType() == ISD::SEXTLOAD) ? RM::LB : RM::LBU;
     } else {
       break;
     }
