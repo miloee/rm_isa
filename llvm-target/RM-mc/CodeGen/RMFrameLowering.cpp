@@ -73,28 +73,17 @@ void RMFrameLowering::emitPrologue(MachineFunction &MF,
   MachineBasicBlock::iterator MBBI = MBB.begin();
   DebugLoc DL = MBBI != MBB.end() ? MBBI->getDebugLoc() : DebugLoc();
 
-  // 编译器零寄存器 r63：函数里只要有一处使用，就在入口把它清零。
-  // 它被 getReservedRegs 保留，寄存器分配器不会放别的值进去。
-  if (&MBB == &MF.front()) {
-    bool UsesZero = false;
-    for (const MachineBasicBlock &B : MF) {
-      for (const MachineInstr &MI : B) {
-        for (const MachineOperand &MO : MI.operands()) {
-          if (MO.isReg() && MO.getReg() == RM::R63) {
-            UsesZero = true;
-            break;
-          }
-        }
-        if (UsesZero)
-          break;
-      }
-      if (UsesZero)
-        break;
-    }
-    if (UsesZero)
-      BuildMI(MBB, MBBI, DL, TII.get(RM::LU12I), RM::R63).addImm(0);
-  }
-
+  // 编译器零寄存器 r63 不再在这里清零：它现在是"进程入口状态"的一部分。
+  //
+  // 早先的写法是"函数里只要用到 r63 就在序言 lu12i r63, 0"，代价是每次函数
+  // 调用多执行一条指令（Dhrystone 动态 2170 条，CoreMark 4494 条）。但 r63 被
+  // getReservedRegs 保留，除了这条清零指令，编译器不会写它；而 ELF 入口的
+  // 机器状态（rmsim 的 uint64_t r[64] = {} 与 spike 的 XPR.reset()）保证所有
+  // GPR 初值为 0。于是把"r63 == 0"提升为进程级不变量：入口即成立，
+  // 之后没有任何代码破坏它，任何函数都可以直接把 r63 当零用。
+  //
+  // 约束：凡是进入本 target 生成代码的路径，都必须保证 r63 为 0（模拟器复位
+  // 状态满足；手写汇编入口只要不写 r63 也满足）。见 docs/RM-Dhrystone追赶.md。
   uint64_t StackSize = MFI.getStackSize();
   if (!StackSize)
     return;

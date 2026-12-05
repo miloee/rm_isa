@@ -88,6 +88,14 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   setBooleanContents(ZeroOrOneBooleanContent);
   setBooleanVectorContents(ZeroOrOneBooleanContent);
 
+  // 跳转表的最小表项数从默认 4 提高到 8。
+  // RM 上一次间接跳转（switch 分派）的代价是：边界检查 2 条 + 下标缩放 2~3 条 +
+  // 表基址物化 4 条（auipc+3xaddi）+ 取表项 1 + 相加 1 + jalr 1 ≈ 11 条；
+  // 而小 switch 的比较链平均只要 2~4 条比较。Dhrystone 的 Proc_6（5 个 case、
+  // 集中在 0..4）因此每调用一次多花 ~6 条指令（300 次调用 = 1800 条动态）。
+  // 表项少于 8 个时比较链几乎总是更便宜。
+  setMinimumJumpTableEntries(8);
+
   // C11 atomics：ISA 有 AMO/fence，但当前选择走"IR 级展开成 libatomic 调用"
   // 的路线（见 RMISelLowering.h），因此这里声明支持 64 位以内的原子访问，
   // 由 AtomicExpand pass 把它们变成 __atomic_* 调用。
