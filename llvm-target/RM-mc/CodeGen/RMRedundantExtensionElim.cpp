@@ -22,6 +22,8 @@
 #include "RMTargetMachine.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/CodeGen/MachineDominators.h"
+#include "llvm/InitializePasses.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
@@ -52,11 +54,14 @@ static ExtFact meetFacts(ExtFact A, ExtFact B) {
     return ExtFact{ExtKind::Zero, std::min(A.Width, B.Width)};
   if (A.Kind == ExtKind::Sign && B.Kind == ExtKind::Sign)
     return ExtFact{ExtKind::Sign, std::min(A.Width, B.Width)};
-  // 零扩展 a 位的值（< 2^a）在 b > a 时也满足"从 b 位符号扩展"。
-  if (A.Kind == ExtKind::Zero)
-    return (B.Width > A.Width) ? A : ExtFact{};
-  if (B.Kind == ExtKind::Zero)
-    return (A.Width > B.Width) ? B : ExtFact{};
+  // M2 fix: Zero vs Sign meet must not produce a narrow Zero fact.
+  // Counterexample: path A zero8 (0x00..0xff), path B sign16 of 0x80ff.
+  // Meeting them as Zero8 would wrongly claim bits 8..15 are always zero.
+  // Only width==1 is safe (0/1 is both zero1 and sign1); otherwise no fact.
+  if (A.Kind == ExtKind::Zero && B.Kind == ExtKind::Sign && A.Width == 1 && B.Width == 1)
+    return ExtFact{ExtKind::Zero, 1};
+  if (B.Kind == ExtKind::Zero && A.Kind == ExtKind::Sign && B.Width == 1 && A.Width == 1)
+    return ExtFact{ExtKind::Zero, 1};
   return ExtFact{};
 }
 
@@ -105,6 +110,10 @@ public:
   }
 
   bool runOnMachineFunction(MachineFunction &MF) override;
+  void getAnalysisUsage(AnalysisUsage &AU) const override {
+    AU.addRequired<MachineDominatorTreeWrapperPass>();
+    MachineFunctionPass::getAnalysisUsage(AU);
+  }
 
 private:
   MachineRegisterInfo *MRI = nullptr;
@@ -196,6 +205,7 @@ bool RMRedundantExtensionElim::runOnMachineFunction(MachineFunction &MF) {
   if (getenv("RM_NO_REDEXT"))
     return false;
   MRI = &MF.getRegInfo();
+  MachineDominatorTree &DT = getAnalysis<MachineDominatorTreeWrapperPass>().getDomTree();
   DefMI.clear();
   Facts.clear();
 
@@ -269,6 +279,31 @@ bool RMRedundantExtensionElim::runOnMachineFunction(MachineFunction &MF) {
   for (MachineInstr *MI : Dead) {
     Register Dst = MI->getOperand(0).getReg();
     Register Src = MI->getOperand(1).getReg();
+    // M1: replaceRegWith rewrites *all* uses, including PHI operands. A PHI
+    // incoming register must be defined in a block dominating that predecessor.
+    // Skip the deletion conservatively when it does not.
+    auto It = DefMI.find(Src);
+    const MachineInstr *SrcDef = It == DefMI.end() ? nullptr : It->second;
+    bool Safe = true;
+    if (SrcDef) {
+      for (MachineInstr &U : MRI->use_nodbg_instructions(Dst)) {
+        if (!U.isPHI())
+          continue;
+        for (unsigned I = 1; I + 1 < U.getNumOperands(); I += 2) {
+          if (!U.getOperand(I).isReg() || U.getOperand(I).getReg() != Dst)
+            continue;
+          MachineBasicBlock *Pred = U.getOperand(I + 1).getMBB();
+          if (!Pred || !DT.dominates(SrcDef->getParent(), Pred)) {
+            Safe = false;
+            break;
+          }
+        }
+        if (!Safe)
+          break;
+      }
+    }
+    if (!Safe)
+      continue;
     if (Dst != Src) {
       MRI->replaceRegWith(Dst, Src);
       if (!is_contained(Touched, Src))

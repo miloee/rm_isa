@@ -94,7 +94,6 @@ bool RMPreCoalesceSink::runOnMachineFunction(MachineFunction &MF) {
     MachineInstr *Where; // 移到这条指令之前
   };
   SmallVector<PendingMove, 16> Moves;
-  SmallVector<Register, 16> Touched;
 
   for (MachineBasicBlock &MBB : MF) {
     for (MachineInstr &MI : MBB) {
@@ -143,7 +142,11 @@ bool RMPreCoalesceSink::runOnMachineFunction(MachineFunction &MF) {
           User->getOperand(1).getReg() == Def) {
         Where = User;
       } else if (User->isPHI()) {
-        if (MBB.getFirstTerminator() != MBB.end())
+        // M3: MBB must actually be a predecessor of the PHI's block.
+        // Sinking to the terminator of a block that does not reach the PHI
+        // would move the instruction across an edge it never traverses.
+        if (MBB.isSuccessor(User->getParent()) &&
+            MBB.getFirstTerminator() != MBB.end())
           Where = &*MBB.getFirstTerminator();
       }
       if (!Where)
@@ -195,15 +198,21 @@ bool RMPreCoalesceSink::runOnMachineFunction(MachineFunction &MF) {
 
   for (PendingMove &M : Moves) {
     MachineBasicBlock *MBB = M.MI->getParent();
-    for (const MachineOperand &MO : M.MI->uses())
-      if (MO.isReg() && MO.getReg().isVirtual() &&
-          !llvm::is_contained(Touched, MO.getReg()))
-        Touched.push_back(MO.getReg());
     MBB->splice(M.Where->getIterator(), MBB, M.MI->getIterator());
   }
-  // 后移改变了"最后一次使用"的位置，旧的 kill 标志不再成立。
-  for (Register R : Touched)
-    MRI.clearKillFlags(R);
+  // M4: 后移改变了"最后一次使用"的位置，旧的 kill 标志不再成立。
+  // 不能只清被移动指令中源寄存器的标志：splice 跨越的区间里，任何虚拟
+  // 寄存器的最后一次使用位置都可能变了（包括 D 的定义/使用）。保守做法：
+  // 对每个受影响的 MBB 中出现的全部虚拟寄存器清 kill 标志。
+  for (PendingMove &M : Moves) {
+    MachineBasicBlock *MBB = M.MI->getParent();
+    for (MachineInstr &I : *MBB) {
+      for (MachineOperand &MO : I.operands()) {
+        if (MO.isReg() && MO.getReg().isVirtual())
+          MRI.clearKillFlags(MO.getReg());
+      }
+    }
+  }
   return true;
 }
 
