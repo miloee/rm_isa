@@ -36,6 +36,16 @@ def count(path, tohost=None, skip_bootrom=True):
                     jumps += 1
             else:
                 quad = insn & 3
+                if quad == 2:
+                    # C2 象限：c.jr（bit12=0）/ c.jalr（bit12=1）都是无条件跳转，
+                    # 判据是 funct3=100、rs2 字段=0、rs1≠0。之前完全没处理 C2，
+                    # 于是所有压缩的调用/返回都被漏掉（Dhrystone 少算约 8 千次）。
+                    funct3 = (insn >> 13) & 7
+                    bit12 = (insn >> 12) & 1
+                    rs1f = (insn >> 7) & 0x1f
+                    rs2f = (insn >> 2) & 0x1f
+                    if funct3 == 4 and rs2f == 0 and rs1f != 0:
+                        jumps += 1
                 if quad == 1:
                     funct3 = (insn >> 13) & 7
                     bit12 = (insn >> 12) & 1
@@ -46,7 +56,8 @@ def count(path, tohost=None, skip_bootrom=True):
                     # 是 RV 的 2.5 倍"的假象。
                     if funct3 == 6 or funct3 == 7:
                         cond += 1
-                    elif funct3 == 5 or (funct3 == 4 and rs2 == 0):
+                    elif funct3 == 5:
+                        # c.j（RV32 还有 c.jal）：无条件跳转
                         jumps += 1
                     elif funct3 == 1:
                         jumps += 1
