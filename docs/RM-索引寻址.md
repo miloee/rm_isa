@@ -62,8 +62,24 @@
 
 验收：`bash _tools/accept-all.sh --full` → **PASS=22 FAIL=0**。
 
-## 5. 遗留
+## 5. LINPACK 动态（已补齐）
 
-LINPACK 的**动态**指令数还没有对比数据：用 `_tools/bench-noop-runtime.c` 那套
-harness 构建的 RV64 版 LINPACK 在 spike 上不终止（RM 侧 30k 步就退出），
-需要换一个两边都能跑完的 LINPACK harness 才能量。
+原来的问题是：RV64 版 LINPACK 一进 `main` 就被 spike 判"非法指令"。
+根因不是编译器，而是 **spike 复位时 `mstatus.FS = 0`（FP 单元关闭）**——
+任何浮点指令都会 trap；CoreMark/Dhrystone 是纯整数所以从没暴露。
+在 `_tools/rvbench/start.s` 里加三条把 FS 置成 Dirty 就好了：
+
+```
+li t0, 0x6000
+csrs mstatus, t0
+```
+
+另外 LINPACK port 里 `while (linpack(...) < 10.) nreps *= 2;` 是按"时钟"自校准的，
+两侧时钟语义不同会让工作量不可比，对比时统一换成固定 `nreps=1`
+（`_tools/linpack-dyn-fixed.sh`）。
+
+| 基准 | RM 动态 | RV64GC 动态 | 差 |
+|---|---|---|---|
+| LINPACK | 29,951 | 33,177 | **−3,226（−9.7%）** |
+
+条件分支 3,083 vs 3,712（−629）、跳转 454 vs 870（−416）。
