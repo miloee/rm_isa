@@ -148,10 +148,13 @@ def LHUX : RM_R3Load<0, 0x63, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lhux
 def LWX : RM_R3Load<0, 0x64, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lwx $rd, $rs1, $rs2">;
 def LWUX : RM_R3Load<0, 0x65, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "lwux $rd, $rs1, $rs2">;
 def LDX : RM_R3Load<0, 0x66, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "ldx $rd, $rs1, $rs2">;
-def SBX : RM_R3Store<0, 0x67, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sbx $rd, $rs1, $rs2">;
-def SHX : RM_R3Store<0, 0x68, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "shx $rd, $rs1, $rs2">;
-def SWX : RM_R3Store<0, 0x69, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "swx $rd, $rs1, $rs2">;
-def SDX : RM_R3Store<0, 0x6A, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "sdx $rd, $rs1, $rs2">;
+// 索引存储：被存的值是**输入**（store 没有结果）。以前这里写成 (outs GPR:$rd)，
+// 汇编器按 asm 串仍能正确编码，但一旦由选择器生成机器指令，操作数 0 就被当成
+// 定义——store 会读一个没写过的寄存器，直接改坏内存。
+def SBX : RM_R3Store<0, 0x67, 0, (outs), (ins GPR:$rs1, GPR:$rs2, GPR:$rd), "sbx $rd, $rs1, $rs2">;
+def SHX : RM_R3Store<0, 0x68, 0, (outs), (ins GPR:$rs1, GPR:$rs2, GPR:$rd), "shx $rd, $rs1, $rs2">;
+def SWX : RM_R3Store<0, 0x69, 0, (outs), (ins GPR:$rs1, GPR:$rs2, GPR:$rd), "swx $rd, $rs1, $rs2">;
+def SDX : RM_R3Store<0, 0x6A, 0, (outs), (ins GPR:$rs1, GPR:$rs2, GPR:$rd), "sdx $rd, $rs1, $rs2">;
 // atomic RMW：读改写，带内存副作用（atomic 节点需要 chain）。
 let mayLoad = 1, mayStore = 1 in {
 def AMOADD_D : RM_R3Mem<0, 0x80, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amoadd.d $rd, $rs2, (${rs1})">;

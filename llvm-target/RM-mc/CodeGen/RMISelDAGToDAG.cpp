@@ -1148,6 +1148,34 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     int64_t NodeOff = 0;
     if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(2)))
       NodeOff = C->getSExtValue();
+    // 寄存器变址寻址：地址是 (add base, index)（两端都不是常量）、也没有额外
+    // 常量偏移时，直接用 lbx/lhx/lwx/ldx 一条指令完成 base+index。否则 LSR 把
+    // 两个归纳变量合并成 base+index 之后这里要先算一条 add。
+    if (NodeOff == 0 && !cast<MemSDNode>(N)->isVolatile()) {
+      SDValue Addr = N->getOperand(1);
+      if (Addr.getOpcode() == ISD::ADD &&
+          !isa<ConstantSDNode>(Addr.getOperand(0)) &&
+          !isa<ConstantSDNode>(Addr.getOperand(1))) {
+        unsigned XOpc = 0;
+        switch (Opc) {
+        case RM::LB: XOpc = RM::LBX; break;
+        case RM::LBU: XOpc = RM::LBUX; break;
+        case RM::LH: XOpc = RM::LHX; break;
+        case RM::LHU: XOpc = RM::LHUX; break;
+        case RM::LW: XOpc = RM::LWX; break;
+        case RM::LWU: XOpc = RM::LWUX; break;
+        case RM::LD: XOpc = RM::LDX; break;
+        default: break;
+        }
+        if (XOpc) {
+          SDValue Ops[] = {Addr.getOperand(0), Addr.getOperand(1),
+                           N->getOperand(0)};
+          EVT ResTys[] = {N->getValueType(0), MVT::Other};
+          ReplaceNode(N, CurDAG->getMachineNode(XOpc, DL, ResTys, Ops));
+          return;
+        }
+      }
+    }
     SDValue FoldedBase;
     int64_t ImmOff;
     unsigned MemBytes = (unsigned)(MemVT.getSizeInBits() / 8);
@@ -1182,6 +1210,30 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     int64_t NodeOff = 0;
     if (auto *C = dyn_cast<ConstantSDNode>(N->getOperand(3)))
       NodeOff = C->getSExtValue();
+    // 同 LOAD：sbx/shx/swx/sdx 一条指令完成 base+index。
+    if (NodeOff == 0 && !cast<MemSDNode>(N)->isVolatile()) {
+      SDValue Addr = N->getOperand(2);
+      if (Addr.getOpcode() == ISD::ADD &&
+          !isa<ConstantSDNode>(Addr.getOperand(0)) &&
+          !isa<ConstantSDNode>(Addr.getOperand(1))) {
+        unsigned XOpc = 0;
+        switch (Opc) {
+        case RM::SB: XOpc = RM::SBX; break;
+        case RM::SH: XOpc = RM::SHX; break;
+        case RM::SW: XOpc = RM::SWX; break;
+        case RM::SD: XOpc = RM::SDX; break;
+        default: break;
+        }
+        if (XOpc) {
+          // s?x 的操作数顺序：rs1(base), rs2(index), rd(被存的值), chain
+          SDValue Ops[] = {Addr.getOperand(0), Addr.getOperand(1),
+                           N->getOperand(1), N->getOperand(0)};
+          EVT ResTys[] = {MVT::Other};
+          ReplaceNode(N, CurDAG->getMachineNode(XOpc, DL, ResTys, Ops));
+          return;
+        }
+      }
+    }
     SDValue FoldedBase;
     int64_t ImmOff;
     unsigned MemBytes = (unsigned)(MemVT.getSizeInBits() / 8);

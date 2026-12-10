@@ -27,20 +27,14 @@ public:
         ST(TM->getSubtargetImpl(F)),
         TLI(ST->getTargetLowering()) {}
 
-  // 与 RISC-V 后端同样的 LSR 目标代价序：指令条数优先，并把"循环内要先算
-  // 一条 add 才能得到基址"（NumBaseAdds）折算成一个额外寄存器。
-  // 默认代价序（NumRegs 优先）会把两个指针归纳变量合并成一个 base+index，
-  // 在 RM 上每个访存都要多一条 add（RM 没有寄存器变址寻址），动态指令数反而
-  // 变多——strcpy 这类循环每轮白付一条 add。
-  bool isLSRCostLess(const TargetTransformInfo::LSRCost &C1,
-                     const TargetTransformInfo::LSRCost &C2) const {
-    unsigned C1NumRegs = C1.NumRegs + (C1.NumBaseAdds != 0);
-    unsigned C2NumRegs = C2.NumRegs + (C2.NumBaseAdds != 0);
-    return std::tie(C1.Insns, C1NumRegs, C1.AddRecCost, C1.NumIVMuls,
-                    C1.NumBaseAdds, C1.ScaleCost, C1.ImmCost, C1.SetupCost) <
-           std::tie(C2.Insns, C2NumRegs, C2.AddRecCost, C2.NumIVMuls,
-                    C2.NumBaseAdds, C2.ScaleCost, C2.ImmCost, C2.SetupCost);
-  }
+  // LSR 用 LLVM 默认代价序。
+  //
+  // 曾经为了"RM 没有寄存器变址寻址"而自定义过一个把 NumBaseAdds 折算成额外
+  // 寄存器的代价序，逼 LSR 少合并归纳变量。但 RM 的 ISA 其实**有**索引访存
+  // （lbx/lhx/lwx/ldx、sbx/shx/swx/sdx，地址 = rs1 + rs2），
+  // 所以 base+index 形式不需要额外 add——选择器现在直接选成 *_X 形式
+  // （见 RMISelDAGToDAG 的 LOAD/STORE case）。默认代价序反而静态更省：
+  // 全套 4347 → 4257 条，LINPACK 1263 → 1191 条。
 };
 
 } // namespace llvm
