@@ -40,7 +40,11 @@ def count(path, tohost=None, skip_bootrom=True):
                     funct3 = (insn >> 13) & 7
                     bit12 = (insn >> 12) & 1
                     rs2 = (insn >> 2) & 0x1f
-                    if funct3 == 6:
+                    # C1 象限的条件分支：funct3=110 是 c.beqz，funct3=111 是 c.bnez。
+                    # 之前只统计了 110，漏掉 c.bnez —— Dhrystone 的 strcmp/strcpy
+                    # 字节循环全用 c.bnez，少算约 1.5 万条，才会出现"RM 分支数
+                    # 是 RV 的 2.5 倍"的假象。
+                    if funct3 == 6 or funct3 == 7:
                         cond += 1
                     elif funct3 == 5 or (funct3 == 4 and rs2 == 0):
                         jumps += 1
