@@ -110,6 +110,22 @@ void RMAsmPrinter::emitInstruction(const MachineInstr *MI) {
     emitAddressMaterialization(MI);
     return;
   }
+  if (MI->getOpcode() == RM::FMADD_CG_D || MI->getOpcode() == RM::FMADD_CG_S ||
+      MI->getOpcode() == RM::FMADD_CG_H || MI->getOpcode() == RM::FMADD_CG_BF) {
+    // 融合乘加：加数与结果由 Constraints 约束成同一个寄存器，
+    // fmadd.* rd, rs1, rs2 就是 rd = rd + rs1*rs2。
+    unsigned Opc = MI->getOpcode() == RM::FMADD_CG_S   ? RM::FMADD_S
+                   : MI->getOpcode() == RM::FMADD_CG_H ? RM::FMADD_H
+                   : MI->getOpcode() == RM::FMADD_CG_BF ? RM::FMADD_BF
+                                                        : RM::FMADD_D;
+    MCInst M;
+    M.setOpcode(Opc);
+    M.addOperand(MCOperand::createReg(MI->getOperand(0).getReg()));
+    M.addOperand(MCOperand::createReg(MI->getOperand(2).getReg()));
+    M.addOperand(MCOperand::createReg(MI->getOperand(3).getReg()));
+    EmitToStreamer(*OutStreamer, M);
+    return;
+  }
   if (MI->getOpcode() == RM::CSEL_CG) {
     // 条件选择：条件必须放在保留的 c15(r15)。
     //   mv r15, cond    （RMCSelCondFold 已把比较结果直接写进 r15 时省略）

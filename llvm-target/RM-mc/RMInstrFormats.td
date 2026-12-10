@@ -356,6 +356,17 @@ def off21cg : Operand<iPTR>;
 // r15(c15) 在 getReservedRegs 里保留，专用于把条件值搬进 c0-c15 区。
 def CSEL_CG : RM_Pseudo<(outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2, GPR:$cond), []>;
 
+// 融合乘加（codegen-only）：rd = c + rs1*rs2。
+// ISA 的 fmadd.* 是两地址累加形式（rd = rd + rs1*rs2），所以伪指令把 rd 和加数
+// $c 约束成同一个寄存器：TwoAddressInstructionPass 会插一条 copy c -> rd（通常能
+// 被寄存器合并掉），AsmPrinter 只发一条 fmadd.*。于是 fmul+fadd 两条变一条。
+let Constraints = "$rd = $c" in {
+def FMADD_CG_D  : RM_Pseudo<(outs GPR:$rd), (ins GPR:$c, GPR:$rs1, GPR:$rs2), []>;
+def FMADD_CG_S  : RM_Pseudo<(outs GPR:$rd), (ins GPR:$c, GPR:$rs1, GPR:$rs2), []>;
+def FMADD_CG_H  : RM_Pseudo<(outs GPR:$rd), (ins GPR:$c, GPR:$rs1, GPR:$rs2), []>;
+def FMADD_CG_BF : RM_Pseudo<(outs GPR:$rd), (ins GPR:$c, GPR:$rs1, GPR:$rs2), []>;
+}
+
 def B : RM_Pseudo<(outs), (ins off21cg:$off21), []> {
   let isBranch = 1;
   let isTerminator = 1;

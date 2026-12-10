@@ -77,9 +77,17 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
                         ISD::FCOPYSIGN, ISD::SETCC})
       setOperationAction(Op, VT, Legal);
   }
-  for (MVT VT : {MVT::f64, MVT::f32, MVT::f16, MVT::bf16}) {
+  for (MVT VT : {MVT::f16, MVT::bf16}) {
     setOperationAction(ISD::FMA, VT, Expand);
     setOperationAction(ISD::FMULADD, VT, Expand);
+  }
+  // f32/f64 的 fma 直接选到 fmadd.*（ISA 本来就有）。两地址累加形式由
+  // FMADD_CG_* 伪指令的 Constraints 处理：TwoAddress 插的 COPY 通常被合并掉，
+  // 于是 RV64GC 能生成的 fmadd 我们也生成，不再退化成 fmul+fadd。
+  // FMULADD（llvm.fmuladd）语义允许融合，同样走 FMA。
+  for (MVT VT : {MVT::f64, MVT::f32}) {
+    setOperationAction(ISD::FMA, VT, Legal);
+    setOperationAction(ISD::FMULADD, VT, Legal);
   }
   for (MVT VT : {MVT::f32, MVT::f64})
     setOperationAction(ISD::FP_EXTEND, VT, Legal);

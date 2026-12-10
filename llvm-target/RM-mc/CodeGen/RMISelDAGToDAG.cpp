@@ -375,6 +375,18 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(FpBin(Kind, VT), DL, VT, Ops));
     return;
   }
+  case ISD::FMA:
+  case ISD::FMULADD: {
+    // a*b + c；ISA 的 fmadd 是两地址累加，加数 c 与结果共用寄存器（Constraints）。
+    MVT VT = N->getSimpleValueType(0);
+    unsigned Opc = VT == MVT::f32 ? RM::FMADD_CG_S
+                   : VT == MVT::f16 ? RM::FMADD_CG_H
+                   : VT == MVT::bf16 ? RM::FMADD_CG_BF
+                                     : RM::FMADD_CG_D;
+    SDValue Ops[] = {N->getOperand(2), N->getOperand(0), N->getOperand(1)};
+    ReplaceNode(N, CurDAG->getMachineNode(Opc, DL, VT, Ops));
+    return;
+  }
   case ISD::FSQRT: {
     MVT VT = N->getSimpleValueType(0);
     SDValue Ops[] = {N->getOperand(0)};
