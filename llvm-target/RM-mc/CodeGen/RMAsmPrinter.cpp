@@ -63,14 +63,14 @@ void RMAsmPrinter::emitAddressMaterialization(const MachineInstr *MI) {
   Auipc.addOperand(MCOperand::createExpr(AddrExpr));
   EmitToStreamer(*OutStreamer, Auipc);
 
-  for (unsigned I = 0; I != 2; ++I) {
-    MCInst Addi;
-    Addi.setOpcode(RM::ADDI);
-    Addi.addOperand(MCOperand::createReg(Rd));
-    Addi.addOperand(MCOperand::createReg(Rd));
-    Addi.addOperand(MCOperand::createImm(0));
-    EmitToStreamer(*OutStreamer, Addi);
-  }
+  // AUIPC 的立即数是 imm18 << 11，低位的 addi 是 11 位有符号：hi 取
+  // (delta + 1024) >> 11 之后 lo 必然落在 [-1024, 1023]，一条 addi 就够。
+  MCInst Addi;
+  Addi.setOpcode(RM::ADDI);
+  Addi.addOperand(MCOperand::createReg(Rd));
+  Addi.addOperand(MCOperand::createReg(Rd));
+  Addi.addOperand(MCOperand::createImm(0));
+  EmitToStreamer(*OutStreamer, Addi);
 }
 
 void RMAsmPrinter::emitJumpTableInfo() {

@@ -1112,8 +1112,8 @@ static bool execute(Sim &s) {
       s.r[d.rd] = static_cast<uint64_t>(d.imm) << 12;
       break;
     }
-    if (d.op == 1) {  // auipc：rd = pc + sext(imm18) << 12
-      s.r[d.rd] = pc + (static_cast<uint64_t>(d.imm) << 12);
+    if (d.op == 1) {  // auipc：rd = pc + sext(imm18) << 11（与 11 位 addi 配对，地址只需两条）
+      s.r[d.rd] = pc + (static_cast<uint64_t>(d.imm) << 11);
       break;
     }
     switch (static_cast<uint32_t>(d.imm)) {  // SYS（imm18 = 系统操作号）

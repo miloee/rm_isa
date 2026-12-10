@@ -116,7 +116,8 @@ funct8 = **group3(3 位) << 5 | op5(5 位)**；flags2 保留（当前必须为 0
 | LOAD/STORE | lb ±2KB、lh ±4KB、lw/ld ±8KB、ldp ±16KB |
 | I-ALU | imm11（±1KB） |
 | CSR | 4096 个 |
-| lu12i/auipc | ±512MB |
+| lu12i | ±512MB（imm18<<12） |
+| auipc | ±256MB（imm18<<11，配合一条 11 位 addi 即可物化符号地址） |
 | cseli | imm7 |
 
 ## 6. 字段宽度依据（为什么是最小化）

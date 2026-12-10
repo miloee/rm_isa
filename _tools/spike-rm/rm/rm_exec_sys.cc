@@ -54,8 +54,8 @@ bool exec_sys(Processor& proc, const Insn& d) {
     proc.set_reg(d.rd, static_cast<uint64_t>(d.imm) << 12);
     return true;
   }
-  if (d.op == 1) {  // auipc：rd = pc + sext(imm18) << 12
-    proc.set_reg(d.rd, d.pc + (static_cast<uint64_t>(d.imm) << 12));
+  if (d.op == 1) {  // auipc：rd = pc + sext(imm18) << 11（与 11 位 addi 配对，地址只需两条）
+    proc.set_reg(d.rd, d.pc + (static_cast<uint64_t>(d.imm) << 11));
     return true;
   }
   if (d.op != 2) return false;

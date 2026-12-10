@@ -7,8 +7,8 @@
 #   * e_machine = EM_RM (0x4D52), ELF64 little-endian, ET_EXEC, entry = _start
 #   * executable PT_LOAD program headers cover the entry point
 #   * no .rela.* sections remain (all relocations resolved)
-#   * the linker patched every 12-byte auipc + 2xaddi address materialisation;
-#     decoded addresses equal the symbol table values
+#   * the linker patched every auipc + addi (PC-relative, 8 bytes) address
+#     materialisation; decoded addresses equal the symbol table values
 #   * llc-generated object code (helper from IR) links and is called
 #   * (best effort) the linked program runs on RM-Tools/sim/rmsim through a
 #     flat image, printing "OK"

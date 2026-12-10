@@ -67,6 +67,16 @@ static void patchAddrSeq(uint8_t *Data, int64_t V) {
   patchImm(Data + 8, 0x7FF, static_cast<uint32_t>(Lo - Lo1));
 }
 
+// Patch the two-instruction PC-relative sequence auipc + addi.
+// AUIPC 的语义是 pc + sext(imm18) << 11，所以 hi 取 (V + 1024) >> 11 之后
+// lo = V - (hi << 11) 必然落在 [-1024, 1023]，正好是一条 11 位 addi。
+static void patchPcrelAddrSeq(uint8_t *Data, int64_t V) {
+  int64_t Hi = (V + 1024) >> 11;
+  int64_t Lo = V - (Hi << 11);
+  patchImm(Data, 0x3FFFF, static_cast<uint32_t>(Hi));
+  patchImm(Data + 4, 0x7FF, static_cast<uint32_t>(Lo));
+}
+
 class RMAsmBackend : public MCAsmBackend {
 public:
   RMAsmBackend() : MCAsmBackend(llvm::endianness::little) {}
@@ -112,8 +122,10 @@ public:
       patchImm(Data, 0x7FFF, static_cast<uint32_t>(Value));
       break;
     case RM::fixup_rm_abs_addr:
-    case RM::fixup_rm_pcrel_addr:
       patchAddrSeq(Data, static_cast<int64_t>(Value));
+      break;
+    case RM::fixup_rm_pcrel_addr:
+      patchPcrelAddrSeq(Data, static_cast<int64_t>(Value));
       break;
     }
   }

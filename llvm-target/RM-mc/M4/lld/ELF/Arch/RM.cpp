@@ -16,7 +16,7 @@
 //   R_RM_PCREL_12/21/15  PC-relative control transfers (disp or disp/4)
 //   R_RM_32 / R_RM_64    absolute data words
 //   R_RM_ADDR            lu12i + 2 x addi absolute address materialisation
-//   R_RM_PCREL_ADDR      auipc + 2 x addi PC-relative address materialisation
+//   R_RM_PCREL_ADDR      auipc + addi PC-relative address materialisation (2 insns)
 //
 // The address relocations patch a fixed 12-byte sequence:
 //   first instruction imm18 = hi = (V + 2048) >> 12
@@ -116,8 +116,19 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
   case R_RM_64:
     write64le(loc, val);
     break;
-  case R_RM_ADDR:
   case R_RM_PCREL_ADDR: {
+    // auipc 的语义是 pc + sext(imm18) << 11；hi 取 (V + 1024) >> 11 之后
+    // lo 必然落在 [-1024, 1023]，一条 11 位 addi 就够（地址物化两条指令）。
+    int64_t V = static_cast<int64_t>(val);
+    int64_t Hi = (V + 1024) >> 11;
+    int64_t Lo = V - (Hi << 11);
+    checkInt(ctx, loc, Hi, 18, rel);
+    patchImm(loc, 0x3FFFF, static_cast<uint32_t>(Hi));
+    checkInt(ctx, loc, Lo, 11, rel);
+    patchImm(loc + 4, 0x7FF, static_cast<uint32_t>(Lo));
+    break;
+  }
+  case R_RM_ADDR: {
     int64_t V = static_cast<int64_t>(val);
     int64_t Hi = (V + 2048) >> 12;
     int64_t Lo = V - (Hi << 12);

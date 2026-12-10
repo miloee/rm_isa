@@ -12,7 +12,8 @@ Checks:
   * ELF64 little-endian ET_EXEC with e_machine = EM_RM (0x4D52)
   * entry == _start, and a PT_LOAD (executable) covers it
   * no .rela.* sections remain
-  * every 12-byte auipc+2xaddi address materialisation decodes to the symbol
+  * every auipc+addi (PC-relative, 8 bytes) / lu12i+2xaddi (absolute, 12 bytes)
+  address materialisation decodes to the symbol
     table value of one of _stack_top / _out / _value / value  (the lo==2047
     case is encoded as "addi 1023; bseti rd, rd, 10")
   * a JAL points at helper (llc-generated object code linked in)
@@ -205,26 +206,36 @@ def is_jal(w):
 
 want_addr = {symbols[n] for n in ("_stack_top", "_out", "_value", "value", "result")}
 found_addr = set()
-for i in range(len(words) - 2):
-    _, w0 = words[i]
-    if not (is_auipc(w0) or is_lu12i(w0)):
-        continue
-    w1, w2 = words[i + 1][1], words[i + 2][1]
+# PC-relative（auipc）地址物化是两条：auipc 移位 11 + 一条 11 位 addi。
+# 绝对（lu12i）地址物化仍是三条：lu12i 移位 12 + 两条 11 位 addi。
+i = 0
+while i < len(words) - 1:
+    a0, w0 = words[i]
     d = rd(w0)
-    if not (is_addi(w1) and rd(w1) == d and rs1(w1) == d):
-        continue
-    hi = sext((w0 >> 4) & 0x3FFFF, 18)
-    lo = sext((w1 >> 4) & 0x7FF, 11)
-    if is_addi(w2) and rd(w2) == d and rs1(w2) == d:
-        lo += sext((w2 >> 4) & 0x7FF, 11)
-    elif is_bseti(w2) and rd(w2) == d and rs1(w2) == d and bseti_bit(w2) == 10:
-        # lo == 2047 case: addi 1023 ; bseti rd, rd, 10  => +1024
-        # w1 已是 +1023，bseti bit10 只需再加 +1024
-        lo += (1 << 10)
-    else:
-        continue
-    v = (hi << 12) + lo
-    found_addr.add(words[i][0] + v if is_auipc(w0) else v)
+    if is_auipc(w0):
+        w1 = words[i + 1][1]
+        if is_addi(w1) and rd(w1) == d and rs1(w1) == d:
+            hi = sext((w0 >> 4) & 0x3FFFF, 18)
+            lo = sext((w1 >> 4) & 0x7FF, 11)
+            found_addr.add(a0 + (hi << 11) + lo)
+            i += 2
+            continue
+    elif is_lu12i(w0) and i + 2 < len(words):
+        w1, w2 = words[i + 1][1], words[i + 2][1]
+        if is_addi(w1) and rd(w1) == d and rs1(w1) == d:
+            hi = sext((w0 >> 4) & 0x3FFFF, 18)
+            lo = sext((w1 >> 4) & 0x7FF, 11)
+            if is_addi(w2) and rd(w2) == d and rs1(w2) == d:
+                lo += sext((w2 >> 4) & 0x7FF, 11)
+            elif is_bseti(w2) and rd(w2) == d and rs1(w2) == d and bseti_bit(w2) == 10:
+                lo += (1 << 10)
+            else:
+                i += 1
+                continue
+            found_addr.add((hi << 12) + lo)
+            i += 3
+            continue
+    i += 1
 for a in sorted(want_addr):
     if a not in found_addr:
         bad("no patched address materialisation for 0x%X (found %s)"

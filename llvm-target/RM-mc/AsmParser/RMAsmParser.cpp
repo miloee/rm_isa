@@ -506,7 +506,8 @@ void RMAsmParser::emitLa(const MCInst &Inst, MCStreamer &Out, SMLoc IDLoc) {
   AUIPCInst.addOperand(MCOperand::createExpr(Addr));
   Out.emitInstruction(AUIPCInst, getSTI());
 
-  for (unsigned I = 0; I != 2; ++I) {
+  // AUIPC 是 imm18 << 11，配合一条 11 位 addi 就能覆盖 ±256MB。
+  {
     MCInst Addi;
     Addi.setOpcode(RM::ADDI);
     Addi.addOperand(MCOperand::createReg(Rd));
