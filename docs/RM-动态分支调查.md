@@ -1,36 +1,38 @@
-# 动态分支计数不一致的调查（未结案）
+# Dhrystone 动态对比失效：两侧执行的 strcpy 行为不同
 
-## 现象
+## 结论
 
-同一份 IR、同一 LLVM、同一 -O2、同一 no-op 运行时：
+之前“RM 动态分支比 RV 多 2.5 倍”不是编译器问题，而是**两侧的 Dhrystone 二进制在
+做不同的工作**：同一份 IR 编出来的两个二进制里，RM 执行了 9,362 次 strcpy 字节循环，
+RV 那边一次都没执行。所以 Dhrystone 的动态指令/动态分支数据目前都不能用来做验收。
 
-| 基准 | RM 动态 condbr | RV64GC 动态 condbr | RM 动态跳转 | RV 动态跳转 |
-|---|---|---|---|---|
-| CoreMark | 172,676 | 167,478 | 20,796 | 29,312 |
-| Dhrystone | **25,269** | **10,209** | **6,743** | **3,672** |
-| LINPACK | 3,083 | 3,712 | 454 | 870 |
+## 证据（逐 PC 统计）
 
-静态条件分支却是 RM 更少（合计 343 vs 371；Dhrystone 30 vs 33）。
-Dhrystone 的动态相差 2.5 倍，与静态结构矛盾。
+RM 侧用 rmsim 的 trace（注意 trace 输出在 stderr）按 PC 统计条件分支：
 
-## 已排除的可能
+| PC | 次数 | 所在函数 |
+|---|---|---|
+| 0x1180c | 9,362 | strcpy 的字节循环 bne r1, r63, -12 |
+| 0x11828 | 6,000 | strcmp |
+| 0x11838 | 5,700 | strcmp |
 
-1. **计数口径错**：用合成程序验证了两个计数器都正确——
-   `li r1,100; loop: addi r1,r1,-1; bne r1,r63,loop` 在 rmsim 上是
-   `steps=205 condbr=100`；RV 等价程序在 spike 上是 `instructions=213 condbr=100`。
-2. **展开（unroll）**：RM 和 RV 两侧分别用 `-unroll-threshold=0/150/300/600/1000/1200`
-   编译 Dhrystone，静态规模与动态计数**完全不变**——两侧都没有展开热循环。
-3. **压缩指令漏计**：rv-log-count.py 对 C1 象限 funct3=110/111（c.beqz/c.bnez）
-   有单独分支，静态反汇编也确认 RV 侧 33 条条件分支里有 11 条 beqz、3 条 bnez。
-4. **FP/mstatus**：Dhrystone 是纯整数，与本轮修的 mstatus.FS 无关。
+RM 合计 25,269 次条件分支，其中 strcpy+strcmp 占 21,062（83%）。
 
-## 剩余怀疑
+RV 侧用 spike 的 commit log 同样统计：0x800010b0-0x800010c2（strcpy）**0 次**，
+0x800010c2-0x800010ec（strcmp）6,300 次。反汇编确认 RV 的 main 里有 4 处
+`jal 0x800010b0 <strcpy>`，调用发生了但循环体没进——源串首字节是 0（空串）。
 
-两侧静态规模相近（RM 839 / RV 820 条，含运行时），却执行出 2.5 倍的
-控制流密度，只能是**两侧实际执行的工作量不同**，即 Dhrystone 的
-`Number_Of_Runs` 或某条循环边界在两个二进制里取到了不同的值。
-这需要从两侧 main 里 `Number_Of_Runs` 的取值路径对比（RM 侧 port 的
-`dhry_pack_1.c` 里 `Number_Of_Runs = n`，n 来自 main 的参数/默认宏）。
+## 已排除
 
-**在查清之前，动态分支数不能作为验收依据**；验收用的是静态分支/跳转数
-（`_tools/rm-vs-rv-static.py` 的 condbr / jumps 两列），RM 三项基准都更低。
+- 计数器本身：合成循环两侧都精确报 100。
+- 展开：两侧 0/150/300/600/1000/1200 六档 unroll 阈值，静态与动态完全不变。
+- 静态结构：RM 30 条 / RV 33 条条件分支，规模相当（839 vs 820 条指令）。
+
+## 下一步
+
+1. 查 RV 侧 strcpy 的源指针为何指向空串：最可能是 `_tools/rvbench/rv.ld` 对
+   `.rodata/.srodata` 的放置，或 `_tools/bench-noop-runtime.c` 的字符串处理。
+2. 修好后重测 Dhrystone 动态数据；在那之前 Dhrystone 的动态指令数与分支数
+   都不作为验收依据。CoreMark/LINPACK 的动态数据也要同样检查一遍。
+
+静态数据（`_tools/rm-vs-rv-static.py`）不受影响：它只比编译产物，不跑程序。
