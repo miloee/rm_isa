@@ -333,9 +333,14 @@ bool RMRedundantExtensionElim::runOnMachineFunction(MachineFunction &MF) {
       // 源已经满足 i32 的符号扩展规范形态（0/1 的比较结果、或 sext32 生产者），
       // 这条 sext.w 就是恒等，与消费者无关。
       ExtFact SrcF = factOfReg(Src);
+      // 零扩展：值 < 2^Width（Width<=31 时 bit31 必为 0，sext.w 才是恒等；
+      // Width==32 时 bit31 可能为 1，sext.w 会把高 32 位补成 1，不是恒等）。
+      // 符号扩展：值 = sext_W(x)，W<=32 时 bit63..bit31 全部等于 bit(W-1)，
+      // 整个 64 位值本来就是"低 32 位的符号扩展"，sext.w 一定是恒等——
+      // 所以 lh/lb 载入后接 addiw rd, rs, 0 也可以直接删掉。
       bool AlreadyCanonical =
           (SrcF.Kind == ExtKind::Zero && SrcF.Width <= 31) ||
-          (SrcF.Kind == ExtKind::Sign && SrcF.Width == 32);
+          (SrcF.Kind == ExtKind::Sign && SrcF.Width <= 32);
       if (AlreadyCanonical) {
         DeadSext.push_back(&MI);
         continue;
