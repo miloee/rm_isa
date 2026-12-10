@@ -1,6 +1,7 @@
 //===- RMTargetMachine.cpp - RM Target Machine -------------*- C++ -*-===//
 #include "RMTargetMachine.h"
 #include "RMMachineFunctionInfo.h"
+#include "RMCSelCondFold.h"
 #include "RMPreCoalesceSink.h"
 #include "RMRedundantExtensionElim.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
@@ -77,6 +78,9 @@ public:
   void addPreRegAlloc() override {
     addPass(createRMRedundantExtensionElimPass());
     addPass(createRMPreCoalesceSinkPass());
+    // csel 的条件必须经 r15(c15)：把"同块、单 use"的比较结果直接写进 r15，
+    // 省掉 AsmPrinter 展开时那条 mv r15, cond（每个条件选择一条）。
+    addPass(createRMCSelCondFoldPass());
   }
 
   // 把 C11 atomics 展开成 libatomic 风格调用（见 RMISelLowering.h 的
