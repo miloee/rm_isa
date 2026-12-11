@@ -16,10 +16,14 @@
 //   * 全部使用都必须是 CSEL_CG 的条件操作数（第 3 个操作数）；
 //   * 定义点写的是普通 GPR 虚拟寄存器，且它所在的寄存器类里确实有 r15；
 //   * 定义点到最后一个使用之间不许出现任何对 r15 的读或写——既保证不会踩到别的
-//     已折叠的条件，也保证后面再折叠时不会踩到这一条（扫描的是当时的 IR，
-//     之前的折叠已经落成 r15 操作数，所以会被看到）。
+//     已折叠的条件，也保证后面再折叠时不会踩到这一条。
 //
-// 折叠后 AsmPrinter 看到条件操作数已经是 r15，只发一条 csel。
+// 关键约束：r15 是**一个**物理寄存器，一条折叠把 r15 的活区间扩大成
+// [定义点, 最后一次 csel]。同一基本块里可能有多个可折叠的条件，它们的区间
+// 会互相重叠甚至交叉（例如 sin 里 "x<0" 的区间一直延伸到函数末尾，中间又插进
+// 一条 "ax>PIO2" 的比较）。所以先把所有候选区间收集起来，按定义点排序后做
+// 区间调度，只接受互不重叠的那些——否则后折叠的那条会把前一条还活着的 r15
+// 值改掉，csel 拿到错误的条件（表现为 sin 的正负号错乱）。
 //
 //===----------------------------------------------------------------------===//
 
@@ -33,6 +37,7 @@
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/TargetInstrInfo.h"
 
+#include <algorithm>
 #include <iterator>
 
 using namespace llvm;
@@ -51,7 +56,21 @@ public:
     const bool Dbg = getenv("RM_CSEL_FOLD_DEBUG") != nullptr;
     unsigned Seen = 0, Folded = 0, UsesFolded = 0;
 
+    // 一条候选折叠：把 Cond 的定义点改成 r15，区间是 [DefPos, LastUsePos]。
+    struct Cand {
+      MachineInstr *Def;
+      unsigned DefPos, LastUsePos;
+      SmallVector<MachineOperand *, 4> Uses;
+    };
+
     for (MachineBasicBlock &MBB : MF) {
+      // 基本块内给每条指令编号，用来做区间比较。
+      DenseMap<const MachineInstr *, unsigned> Pos;
+      unsigned P = 0;
+      for (MachineInstr &MI : MBB)
+        Pos[&MI] = P++;
+
+      SmallVector<Cand, 8> Cands;
       for (MachineInstr &MI : MBB) {
         if (MI.getOpcode() != RM::CSEL_CG)
           continue;
@@ -79,6 +98,7 @@ public:
         // 所有使用者都必须是同一基本块里的 CSEL_CG 条件操作数。
         SmallVector<MachineOperand *, 4> Uses;
         bool AllUsesAreCselCond = true;
+        unsigned LastUsePos = Pos[Def];
         for (MachineOperand &U : MRI.use_operands(CondReg)) {
           MachineInstr *UI = U.getParent();
           if (!UI || UI->getOpcode() != RM::CSEL_CG || U.getOperandNo() != 3 ||
@@ -86,17 +106,50 @@ public:
             AllUsesAreCselCond = false;
             break;
           }
+          if (Pos[UI] <= Pos[Def]) {
+            // 使用在定义之前（循环回边等情况）——保守放弃。
+            AllUsesAreCselCond = false;
+            break;
+          }
           Uses.push_back(&U);
+          LastUsePos = std::max(LastUsePos, Pos[UI]);
         }
         if (!AllUsesAreCselCond || Uses.empty())
           continue;
 
-        // 定义点 -> 最后一个使用之间不许碰 r15。
-        MachineInstr *LastUse = Uses.back()->getParent();
+        Cands.push_back({Def, Pos[Def], LastUsePos, std::move(Uses)});
+      }
+
+      if (Cands.empty())
+        continue;
+      llvm::sort(Cands, [](const Cand &A, const Cand &B) {
+        return A.DefPos < B.DefPos;
+      });
+
+      // 区间调度：已承诺的 r15 活区间是 [0, TrackEnd]（按定义点升序扫，
+      // 只要新区间起点不在已承诺区间内部就不会互相踩）。
+      bool HasTrack = false;
+      unsigned TrackEnd = 0;
+      for (Cand &C : Cands) {
+        if (HasTrack && C.DefPos <= TrackEnd)
+          continue; // 与已折叠条件的 r15 活区间重叠，放弃
+        // 定义点 -> 最后一次使用之间不许出现别的 r15 访问。注意还要把"未折叠的
+        // CSEL_CG"算成冲突：这类指令在 AsmPrinter 展开时会自己发一条
+        // "mv r15, cond'"，MIR 层看不到对 r15 的写，但汇编层会覆盖我们的条件。
+        SmallVector<MachineInstr *, 4> UseMIs;
+        for (MachineOperand *U : C.Uses)
+          UseMIs.push_back(U->getParent());
         bool Clash = false;
-        for (auto It = std::next(Def->getIterator()); &*It != LastUse; ++It) {
+        for (auto It = std::next(C.Def->getIterator()); It != MBB.end(); ++It) {
+          if (Pos[&*It] > C.LastUsePos)
+            break;
           if (It->modifiesRegister(RM::R15, &TRI) ||
               It->readsRegister(RM::R15, &TRI)) {
+            Clash = true;
+            break;
+          }
+          if (It->getOpcode() == RM::CSEL_CG &&
+              !llvm::is_contained(UseMIs, &*It)) {
             Clash = true;
             break;
           }
@@ -106,12 +159,16 @@ public:
 
         // 目的寄存器直接改成 r15，所有使用也改读 r15。
         // 虚拟寄存器的使用/定义链由 MachineOperand::setReg 维护。
-        DefOp.setReg(RM::R15);
-        for (MachineOperand *U : Uses)
+        C.Def->getOperand(0).setReg(RM::R15);
+        for (MachineOperand *U : C.Uses)
           U->setReg(RM::R15);
         Changed = true;
         ++Folded;
-        UsesFolded += Uses.size();
+        UsesFolded += C.Uses.size();
+        if (!HasTrack || C.LastUsePos > TrackEnd) {
+          HasTrack = true;
+          TrackEnd = C.LastUsePos;
+        }
       }
     }
     if (Dbg)

@@ -93,6 +93,23 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
     setOperationAction(ISD::FP_EXTEND, VT, Legal);
   for (MVT VT : {MVT::f32, MVT::f64})
     setOperationAction(ISD::FP_ROUND, VT, Legal);
+  // 不要生成"扩展载入 / 截断存储"形式的 FP 访存：
+  //   fpext (load f32) -> extload f32->f64
+  //   fptrunc (store f64) -> truncstore f64->f32
+  // RM 的 lw/sw 只是搬 32 位位型，不做类型转换，这两种形式一旦出现就会把
+  // f32 的位当成 f64 用（TACLe lms 因此返回 INT_MAX）。RV64 后端同样把
+  // 它们保持成 Expand，于是生成 flw + fcvt.d.s / fcvt.s.d + fsw。
+  setLoadExtAction(ISD::EXTLOAD, MVT::f64, MVT::f32, Expand);
+  setLoadExtAction(ISD::EXTLOAD, MVT::f64, MVT::f16, Expand);
+  setLoadExtAction(ISD::EXTLOAD, MVT::f64, MVT::bf16, Expand);
+  setLoadExtAction(ISD::EXTLOAD, MVT::f32, MVT::f16, Expand);
+  setLoadExtAction(ISD::EXTLOAD, MVT::f32, MVT::bf16, Expand);
+  // setTruncStoreAction(值类型, 内存类型)：f64 值写进 f32 内存必须先 fcvt.s.d。
+  setTruncStoreAction(MVT::f64, MVT::f32, Expand);
+  setTruncStoreAction(MVT::f64, MVT::f16, Expand);
+  setTruncStoreAction(MVT::f64, MVT::bf16, Expand);
+  setTruncStoreAction(MVT::f32, MVT::f16, Expand);
+  setTruncStoreAction(MVT::f32, MVT::bf16, Expand);
   setBooleanContents(ZeroOrOneBooleanContent);
   setBooleanVectorContents(ZeroOrOneBooleanContent);
 

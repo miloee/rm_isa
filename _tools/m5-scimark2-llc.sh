@@ -15,7 +15,7 @@ SPIKE=/home/milo/rvv-alt/riscv-isa-sim/riscv-isa-sim/build/rm-spike
 RMSIM=$ROOT/RM-Tools/sim/rmsim
 mkdir -p "$D"
 
-BASE='--target=riscv64-unknown-elf -march=rv64imafd -mabi=lp64d -fno-builtin -ffreestanding -std=gnu89 -w -S -emit-llvm'
+BASE='--target=riscv64-unknown-elf -march=rv64imafd -mabi=lp64d -fno-builtin -ffreestanding -std=gnu89 -w -ffp-contract=off -S -emit-llvm'
 INC="-I$SRC -I$PORT -I$STUBS"
 KERNELS='array Random FFT SOR LU MonteCarlo SparseCompRow'
 
