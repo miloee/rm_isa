@@ -148,12 +148,26 @@ LINPACK 动态从 29951 降到 28378（成对访存 pass 的收益）。
 | Mälardalen | **29/29** |
 | TACLe | 19/20（matrix1 是 clang 的 UB 优化，见下） |
 | BEEBS | 16/16 |
+| Embench | 15/16（slre 编译期慢、nsichneu 需约 2e9 步，见下） |
+| MiBench small | **7/7** |
 | SciMark2 | PASS（五个内核 checksum 三方一致） |
 | mbedTLS | PASS（MD5/SHA1/SHA256 三方摘要一致） |
 
 **matrix1 说明**：clang `-O2` 把 `matrix1_return()` 里 `C[i] (i <= 100)` 的
 越界读当作 UB，直接生成了一个 `for(;;);` 死循环（IR 层就是 `20: br label %20`）。
 同一份 IR 用 RV64 后端编译出来也是 `j .` 自循环——不是 RM 后端的问题。
+
+**slre / nsichneu 说明**：这两个是**编译/运行时间**问题，不是正确性。
+
+* `slre`：`llc -O2` 在它上面要 60–95 秒。定位结果是 Loop Strength Reduction
+  在把 `slre_match` 内联后的超大函数上爆炸——`-O1`/`-O0` 正常，
+  `-disable-lsr` 后 0.02 秒；`opt -passes=loop-reduce` 单独跑同一文件也是
+  0.02 秒（说明是 llc 的 IR 管线到达 LSR 时的函数形态问题，不是 LSR 本身）。
+  试过三种 LSR 代价序（LLVM 默认 / Insns 优先 / NumBaseAdds 折算寄存器）
+  都慢，`-lsr-complexity-limit` 也无效。属于**预存缺陷**：上一轮 Embench
+  全量跑同样在这里超时（当时的上限是 700 s）。
+* `nsichneu`：本身就是约 2×10⁹ 步的大基准（rmsim 的 `--stats` 正好在 2e9
+  步上限收住，`spike-rm` 跑 600 s 还没完）。原生构建同样要跑很久。
 
 ## 5. 复现
 
