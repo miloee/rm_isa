@@ -2,6 +2,7 @@
 #include "RMTargetMachine.h"
 #include "RMMachineFunctionInfo.h"
 #include "RMCSelCondFold.h"
+#include "RMPairMem.h"
 #include "RMPreCoalesceSink.h"
 #include "RMRedundantExtensionElim.h"
 #include "llvm/CodeGen/CodeGenTargetMachineImpl.h"
@@ -82,6 +83,13 @@ public:
     // 省掉 AsmPrinter 展开时那条 mv r15, cond（每个条件选择一条）。
     addPass(createRMCSelCondFoldPass());
   }
+
+  // PEI（prologue/epilogue 插入 + 帧索引消解）之后：把物理寄存器天然相邻的
+  // 两条 ld/sd 合并成 ldp/stp。主要收益在序言/尾声的 callee-saved 保存恢复
+  // （CSR_RM 是连续寄存器，RMFrameLowering 又把它们放进连续栈槽）。
+  // 必须放在 PEI 之后——保存/恢复指令是 PEI 才插进来的，帧偏移也要等它消解
+  // 成立即数。见 RMPairMem.cpp。
+  void addPreEmitPass() override { addPass(createRMPairMemPass()); }
 
   // 把 C11 atomics 展开成 libatomic 风格调用（见 RMISelLowering.h 的
   // shouldExpandAtomic*InIR）：RM 是单核模拟器目标，运行库用普通 load/store

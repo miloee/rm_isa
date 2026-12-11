@@ -15,6 +15,7 @@ add_llvm_component_library(LLVMRMCodeGen
   RMCSelCondFold.cpp
   RMPreCoalesceSink.cpp
   RMRedundantExtensionElim.cpp
+  RMPairMem.cpp
   RMRegisterInfo.cpp
   RMSubtarget.cpp
   RMTargetMachine.cpp

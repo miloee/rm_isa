@@ -65,6 +65,25 @@ void RMFrameLowering::processFunctionBeforeFrameFinalized(
   }
 }
 
+bool RMFrameLowering::assignCalleeSavedSpillSlots(
+    MachineFunction &MF, const TargetRegisterInfo * /*TRI*/,
+    std::vector<CalleeSavedInfo> &CSI) const {
+  if (CSI.empty())
+    return false;
+  MachineFrameInfo &MFI = MF.getFrameInfo();
+  // MachineFrameInfo 里后创建的对象拿到更低的偏移，所以倒着创建：CSI 按
+  // 寄存器升序进来，最后创建的（最小寄存器）落在最低地址，于是
+  // 寄存器升序 <=> 偏移升序，序言/尾声的保存恢复序列可以直接配对。
+  const size_t N = CSI.size();
+  for (size_t I = 0; I < N; ++I) {
+    size_t Rev = N - 1 - I;
+    int Idx = MFI.CreateStackObject(8, Align(8), /*isSpillSlot=*/true);
+    CSI[Rev].setFrameIdx(Idx);
+    (void)I;
+  }
+  return true;
+}
+
 void RMFrameLowering::emitPrologue(MachineFunction &MF,
                                    MachineBasicBlock &MBB) const {
   const MachineFrameInfo &MFI = MF.getFrameInfo();
