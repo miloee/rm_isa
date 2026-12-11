@@ -130,6 +130,17 @@ void *calloc(unsigned long n, unsigned long s) {
   if (p) memset(p, 0, n * s);
   return p;
 }
+void *memmove(void *d, const void *s, unsigned long n) {
+  unsigned char *dd = (unsigned char *)d;
+  const unsigned char *ss = (const unsigned char *)s;
+  if (dd < ss) {
+    while (n--) *dd++ = *ss++;
+  } else {
+    dd += n; ss += n;
+    while (n--) *--dd = *--ss;
+  }
+  return d;
+}
 int memcmp(const void *a, const void *b, unsigned long n) {
   const unsigned char *x = a, *y = b;
   for (unsigned long i = 0; i < n; i++)

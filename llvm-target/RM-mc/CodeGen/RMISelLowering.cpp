@@ -65,6 +65,12 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   for (unsigned Op : {ISD::BSWAP, ISD::ROTL, ISD::ROTR, ISD::MULHU,
                       ISD::MULHS})
     setOperationAction(Op, MVT::i32, Expand);
+  // 64 位乘法的"高低两半"：ISA 有 mulh/mulhsu/mulhu，把 *_LOHI 标成合法，
+  // 这样 UMULO/SMULO（以及 i128 乘法的合法化）会展开成两条已知指令，而不是
+  // 生成一个 RM 选不出来的 i64,i64 = umul_lohi 节点
+  // （Embench aha-mont64 就撞在这里：RM ISel: cannot select node umul_lohi）。
+  setOperationAction(ISD::UMUL_LOHI, MVT::i64, Expand);
+  setOperationAction(ISD::SMUL_LOHI, MVT::i64, Expand);
   // 条件选择/比较分支：i32 与 i64 走同一套自定义下降。
   setOperationAction(ISD::SELECT, MVT::i32, Custom);
   setOperationAction(ISD::SELECT_CC, MVT::i32, Custom);
