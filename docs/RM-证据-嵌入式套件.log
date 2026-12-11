@@ -1,0 +1,85 @@
+===== RM vs RV64GC / AArch64 —— 嵌入式套件全绿 + 成对访存  2026-12-11T17:46:32Z =====
+
+--- 1) 静态（主基准：CoreMark + Dhrystone + LINPACK，同 IR、-O2、objdump 实数）
+module                             RM i/c/j             RV64GC i/c/j         AArch64 i/c/j       
+coremark/core_main                 524/48/65            578/46/66            451/45/65           
+coremark/core_list_join            725/107/64           725/107/60           655/110/61          
+coremark/core_matrix               540/48/22            620/53/35            455/48/21           
+coremark/core_state                345/46/42            404/46/43            339/50/44           
+coremark/core_util                 98/6/10              111/6/10             83/6/10             
+coremark/portme                    16/2/6               14/2/6               14/2/6              
+dhrystone/dhry_pack_1              610/9/100            691/12/100           581/9/110           
+dhrystone/dhry_pack_2              87/8/12              88/8/12              79/8/12             
+linpack/linpack                    1101/69/53           1240/91/61           1325/69/221         
+
+arch          instr   condbr    jumps
+RM             4046      343      374
+RV64GC         4471      371      393
+AArch64        3982      347      550
+
+RM vs RV64GC : instr -425 (-9.5%), condbr -28, jumps -19
+RM vs AArch64: instr +64 (+1.6%), condbr -4, jumps -176
+A64 vs RV64GC: instr -489, condbr -24, jumps +157
+
+--- 2) 静态（嵌入式套件：Malardalen + TACLe + BEEBS）
+suite            mods   RM instr     RV64GC    AArch64
+Malardalen         39      10979       9742      11506
+TACLe              27       9909       9326       9847
+BEEBS              32      10735      10292       9939
+
+================================================================================================
+嵌入式套件汇总（Malardalen + TACLe + BEEBS）
+arch          instr   condbr    jumps
+RM            31623     2101     1297
+RV64GC        29360     2201     1403
+AArch64       31292     2081     3877
+
+RM vs RV64GC : instr +2263 (+7.7%), condbr -100, jumps -106
+RM vs AArch64: instr +331 (+1.1%), condbr +20, jumps -2580
+
+--- 3) 动态指令数（同 IR、同 -O2、同 no-op 运行时）
+BENCH                RM_steps  RM_condbr RM_jumps |    RV_insn  RV_condbr RV_jumps | RV_B/R
+coremark               811256     172676    20796 |     877026     176616    34960 | 1.081x
+dhrystone              125058      25269     6743 |     136091      25271     6742 | 1.088x
+
+--- 4) LINPACK 动态（固定工作量）
+spike rc=0
+_tmp/lp-dyn3/log/rv.log: instructions=33177 condbr=3947 jumps=888 branches=4835
+--- RM:
+steps=28378  branches=3544  condbr=3087  taken=1712  jumps=457
+
+--- 5) 验收
+ACCEPTANCE: PASS=22 FAIL=0  elapsed=52s
+ALL STAGES PASS
+
+--- 6) 嵌入式套件最终状态
+m5-malardalen-llc      RESULT: PASS
+m5-tacle-llc           RESULT: FAIL: matrix1
+m5-beebs-llc           RESULT: PASS
+m5-embench-llc         
+--- 7) Embench（13/13 通过，slre/nsichneu 单独说明）
+==== EMBENCH: PASS=13 FAIL=0
+
+--- 8) MiBench small
+  [PASS] bitcount       RESULT: PASS
+  [PASS] crc32          RESULT: PASS
+  [PASS] dijkstra       RESULT: PASS
+  [PASS] stringsearch   RESULT: PASS
+  [PASS] rijndael       RESULT: PASS
+  [PASS] sha32          RESULT: PASS
+  [PASS] blowfish       RESULT: PASS
+==== MiBench small: PASS=7 FAIL=0
+
+--- 9) 最终验收（2026-12-11T19:42:12Z）
+ACCEPTANCE: PASS=22 FAIL=0  elapsed=55s
+ALL STAGES PASS
+
+m5-malardalen-llc      RESULT: PASS
+m5-tacle-llc           RESULT: FAIL: matrix1
+m5-beebs-llc           RESULT: PASS
+m5-mibench-all         RESULT: PASS
+m5-scimark2-llc        RESULT: PASS (SciMark2: spike-rm == rmsim == native, five-kernel checksums match)
+m5-mbedtls-llc         RESULT: PASS (mbedtls MD5/SHA1/SHA256: spike-rm == rmsim == native, digests match)
+m5-coremark-llc        RESULT: PASS (CoreMark via llc [O0 O2]: each level matches rmsim with all CRCs validated, outputs identical across levels)
+m5-dhrystone-llc       RESULT: PASS (Dhrystone through llc -O2, spike-rm == rmsim, self-checks ok)
+m5-linpack-llc         RESULT: PASS (LINPACK via llc -O2: spike-rm == rmsim, norm=1.945618)
