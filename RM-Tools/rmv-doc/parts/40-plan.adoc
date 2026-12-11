@@ -1,0 +1,233 @@
+== 11. 编码计划（初稿）
+
+=== 11.1 目标与约束
+
+编码计划要同时满足三件事：
+
+. *不与标量卷冲突*：只使用 0x78–0x7F 这 8 个逃逸主操作码。
+. *可增量扩展*：新指令只占用未分配的 vop，不改变既有字段布局与语义。
+. *译码廉价*：类与操作码都在固定位置，译码是两次查表，没有变长前缀。
+
+=== 11.2 空间账目
+
+[%autowidth,options="header"]
+|===
+| 空间 | 位宽 | 数量 | 说明
+
+| 逃逸主操作码（类）
+| 3 位有效
+| 8
+| 0x78–0x7F
+| 类内操作码 vop
+| 7 位
+| 128 / 类
+| 共 1024 个指令槽
+| 每个 (类, vop) 的字段组合
+| 50 位
+| 2^50
+| 操作数槽、格式、形状、立即数
+| 合计
+| 60 位
+| 2^60
+| 与标量卷预留一致
+|===
+
+本期使用 68 个指令槽，占 1024 个的 6.6%；每个槽内部还有 2^50 种字段组合，
+其中绝大部分留给未来格式与形状的组合。
+
+=== 11.3 类余量
+
+[%autowidth,options="header"]
+|===
+| 类 | vcls | 已用 vop | 空闲 vop | 备注
+
+| MOVE | 0x78 | 7 | 121 | 索引寻址、2D 拷贝可继续加
+| MMA | 0x79 | 6 | 122 | 稀疏、混合精度可继续加
+| VALU | 0x7A | 24 | 104 | 余量最大
+| VRED | 0x7B | 8 | 120 | 排序、累积归约可继续加
+| VPERM | 0x7C | 6 | 122 | 复杂置换可继续加
+| VPRED | 0x7D | 12 | 116 | 统计类谓词可继续加
+| VSYS | 0x7E | 5 | 123 | 调试、性能计数可继续加
+| 保留 | 0x7F | 0 | 128 | 二级逃逸，留给后续分卷
+| *合计* | | *68* | *956* | |
+|===
+
+=== 11.4 全指令操作码总表
+
+TABLE:ALL
+
+=== 11.5 字段空间预算
+
+[%autowidth,options="header"]
+|===
+| 字段 | 位宽 | 是否固定 | 说明
+
+| vcls | 7 | 固定 | 类前缀
+| vop | 7 | 固定 | 类内操作码
+| vd / va / vb | 18 | 固定 | 三个 6 位槽
+| vm | 6 | 固定 | 谓词号
+| vs | 6 | 固定 | 辅助槽
+| vfmt | 6 | 固定 | 格式码
+| vshp | 6 | 固定 | 形状码
+| vimm | 8 | 固定 | 立即数
+| *合计* | *64* | | |
+|===
+
+字段位置不随指令变化，这是本编码计划最重要的约束：译码器不需要按指令改变位切分，
+只需要按类查操作码、按指令检查保留位。
+
+=== 11.6 译码流程
+
+[source]
+----
+instr = { Fetch32(), Fetch32() };          // word0 在前
+if instr[6:0] < 0x78 || instr[6:0] > 0x7F then
+    UNDEF;                                  // 不会发生：标量译码已分流
+if instr[6:0] == 0x7F then
+    UNDEF;                                  // 本期不定义二级逃逸
+cls = ClassTable[instr[6:0]];
+if cls == UNDEF then UNDEF;
+op  = instr[13:7];
+ins = cls.OpTable[op];
+if ins == UNDEF then UNDEF;
+if (instr & ins.ReservedMask) != 0 then UNDEF;
+if !ValidFmt(ins, instr[49:44]) then UNDEF;
+if !ValidShape(ins, instr[55:50]) then UNDEF;
+Dispatch(ins, instr);
+----
+
+=== 11.7 保留与扩展规则
+
+. *只增不改*：已分配的 (vcls, vop) 不得改变语义或字段布局；废弃的指令保留编码，不得复用。
+. *未分配即非法*：未分配的 vop、未定义的类、非 0 的保留位，一律 VEC_ILLEGAL。
+. *二级逃逸*：0x7F 类的 vop 用于选择子类，bits[63:14] 由后续分卷自由分配。
+. *格式码*：0xE / 0xF（4 位整数）当前只用于 MMA；若未来放开给 VALU，需要新指令，不得改变既有指令的语义。
+. *形状码*：新增形状（例如 128 列）只能通过新的形状码值引入，且不得改变 0–6 的含义。
+. *退役*：一条指令从标记废弃到删除至少跨两个主版本；删除后编码永久保留。
+
+=== 11.8 编码示例
+
+EXAMPLES
+
+=== 11.9 一致性检查
+
+STATS
+
+== 12. 范围、未决项与演进
+
+=== 12.1 本期覆盖
+
+本卷的 68 条指令覆盖以下原语：
+
+[%autowidth,options="header"]
+|===
+| 原语 | 指令 | 典型用途
+
+| 块搬运
+| vld / vst / vfill / vfillr / vzero / vgather / vscatter
+| 全局↔片上搬运、边界填充、索引采样
+| 矩阵乘
+| vmma / vmma.acc / vmma.bt / vmma.acc.bt / vmva / vmva.acc
+| GEMM、Q·Kᵀ、GEMV
+| 向量算术
+| vadd … vdiv、vmin / vmax、vfma / vfms
+| 逐元素融合链
+| 超越函数
+| vsqrt / vrcp / vexp2 / vlog2 / vtanh
+| softmax、LayerNorm、GELU
+| 归约与扫描
+| vredsum … vredxor / vscan / vdot
+| 行归约、前缀和、点积
+| 数据重排
+| vshfl / vtrans / vslideup / vslidedown / vbrd / vrev
+| 转置、交错、RoPE 重排
+| 谓词
+| vpclt … vpcne / vpand … vpnot / vp2r / vr2p
+| 掩码生成、条件执行
+| 转换
+| vcvt
+| 精度转换、量化/反量化
+| 选择
+| vsel
+| 无分支条件选择
+| 系统
+| vsetd / vsync / vfence / vcsrr / vcsrw
+| 描述符装载与同步
+|===
+
+=== 12.2 未决项与默认方案
+
+[%autowidth,options="header"]
+|===
+| 未决项 | 默认方案 | 可选方向
+
+| 内存释放粒度
+| 整块释放
+| 子块级部分释放
+| 描述符与物理槽映射
+| 直接映射
+| 全重命名
+| 乱序窗口深度
+| 64 项
+| 128 项
+| 跨 kernel 块生命周期
+| 单 kernel 内闭环，跨 kernel 清零
+| 跨 kernel 驻留
+| MMA 的 K 分块
+| K 固定 64，软件分块累加
+| 指令内可变 K
+| 稀疏与结构化剪枝
+| 不在本期
+| 0x7F 二级逃逸
+| 量化宏（MX 等）
+| 用 vcvt 组合，不设专用指令
+| 后续按需
+| 多维 stride
+| 由上游 DMA 重排成连续块
+| 描述符扩展 stride
+|===
+
+=== 12.3 演进路线
+
+. *v0.2*：补齐 4 位整数的 VALU 路径、增加 vpfirst / vplast 等谓词统计、增加 vgather 的 2D 变体。
+. *v0.3*：在 0x7F 下定义二级逃逸，放入稀疏、结构化剪枝与更激进的量化原语。
+. *v1.0*：冻结全部字段布局；此后只增不改，进入编译器与参考模型阶段。
+
+== 附录 A：与标量卷的边界检查
+
+[%autowidth,options="header"]
+|===
+| 检查项 | 结果
+
+| 标量卷使用的最大主操作码 | 0x71
+| 本卷使用的类前缀 | 0x78–0x7F，与标量完全不重叠
+| 标量指令是否受影响 | 否；416 条标量编码不变
+| 64 位指令的取指约束 | 沿用标量卷 3.6：4 字节对齐、目标指向第一个字
+| 只实现标量的核 | 可把 0x78–0x7F 全部判为非法指令
+|===
+
+== 附录 B：缩写
+
+[%autowidth,options="header"]
+|===
+| 缩写 | 全称 | 含义
+
+| RMV | RM Vector | RM 向量与矩阵扩展
+| VDR | Vector Descriptor Register | 块描述符寄存器
+| VPR | Vector Predicate Register | 谓词寄存器
+| GPR | General Purpose Register | 通用寄存器
+| MMA | Matrix Multiply-Accumulate | 矩阵乘累加
+| GEMV | Matrix-Vector Multiply | 矩阵乘向量
+| tile | — | 行主序二维元素阵列
+| esz | element size | 元素字节数
+|===
+
+== 附录 C：修订历史
+
+[%autowidth,options="header"]
+|===
+| 版本 | 日期 | 说明
+
+| 0.1 | 2026-12-10 | 首版：编程模型、68 条指令、初步编码计划
+|===
+

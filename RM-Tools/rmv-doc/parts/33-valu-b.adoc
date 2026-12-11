@@ -1,0 +1,256 @@
+=== 6.5 融合乘加
+
+==== vfma
+
+融合乘加：vd ← vd + va × vb。乘积先与累加器相加再做一次舍入，中间结果不舍入。
+谓词为 0 的元素既不读也不写。三个操作数 shall 长度相同。
+
+.汇编语法
+[source]
+----
+vfma <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vfma
+----
+
+.Operation
+[source]
+----
+require Desc[vd].size >= N * esz(vfmt);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = FMA(E(va, i), E(vb, i), E(vd, i));
+
+----
+
+==== vfms
+
+融合乘减：vd ← vd - va × vb，单次舍入。
+
+.汇编语法
+[source]
+----
+vfms <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vfms
+----
+
+.Operation
+[source]
+----
+require Desc[vd].size >= N * esz(vfmt);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = FMA(Neg(E(va, i)), E(vb, i), E(vd, i));
+
+----
+
+=== 6.6 超越函数
+
+本节指令只接受浮点格式（f16、bf16、f8、f32、f64），对整数格式报 VEC_ILLEGAL。
+除 vsqrt 外，结果允许是多项式近似：vrcp 误差 ≤ 1 ulp，其余误差 ≤ 2 ulp。
+输入 NaN 传播，输入 ±0、±Inf 按 IEEE 754 定义。
+
+==== vsqrt
+
+平方根，结果正确舍入。负输入产生静默 NaN。
+
+.汇编语法
+[source]
+----
+vsqrt <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vsqrt
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Sqrt(E(va, i));
+
+----
+
+==== vrcp
+
+倒数 1/x。x = ±0 时得 ±Inf，x = ±Inf 时得 ±0。
+
+.汇编语法
+[source]
+----
+vrcp <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vrcp
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Reciprocal(E(va, i));
+
+----
+
+==== vexp2
+
+2 的 x 次幂。softmax 的指数步用它代替 exp：先乘 log2(e)，再取 2 的幂。
+
+.汇编语法
+[source]
+----
+vexp2 <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vexp2
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Exp2(E(va, i));
+
+----
+
+==== vlog2
+
+以 2 为底的对数。x < 0 得静默 NaN，x = 0 得 -Inf。
+
+.汇编语法
+[source]
+----
+vlog2 <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vlog2
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Log2(E(va, i));
+
+----
+
+==== vtanh
+
+双曲正切，用于 GELU 的 tanh 近似。
+
+.汇编语法
+[source]
+----
+vtanh <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vtanh
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Tanh(E(va, i));
+
+----
+
+=== 6.7 格式转换
+
+==== vcvt
+
+把源块从一种元素格式转换为另一种，元素个数不变、字节数改变。
+目的格式码在 vfmt[3:0]，源格式码在 vshp[3:0]；两者相同时报 VEC_ILLEGAL。
+
+转换规则：
+
+. 整数 → 整数：截断或符号/零扩展；目的更窄时 vfmt[5] 决定饱和还是回绕。
+. 整数 → 浮点：按 vfmt[4] 舍入。
+. 浮点 → 整数：按 vfmt[4] 舍入，超出目的范围时饱和，NaN 得 0。
+. 浮点 → 浮点：按 vfmt[4] 舍入，vfmt[5] = 1 时对次正规数做 flush-to-zero。
+
+.汇编语法
+[source]
+----
+vcvt <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vcvt
+----
+
+.Operation
+[source]
+----
+dsof = vfmt[3:0];
+ssof = vshp[3:0];
+require dsof != ssof;
+N = Desc[vd].size DIV esz(dsof);
+require Desc[va].size >= N * esz(ssof);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz(dsof)] = Convert(E(va, i), ssof, dsof);
+
+----
+
+.异常
+VEC_ALIGN、VEC_SIZE、VEC_ILLEGAL（格式相同或格式不支持）、VEC_FAULT。
+
+=== 6.8 选择
+
+==== vsel
+
+按谓词逐元素选择：谓词位为 1 取 va，为 0 取 vb。被谓词「屏蔽」在这里没有意义——
+vsel 用谓词做数据选择而不是执行门控，因此它总是写满目的块。这是唯一一条不受
+「谓词为 0 不写」规则约束的 VALU 指令。
+
+.汇编语法
+[source]
+----
+vsel <vd>, <va>, <vb>, <vm>
+----
+
+.编码
+[source]
+----
+BAR:vsel
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    Mem[EA(vd, i), esz] = Active(vm, i) ? E(va, i) : E(vb, i);
+----
+

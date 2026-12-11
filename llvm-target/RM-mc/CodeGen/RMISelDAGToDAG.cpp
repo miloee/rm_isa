@@ -1128,6 +1128,14 @@ void RMDAGToDAGISel::Select(SDNode *N) {
       Opc = (LN->getExtensionType() == ISD::SEXTLOAD) ? RM::LH : RM::LHU;
     } else if (MemVT == MVT::i8) {
       Opc = (LN->getExtensionType() == ISD::SEXTLOAD) ? RM::LB : RM::LBU;
+    } else if (MemVT == MVT::i1) {
+      // i1 载入：内存里占一个字节，合法值只有 0/1（别的字节是 poison），
+      // 所以按 i8 零扩展载入即可。以前这里落到 break，节点根本没被选中，
+      // MIR 里变成 COPY $noreg，后续 PeepholeOptimizer 遇到 $noreg 直接
+      // 段错误（Mälardalen sqrt / lms 的崩溃就是这么来的）。
+      // 把 MemVT 改成 i8，后面按 1 字节算地址偏移和存宽度。
+      Opc = RM::LBU;
+      MemVT = MVT::i8;
     } else {
       break;
     }
@@ -1197,7 +1205,12 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::SW;
     else if (MemVT == MVT::i16) Opc = RM::SH;
     else if (MemVT == MVT::i8) Opc = RM::SB;
-    else break;
+    else if (MemVT == MVT::i1) {
+      // i1 存储：写一个字节（值域 0/1）。同 load 侧，以前落到 break 会让
+      // 节点留在 DAG 里没被选中。把 MemVT 降到 i8 之后按 1 字节写。
+      Opc = RM::SB;
+      MemVT = MVT::i8;
+    } else break;
     if (cast<MemSDNode>(N)->isVolatile()) {
       switch (Opc) {
       case RM::SB: Opc = RM::SB_V; break;

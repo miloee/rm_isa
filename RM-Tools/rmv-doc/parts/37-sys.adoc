@@ -1,0 +1,160 @@
+== 10. 系统（VSYS，0x7E）
+
+VSYS 类负责描述符装载、同步与少量控制状态。它不搬运数据、不做运算，是标量程序控制向量单元的入口。
+
+[%autowidth,options="header"]
+|===
+| vop | 指令 | 语义
+
+| 0x00 | vsetd | 写入块描述符
+| 0x01 | vsync | 等待此前全部向量指令完成
+| 0x02 | vfence | 向量内存栅栏
+| 0x03 | vcsrr | 读向量 CSR
+| 0x04 | vcsrw | 写向量 CSR
+|===
+
+=== vsetd
+
+把一个 64 位地址与一个 32 位长度写入描述符 vd。base 取自 GPR[va]，size 取自 GPR[vb] 的低 32 位。
+
+* base 的低 6 位 shall 为 0（64 字节对齐），否则报 VEC_ALIGN。
+* size 为 0 时描述符表示空块，后续引用它的块指令是空操作。
+* vsetd 不产生任何内存访问，也不等待此前指令完成；写入对随后发射的向量指令可见。
+
+.汇编语法
+[source]
+----
+vsetd <vd>, <ra>, <rb>
+----
+
+.编码
+[source]
+----
+BAR:vsetd
+----
+
+.Operation
+[source]
+----
+require GPR[va][5:0] == 0;
+Desc[vd].base = GPR[va];
+Desc[vd].size = GPR[vb][31:0];
+
+----
+
+.异常
+VEC_ALIGN（base 未 64 字节对齐）。
+
+=== vsync
+
+等待此前发射的全部向量指令完成。vsync 返回后，之前的块写对后续标量访问可见。
+vsync 不参与乱序：它是一条完整的执行屏障。
+
+.汇编语法
+[source]
+----
+vsync
+----
+
+.编码
+[source]
+----
+BAR:vsync
+----
+
+.Operation
+[source]
+----
+WaitForAllPriorVectorOps();
+FenceStoreBuffer();
+
+----
+
+=== vfence
+
+向量内存栅栏。vfence 之前的向量写 shall 在 vfence 之后的任何访存之前可见；
+它不等待指令完成，只建立顺序。标量核与向量单元共享数据时，用 vsync + vfence 配对。
+
+.汇编语法
+[source]
+----
+vfence
+----
+
+.编码
+[source]
+----
+BAR:vfence
+----
+
+.Operation
+[source]
+----
+FenceVectorMemory();
+
+----
+
+=== vcsrr
+
+读向量 CSR 到 GPR[vd]。CSR 地址由 vimm 给出。
+
+[%autowidth,options="header"]
+|===
+| 地址 | 名称 | 读/写 | 含义
+
+| 0x00 | vstate | RO | 位 0：向量单元忙；位 1：有未完成错误
+| 0x01 | vcnt | RO | 未完成的向量指令数
+| 0x02 | vepoch | RW | 软件定义的 epoch 计数，硬件不解释
+| 0x03–0xFF | — | — | 保留
+|===
+
+.汇编语法
+[source]
+----
+vcsrr <rd>, #<csr>
+----
+
+.编码
+[source]
+----
+BAR:vcsrr
+----
+
+.Operation
+[source]
+----
+require CsrExists(vimm);
+GPR[vd] = ReadVectorCsr(vimm);
+
+----
+
+.异常
+VEC_ILLEGAL（CSR 地址未实现）。
+
+=== vcsrw
+
+把 GPR[vd] 写入向量 CSR。只读 CSR 的写被忽略，不报错。
+
+.汇编语法
+[source]
+----
+vcsrw <rs>, #<csr>
+----
+
+.编码
+[source]
+----
+BAR:vcsrw
+----
+
+.Operation
+[source]
+----
+require CsrExists(vimm);
+WriteVectorCsr(vimm, GPR[vd]);
+
+----
+
+.异常
+VEC_ILLEGAL（CSR 地址未实现）。
+

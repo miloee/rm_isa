@@ -1,0 +1,184 @@
+== 8. 数据重排（VPERM，0x7C）
+
+重排类改变元素的位置，不改变元素的值。本章指令都要求源与目的不重叠：
+vd 与 va（以及 vb）shall 指向不同的块，否则结果未定义。
+
+[%autowidth,options="header"]
+|===
+| vop | 指令 | 语义
+
+| 0x00 | vshfl | 两块交错
+| 0x01 | vtrans | 二维转置
+| 0x02 | vslideup | 向上滑动
+| 0x03 | vslidedown | 向下滑动
+| 0x04 | vbrd | 广播一个元素
+| 0x05 | vrev | 元素反转
+|===
+
+=== vshfl
+
+交错：目的块的第 2i 个元素取 va[i]，第 2i+1 个元素取 vb[i]。用于把实部/虚部、
+偶数通道/奇数通道重新交织成连续布局（RoPE 之后的重排）。
+
+.汇编语法
+[source]
+----
+vshfl <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vshfl
+----
+
+.Operation
+[source]
+----
+N = Min(N(va), N(vb));
+require Desc[vd].size >= 2 * N * esz(vfmt);
+for i = 0 to N-1
+    if Active(vm, 2*i) then
+        Mem[EA(vd, 2*i), esz] = E(va, i);
+    if Active(vm, 2*i + 1) then
+        Mem[EA(vd, 2*i + 1), esz] = E(vb, i);
+
+----
+
+=== vtrans
+
+二维转置：源是 R 行 × C 列，目的是 C 行 × R 列。R 由 vshp[2:0] 给出，C = N / R。
+
+.汇编语法
+[source]
+----
+vtrans <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vtrans
+----
+
+.Operation
+[source]
+----
+R = 64 >> vshp[2:0];
+C = N(va) DIV R;
+require N(va) == R * C;
+require Desc[vd].size >= N(va) * esz(vfmt);
+for r = 0 to R-1
+    for c = 0 to C-1
+        if Active(vm, c*R + r) then
+            Mem[EA(vd, c*R + r), esz] = E(va, r*C + c);
+
+----
+
+=== vslideup
+
+向上滑动：目的块的第 i 个元素取源块的第 i-imm 个元素；i < imm 的位置保持原值。
+imm 取自 vimm（0–255，超出 N 时整块不变）。
+
+.汇编语法
+[source]
+----
+vslideup <vd>, <va>, #<imm>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vslideup
+----
+
+.Operation
+[source]
+----
+sh = vimm;
+for i = 0 to N-1
+    if Active(vm, i) && i >= sh && (i - sh) < N(va) then
+        Mem[EA(vd, i), esz] = E(va, i - sh);
+
+----
+
+=== vslidedown
+
+向下滑动：目的块的第 i 个元素取源块的第 i+imm 个元素；越界的位置保持原值。
+
+.汇编语法
+[source]
+----
+vslidedown <vd>, <va>, #<imm>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vslidedown
+----
+
+.Operation
+[source]
+----
+sh = vimm;
+for i = 0 to N-1
+    if Active(vm, i) && (i + sh) < N(va) then
+        Mem[EA(vd, i), esz] = E(va, i + sh);
+
+----
+
+=== vbrd
+
+广播：把源块第 vimm 个元素写到目的块的每个元素。用于把标量参数（scale、epsilon）
+从块里取出后铺满整个 tile。
+
+.汇编语法
+[source]
+----
+vbrd <vd>, <va>, #<imm>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vbrd
+----
+
+.Operation
+[source]
+----
+require vimm < N(va);
+x = E(va, vimm);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = x;
+
+----
+
+=== vrev
+
+元素反转：目的块的第 i 个元素取源块的第 N-1-i 个元素。
+
+.汇编语法
+[source]
+----
+vrev <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vrev
+----
+
+.Operation
+[source]
+----
+N = N(va);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = E(va, N - 1 - i);
+
+
+----

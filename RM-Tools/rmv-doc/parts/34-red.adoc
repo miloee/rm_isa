@@ -1,0 +1,259 @@
+== 7. 归约与扫描（VRED，0x7B）
+
+VRED 类沿 tile 的列方向做归约：输入是 R 行 × C 列的行主序块，输出是 R 个元素，
+每行一个结果。C 由 vshp[3:0] 给出（C = 64 >> code），R = N / C。
+
+[source]
+----
+C = 64 >> vshp[3:0];
+R = N(va) DIV C;
+require N(va) == R * C;
+require N(vd) >= R;
+----
+
+谓词按源元素编号（r*C + c）。归约的中性元按运算取：sum 取 0，max 取该格式最小值，
+min 取该格式最大值，and 取全 1，or/xor 取 0。空行（全部被谓词屏蔽）归约为中性元。
+
+[%autowidth,options="header"]
+|===
+| vop | 指令 | 语义
+
+| 0x00 | vredsum | 行求和
+| 0x01 | vredmax | 行最大值
+| 0x02 | vredmin | 行最小值
+| 0x03 | vredand | 行按位与
+| 0x04 | vredor | 行按位或
+| 0x05 | vredxor | 行按位异或
+| 0x06 | vscan | 行内前缀和
+| 0x07 | vdot | 行点积
+|===
+
+=== vredsum
+
+行求和。
+
+.汇编语法
+[source]
+----
+vredsum <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vredsum
+----
+
+.Operation
+[source]
+----
+for r = 0 to R-1
+    acc = 0;
+    for c = 0 to C-1
+        if Active(vm, r*C + c) then
+            acc = acc + E(va, r*C + c);
+    Mem[EA(vd, r), esz] = acc;
+
+----
+
+=== vredmax
+
+行最大值，NaN 规则同 vmax。
+
+.汇编语法
+[source]
+----
+vredmax <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vredmax
+----
+
+.Operation
+[source]
+----
+for r = 0 to R-1
+    acc = IDENTITY_MAX(vfmt);
+    for c = 0 to C-1
+        if Active(vm, r*C + c) then
+            acc = Max(acc, E(va, r*C + c));
+    Mem[EA(vd, r), esz] = acc;
+
+----
+
+=== vredmin
+
+行最小值。
+
+.汇编语法
+[source]
+----
+vredmin <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vredmin
+----
+
+.Operation
+[source]
+----
+for r = 0 to R-1
+    acc = IDENTITY_MIN(vfmt);
+    for c = 0 to C-1
+        if Active(vm, r*C + c) then
+            acc = Min(acc, E(va, r*C + c));
+    Mem[EA(vd, r), esz] = acc;
+
+----
+
+=== vredand
+
+行按位与。
+
+.汇编语法
+[source]
+----
+vredand <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vredand
+----
+
+.Operation
+[source]
+----
+for r = 0 to R-1
+    acc = ALL_ONES(vfmt);
+    for c = 0 to C-1
+        if Active(vm, r*C + c) then
+            acc = acc AND E(va, r*C + c);
+    Mem[EA(vd, r), esz] = acc;
+
+----
+
+=== vredor
+
+行按位或。
+
+.汇编语法
+[source]
+----
+vredor <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vredor
+----
+
+.Operation
+[source]
+----
+for r = 0 to R-1
+    acc = 0;
+    for c = 0 to C-1
+        if Active(vm, r*C + c) then
+            acc = acc OR E(va, r*C + c);
+    Mem[EA(vd, r), esz] = acc;
+
+----
+
+=== vredxor
+
+行按位异或。
+
+.汇编语法
+[source]
+----
+vredxor <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vredxor
+----
+
+.Operation
+[source]
+----
+for r = 0 to R-1
+    acc = 0;
+    for c = 0 to C-1
+        if Active(vm, r*C + c) then
+            acc = acc XOR E(va, r*C + c);
+    Mem[EA(vd, r), esz] = acc;
+
+----
+
+=== vscan
+
+行内前缀和。第 (r, c) 个输出等于第 r 行前 c+1 个被谓词选中的元素之和。
+被谓词屏蔽的元素保持原值，且不参与后续累加。vd 可以与 va 是同一个块（原地扫描）。
+
+.汇编语法
+[source]
+----
+vscan <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vscan
+----
+
+.Operation
+[source]
+----
+for r = 0 to R-1
+    acc = 0;
+    for c = 0 to C-1
+        if Active(vm, r*C + c) then
+            acc = acc + E(va, r*C + c);
+            Mem[EA(vd, r*C + c), esz] = acc;
+
+----
+
+=== vdot
+
+行点积：dst[r] = Σ A[r,c] × B[r,c]。两个源块形状相同，累加器格式由 vfmt[5:4] 给出，
+累加精度规则同 MMA（整数精确，浮点 f32）。
+
+.汇编语法
+[source]
+----
+vdot <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vdot
+----
+
+.Operation
+[source]
+----
+require N(vb) == N(va);
+asz = acc_size(vfmt[5:4]);
+require Desc[vd].size == R * asz;
+for r = 0 to R-1
+    acc = Zero(asz);
+    for c = 0 to C-1
+        if Active(vm, r*C + c) then
+            acc = acc + E(va, r*C + c) * E(vb, r*C + c);
+    Mem[EA(vd, r), asz] = acc;
+
+
+----

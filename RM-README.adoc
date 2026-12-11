@@ -11,7 +11,7 @@ RM（*RISC-V MILO*，取作者名）是一套从零设计的 64 位指令集，�
 核心取向是*减少跳转*：小段条件逻辑用条件选择（csel）与条件移动（cmov）完成，而不是产生分支。
 条件是普通通用寄存器（c0–c15 即 r0–r15），没有标志寄存器——这是它和 x86/ARM 最根本的区别。
 
-向量与矩阵只在编码空间里预留：逃逸区 0x78–0x7F（8 个主操作码、2^60 种编码），具体设计不在此定义。
+向量与矩阵只在编码空间里预留：逃逸区 0x78–0x7F（8 个主操作码、2^60 种编码）；具体的向量与矩阵扩展定义在《RMV-ISA-Manual.adoc》。
 
 == 交付物
 
@@ -20,6 +20,7 @@ RM（*RISC-V MILO*，取作者名）是一套从零设计的 64 位指令集，�
 | 文件 | 内容
 | RM-ISA-Manual.adoc | 标量卷：编程模型、编码、指令分类、ABI、扩展路线、空间预算
 | RM-Encoding-Table.adoc | 完整编码表：416 条指令，逐条含语义与示例编码
+| RMV-ISA-Manual.adoc | 向量与矩阵扩展（RMV）：编程模型、68 条指令的定义、初步编码计划
 | RM-Test-Vectors.csv | 416 条编码测试向量
 | RM-Compiler/rmcc.mjs | *编译器后端*：LLVM IR → RM 汇编（含条件执行 pass）
 | RM-Compiler/tests/run.mjs | 编译器回归测试（端到端执行 + if-conversion）
@@ -111,7 +112,7 @@ cd RM-Compiler && node tests/run.mjs   # 编译器：端到端 + if-conversion
 
 == 范围之外
 
-. *向量与矩阵指令*：只预留 64 位编码空间，字段划分与语义未定义；
+. *向量与矩阵指令*：本卷只预留 64 位编码空间，扩展设计与编码计划见 RMV-ISA-Manual.adoc；
 . *特权级与 MMU*：属阶段二；
 . *LLVM 官方 target（目前）*：旧 Lanai 模板骨架（llvm-target/RM/）已放弃；新 TableGen 骨架（llvm-target/RM-mc/）只是探索，未注册进 build；完整路线见 docs/RM-完整LLVM计划.md；
 . *性能建模*：跳转减少的实际收益需要编译器成熟后再量化。

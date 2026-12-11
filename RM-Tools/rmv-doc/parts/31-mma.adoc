@@ -1,0 +1,296 @@
+== 5. 矩阵（MMA，0x79）
+
+MMA 类做矩阵乘与矩阵乘向量。三个操作数都是描述符：A 与 B 是输入块，C 是累加块。
+矩阵总是 64 深（K = 64），M 与 N 由 vshp 给出，默认 64×64。
+
+[%autowidth,options="header"]
+|===
+| vop | 指令 | 语义
+
+| 0x00 | vmma | C ← A × B
+| 0x01 | vmma.acc | C ← C + A × B
+| 0x02 | vmma.bt | C ← A × Bᵀ
+| 0x03 | vmma.acc.bt | C ← C + A × Bᵀ
+| 0x04 | vmva | y ← A × x
+| 0x05 | vmva.acc | y ← y + A × x
+|===
+
+=== 数据通路
+
+* A 与 B 的元素格式相同，由 vfmt[3:0] 给出；支持的组合见下表。
+* 累加器格式由 vfmt[5:4] 给出：00 = f32，01 = s32，10 = f16，11 保留。
+* 整数路径的乘积与累加都精确，结果与求和顺序无关，逐位可复现。
+* 浮点路径的乘积精确（f16/bf16/fp8 的乘积在 f32 中可精确表示），累加按 f32 与 RNE 进行；
+  求和顺序由实现决定。同一程序在不同实现上可能得到不同的最低位，这是浮点矩阵乘的常态，
+  规范不做逐位约束。
+* 饱和与 NaN 处理沿用 vfmt[5:4] 之外的实现约定：矩阵乘不产生新的异常，输入 NaN 按 IEEE 传播。
+
+[%autowidth,options="header"]
+|===
+| A/B 格式 | 累加器 | 说明
+
+| f16 / bf16 / f8e4m3 / f8e5m2
+| f32（00）/ f16（10）
+| 推理主路径
+
+| s8 / u8
+| s32（01）
+| 量化推理；s8×s8 结果精确
+
+| s4 / u4
+| s32（01）
+| 4 位权重，仅 MMA 支持
+
+| f32 / f64
+| f32（00）
+| 训练回退路径，吞吐较低
+|===
+
+=== 形状
+
+M 与 N 由 vshp 给出：
+
+[source]
+----
+M = 64 >> vshp[2:0]      // 行数：64、32、16、8、4、2、1
+N = 64 >> vshp[5:3]      // 列数：同上
+K = 64                   // 固定
+----
+
+A 是 M×K，B 是 K×N，C 是 M×N，全部行主序、无填充。
+若 M 或 N 小于 64，软件 shall 把 A、B 的相应行/列补零，并用谓词屏蔽 C 的多余元素。
+
+=== vmma
+
+C ← A × B，覆盖写。谓词按 C 的元素编号（r*N + c）；被屏蔽的元素保持原值。
+
+.汇编语法
+[source]
+----
+vmma <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vmma
+----
+
+.Operation
+[source]
+----
+R = 64 >> vshp[2:0];
+N = 64 >> vshp[5:3];
+esz = esz(vfmt[3:0]);
+asz = acc_size(vfmt[5:4]);
+require Desc[vd].size == R * N * asz;
+require Desc[va].size == R * 64 * esz;
+require Desc[vb].size == 64 * N * esz;
+for r = 0 to R-1
+    for c = 0 to N-1
+        if Active(vm, r*N + c) then
+            acc = Zero(asz);
+            for k = 0 to 63
+                acc = acc + Element(va, r*64 + k) * Element(vb, k*N + c);
+            Mem[EA(vd, r*N + c), asz] = acc;
+
+----
+
+.异常
+VEC_ALIGN、VEC_SHAPE、VEC_SIZE、VEC_FAULT。
+
+=== vmma.acc
+
+C ← C + A × B。与 vmma 唯一的区别是累加器初值取自 C 本身而不是零。
+被谓词屏蔽的元素既不读也不写，因此可以在多次分块累加之间保持不变。
+
+.汇编语法
+[source]
+----
+vmma.acc <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vmma.acc
+----
+
+.Operation
+[source]
+----
+R = 64 >> vshp[2:0];
+N = 64 >> vshp[5:3];
+esz = esz(vfmt[3:0]);
+asz = acc_size(vfmt[5:4]);
+require Desc[vd].size == R * N * asz;
+require Desc[va].size == R * 64 * esz;
+require Desc[vb].size == 64 * N * esz;
+for r = 0 to R-1
+    for c = 0 to N-1
+        if Active(vm, r*N + c) then
+            acc = Mem[EA(vd, r*N + c), asz];
+            for k = 0 to 63
+                acc = acc + Element(va, r*64 + k) * Element(vb, k*N + c);
+            Mem[EA(vd, r*N + c), asz] = acc;
+
+----
+
+.异常
+同 vmma。
+
+=== vmma.bt
+
+C ← A × Bᵀ。B 块按 N×K 布局，即 B 的第 c 行是「B 的第 c 列」。
+这条指令省掉一次显式转置，是注意力里 Q·Kᵀ 的直接映射。
+
+.汇编语法
+[source]
+----
+vmma.bt <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vmma.bt
+----
+
+.Operation
+[source]
+----
+R = 64 >> vshp[2:0];
+N = 64 >> vshp[5:3];
+esz = esz(vfmt[3:0]);
+asz = acc_size(vfmt[5:4]);
+require Desc[vd].size == R * N * asz;
+require Desc[va].size == R * 64 * esz;
+require Desc[vb].size == N * 64 * esz;
+for r = 0 to R-1
+    for c = 0 to N-1
+        if Active(vm, r*N + c) then
+            acc = Zero(asz);
+            for k = 0 to 63
+                acc = acc + Element(va, r*64 + k) * Element(vb, c*64 + k);
+            Mem[EA(vd, r*N + c), asz] = acc;
+
+----
+
+.异常
+VEC_ALIGN、VEC_SHAPE、VEC_SIZE、VEC_FAULT。
+
+=== vmma.acc.bt
+
+C ← C + A × Bᵀ。转置与累加的组合，用于 K 方向分块后的累加。
+
+.汇编语法
+[source]
+----
+vmma.acc.bt <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vmma.acc.bt
+----
+
+.Operation
+[source]
+----
+R = 64 >> vshp[2:0];
+N = 64 >> vshp[5:3];
+esz = esz(vfmt[3:0]);
+asz = acc_size(vfmt[5:4]);
+require Desc[vd].size == R * N * asz;
+require Desc[va].size == R * 64 * esz;
+require Desc[vb].size == N * 64 * esz;
+for r = 0 to R-1
+    for c = 0 to N-1
+        if Active(vm, r*N + c) then
+            acc = Mem[EA(vd, r*N + c), asz];
+            for k = 0 to 63
+                acc = acc + Element(va, r*64 + k) * Element(vb, c*64 + k);
+            Mem[EA(vd, r*N + c), asz] = acc;
+
+----
+
+.异常
+同 vmma.bt。
+
+=== vmva
+
+矩阵乘向量：y ← A × x。A 是 M×64，x 是 64 个元素，y 是 M 个元素。
+GEMV 是解码器逐 token 生成阶段的主算子，形状上就是 N = 1 的矩阵乘；
+本指令把它单独编码，省掉 B 的 64×1 形状描述。
+
+.汇编语法
+[source]
+----
+vmva <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vmva
+----
+
+.Operation
+[source]
+----
+R = 64 >> vshp[2:0];
+esz = esz(vfmt[3:0]);
+asz = acc_size(vfmt[5:4]);
+require Desc[vd].size == R * asz;
+require Desc[va].size == R * 64 * esz;
+require Desc[vb].size == 64 * esz;
+for r = 0 to R-1
+    if Active(vm, r) then
+        acc = Zero(asz);
+        for k = 0 to 63
+            acc = acc + Element(va, r*64 + k) * Element(vb, k);
+        Mem[EA(vd, r), asz] = acc;
+
+----
+
+.异常
+VEC_ALIGN、VEC_SHAPE、VEC_SIZE、VEC_FAULT。
+
+=== vmva.acc
+
+y ← y + A × x。累加版本，用于把多个 K 分块的结果累加到一个向量上。
+
+.汇编语法
+[source]
+----
+vmva.acc <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vmva.acc
+----
+
+.Operation
+[source]
+----
+R = 64 >> vshp[2:0];
+esz = esz(vfmt[3:0]);
+asz = acc_size(vfmt[5:4]);
+require Desc[vd].size == R * asz;
+require Desc[va].size == R * 64 * esz;
+require Desc[vb].size == 64 * esz;
+for r = 0 to R-1
+    if Active(vm, r) then
+        acc = Mem[EA(vd, r), asz];
+        for k = 0 to 63
+            acc = acc + Element(va, r*64 + k) * Element(vb, k);
+        Mem[EA(vd, r), asz] = acc;
+
+----
+
+.异常
+同 vmva。
+

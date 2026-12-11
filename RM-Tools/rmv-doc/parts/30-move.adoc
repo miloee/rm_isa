@@ -1,0 +1,248 @@
+== 4. 块搬运（MOVE，0x78）
+
+MOVE 类负责块与块之间的复制、填充与索引寻址。它是全集中唯一不改变元素值的类：
+搬运保持字节不变，填充把一个标量铺满整块。
+
+[%autowidth,options="header"]
+|===
+| vop | 指令 | 语义
+
+| 0x00 | vld | 块加载：vd ← va
+| 0x01 | vst | 块存储：vd ← va（角色相反，语义相同）
+| 0x02 | vfill | 立即数填充
+| 0x03 | vfillr | 标量寄存器填充
+| 0x04 | vzero | 清零
+| 0x05 | vgather | 按索引块收集
+| 0x06 | vscatter | 按索引块分散
+|===
+
+=== vld
+
+块加载。把源描述符 va 指向的块按元素复制到目的描述符 vd 指向的块。vd 是「本地」一侧，
+va 是「远端」一侧；这条指令通常用于把 DRAM 上的数据搬进片上 SRAM 块。
+
+复制按元素进行，元素宽度由 vfmt 决定；谓词 vm 的第 i 位为 0 时，第 i 个元素不复制。
+源块 shall 不短于目的块。
+
+.汇编语法
+[source]
+----
+vld <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vld
+----
+
+.Operation
+[source]
+----
+N = Desc[vd].size DIV esz(vfmt);
+require Desc[va].size >= N * esz(vfmt);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Mem[EA(va, i), esz];
+
+----
+
+.异常
+VEC_ALIGN、VEC_SIZE、VEC_FAULT，按 2.8 的块级原子语义上报。
+
+=== vst
+
+块存储。把 va 指向的块复制到 vd 指向的块，vd 是「远端」一侧，va 是「本地」一侧；
+这条指令通常用于把片上 SRAM 块写回 DRAM。
+
+*vst 与 vld 的语义完全相同*：都是「把 va 的 N 个元素写到 vd」。二者分开编码只是为了给微架构
+一个角色提示（预取方向、写回策略、是否允许写合并），不构成两种语义。验证时二者共用同一条
+展开规则，任何实现都不得让 vst 表现出与 vld 不同的可见结果。
+
+.汇编语法
+[source]
+----
+vst <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vst
+----
+
+.Operation
+[source]
+----
+N = Desc[vd].size DIV esz(vfmt);
+require Desc[va].size >= N * esz(vfmt);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Mem[EA(va, i), esz];
+
+----
+
+.异常
+同 vld。
+
+=== vfill
+
+把一个 8 位立即数按格式码扩展后铺满目的块。整数格式做符号扩展；浮点格式把 vimm 解释为
+[-128, 127] 的整数并转换为该格式（f16/bf16/f8/f32/f64 均可精确表示该范围）。
+
+.汇编语法
+[source]
+----
+vfill <vd>, #<imm8>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vfill
+----
+
+.Operation
+[source]
+----
+N = Desc[vd].size DIV esz(vfmt);
+x = Extend(SInt(vimm[7:0]), vfmt);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = x;
+
+----
+
+.异常
+VEC_ALIGN、VEC_SIZE、VEC_FAULT。
+
+=== vfillr
+
+把一个通用寄存器的低若干位按格式码截断/转换后铺满目的块。整数格式取 GPR 的低 esz*8 位；
+浮点格式把 GPR 的低 32 位按位模式解释为 f32 再转换为目的格式。
+
+.汇编语法
+[source]
+----
+vfillr <vd>, <rs>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vfillr
+----
+
+.Operation
+[source]
+----
+N = Desc[vd].size DIV esz(vfmt);
+x = Truncate(GPR[vs], vfmt);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = x;
+
+----
+
+.异常
+VEC_ALIGN、VEC_SIZE、VEC_FAULT。
+
+=== vzero
+
+把目的块清零。vzero 是 vfill #0 的专用编码：不读源、不做格式扩展，微架构可以走写零快路径。
+
+.汇编语法
+[source]
+----
+vzero <vd>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vzero
+----
+
+.Operation
+[source]
+----
+N = Desc[vd].size DIV esz(vfmt);
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = 0;
+
+----
+
+.异常
+VEC_ALIGN、VEC_SIZE、VEC_FAULT。
+
+=== vgather
+
+按索引块收集。vs 指向一个 s32 索引块，第 i 个索引给出源块 va 中的元素下标；
+目的块 vd 的第 i 个元素取自 va[idx[i]]。谓词为 0 的元素既不读也不写。
+
+索引 shall 落在 [0, N(va)) 内，否则报 VEC_INDEX；索引块 shall 不短于 N*4 字节。
+
+.汇编语法
+[source]
+----
+vgather <vd>, <va>, <vs>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vgather
+----
+
+.Operation
+[source]
+----
+N = Desc[vd].size DIV esz(vfmt);
+require Desc[vs].size >= N * 4;
+for i = 0 to N-1
+    if Active(vm, i) then
+        idx = SInt(Mem[EA(vs, i, 4), 4]);
+        require 0 <= idx < (Desc[va].size DIV esz(vfmt));
+        Mem[EA(vd, i), esz] = Mem[EA(va, idx), esz];
+
+----
+
+.异常
+VEC_ALIGN、VEC_SIZE、VEC_INDEX、VEC_FAULT。
+
+=== vscatter
+
+按索引块分散。vs 指向一个 s32 索引块，第 i 个索引给出目的块 vd 中的元素下标；
+源块 va 的第 i 个元素写到 vd[idx[i]]。这是 vgather 的逆操作。
+
+目的下标 shall 落在 [0, N(vd)) 内；同一指令内出现重复下标时，结果未定义（由软件保证不重复）。
+
+.汇编语法
+[source]
+----
+vscatter <vd>, <va>, <vs>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vscatter
+----
+
+.Operation
+[source]
+----
+N = Desc[va].size DIV esz(vfmt);
+require Desc[vs].size >= N * 4;
+for i = 0 to N-1
+    if Active(vm, i) then
+        idx = SInt(Mem[EA(vs, i, 4), 4]);
+        require 0 <= idx < (Desc[vd].size DIV esz(vfmt));
+        Mem[EA(vd, idx), esz] = Mem[EA(va, i), esz];
+
+----
+
+.异常
+VEC_ALIGN、VEC_SIZE、VEC_INDEX、VEC_FAULT。
+

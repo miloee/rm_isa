@@ -1,0 +1,330 @@
+== 9. 谓词（VPRED，0x7D）
+
+VPRED 类生成与运算 4096 位谓词。比较类指令读两个块、写一个谓词；逻辑类指令在谓词之间
+做按位运算；搬运类指令在谓词与通用寄存器之间搬 64 位分片。
+
+比较域由 vfmt[5:4] 选择：
+
+[%autowidth,options="header"]
+|===
+| vfmt[5:4] | 域 | 语义
+
+| 00 | 有符号整数 | 按元素格式的有符号值比较
+| 01 | 无符号整数 | 按元素格式的无符号值比较
+| 10 | 浮点有序 | NaN 参与时，除 ne 外结果为假
+| 11 | 浮点无序 | NaN 参与时，除 eq 外结果为真
+|===
+
+比较结果写入谓词的第 i 位；第 N 位到第 4095 位清零。N = N(va)，源块 vb shall 不短于 va。
+
+=== 9.1 比较
+
+==== vpclt
+
+小于比较：P[vd][i] = (va[i] < vb[i])。
+
+.汇编语法
+[source]
+----
+vpclt <vd>, <va>, <vb>
+----
+
+.编码
+[source]
+----
+BAR:vpclt
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    P[vd][i] = Compare(E(va, i), E(vb, i), LT);
+for i = N to 4095
+    P[vd][i] = 0;
+
+----
+
+==== vpcle
+
+小于等于比较。
+
+.汇编语法
+[source]
+----
+vpcle <vd>, <va>, <vb>
+----
+
+.编码
+[source]
+----
+BAR:vpcle
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    P[vd][i] = Compare(E(va, i), E(vb, i), LE);
+for i = N to 4095
+    P[vd][i] = 0;
+
+----
+
+==== vpcgt
+
+大于比较。
+
+.汇编语法
+[source]
+----
+vpcgt <vd>, <va>, <vb>
+----
+
+.编码
+[source]
+----
+BAR:vpcgt
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    P[vd][i] = Compare(E(va, i), E(vb, i), GT);
+for i = N to 4095
+    P[vd][i] = 0;
+
+----
+
+==== vpcge
+
+大于等于比较。
+
+.汇编语法
+[source]
+----
+vpcge <vd>, <va>, <vb>
+----
+
+.编码
+[source]
+----
+BAR:vpcge
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    P[vd][i] = Compare(E(va, i), E(vb, i), GE);
+for i = N to 4095
+    P[vd][i] = 0;
+
+----
+
+==== vpceq
+
+相等比较。
+
+.汇编语法
+[source]
+----
+vpceq <vd>, <va>, <vb>
+----
+
+.编码
+[source]
+----
+BAR:vpceq
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    P[vd][i] = Compare(E(va, i), E(vb, i), EQ);
+for i = N to 4095
+    P[vd][i] = 0;
+
+----
+
+==== vpcne
+
+不等比较。
+
+.汇编语法
+[source]
+----
+vpcne <vd>, <va>, <vb>
+----
+
+.编码
+[source]
+----
+BAR:vpcne
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    P[vd][i] = Compare(E(va, i), E(vb, i), NE);
+for i = N to 4095
+    P[vd][i] = 0;
+
+----
+
+=== 9.2 谓词逻辑
+
+本节指令在 4096 位全宽上逐位运算，不感知块长度。vd = 0（p0）时报 VEC_ILLEGAL。
+
+==== vpand
+
+P[vd] = P[vm] AND P[vs]。
+
+.汇编语法
+[source]
+----
+vpand <vd>, <vm>, <vs>
+----
+
+.编码
+[source]
+----
+BAR:vpand
+----
+
+.Operation
+[source]
+----
+for i = 0 to 4095
+    P[vd][i] = P[vm][i] AND P[vs][i];
+
+----
+
+==== vpor
+
+P[vd] = P[vm] OR P[vs]。
+
+.汇编语法
+[source]
+----
+vpor <vd>, <vm>, <vs>
+----
+
+.编码
+[source]
+----
+BAR:vpor
+----
+
+.Operation
+[source]
+----
+for i = 0 to 4095
+    P[vd][i] = P[vm][i] OR P[vs][i];
+
+----
+
+==== vpxor
+
+P[vd] = P[vm] XOR P[vs]。
+
+.汇编语法
+[source]
+----
+vpxor <vd>, <vm>, <vs>
+----
+
+.编码
+[source]
+----
+BAR:vpxor
+----
+
+.Operation
+[source]
+----
+for i = 0 to 4095
+    P[vd][i] = P[vm][i] XOR P[vs][i];
+
+----
+
+==== vpnot
+
+P[vd] = NOT P[vm]。
+
+.汇编语法
+[source]
+----
+vpnot <vd>, <vm>
+----
+
+.编码
+[source]
+----
+BAR:vpnot
+----
+
+.Operation
+[source]
+----
+for i = 0 to 4095
+    P[vd][i] = NOT P[vm][i];
+
+----
+
+=== 9.3 谓词搬运
+
+谓词是 4096 位，GPR 是 64 位，因此搬运按 64 位分片进行。vimm 是分片号（0–63），
+越界报 VEC_ILLEGAL。
+
+==== vp2r
+
+把一个 64 位分片从谓词读到 GPR：GPR[vd] = P[vs][64*vimm +: 64]。
+
+.汇编语法
+[source]
+----
+vp2r <rd>, <vs>, #<chunk>
+----
+
+.编码
+[source]
+----
+BAR:vp2r
+----
+
+.Operation
+[source]
+----
+require vimm < 64;
+GPR[vd] = P[vs][64*vimm +: 64];
+
+----
+
+==== vr2p
+
+把一个 64 位分片从 GPR 写到谓词：P[vd][64*vimm +: 64] = GPR[vs]。
+
+.汇编语法
+[source]
+----
+vr2p <vd>, <rs>, #<chunk>
+----
+
+.编码
+[source]
+----
+BAR:vr2p
+----
+
+.Operation
+[source]
+----
+require vimm < 64;
+P[vd][64*vimm +: 64] = GPR[vs];
+
+
+----

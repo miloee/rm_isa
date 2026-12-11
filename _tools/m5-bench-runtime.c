@@ -137,8 +137,17 @@ int memcmp(const void *a, const void *b, unsigned long n) {
   return 0;
 }
 
+// 这些是 libc 时间的空桩。标成 weak：有的基准自己就有同名全局变量
+// （Malardalen statemate 把 @time 当成一个 i64 计数器），strong 定义必须能
+// 覆盖掉桩，否则链接期报 duplicate symbol: time。
 struct tms { long a, b, c, d; };
-long times(struct tms *t) { if (t) { t->a = t->b = t->c = t->d = 0; } return 0; }
-long clock(void) { return 0; }
-long time(long *t) { if (t) *t = 0; return 0; }
+__attribute__((weak)) long times(struct tms *t) {
+  if (t) { t->a = t->b = t->c = t->d = 0; }
+  return 0;
+}
+__attribute__((weak)) long clock(void) { return 0; }
+__attribute__((weak)) long time(long *t) {
+  if (t) *t = 0;
+  return 0;
+}
 void exit(int code) { (void)code; for (;;) {} }

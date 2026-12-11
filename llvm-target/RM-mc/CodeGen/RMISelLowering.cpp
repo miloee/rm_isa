@@ -254,24 +254,23 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
       Cond = DAG.getNode(ISD::ZERO_EXTEND, DL, MVT::i64, Cond);
     SDValue TV = Op.getOperand(1), FV = Op.getOperand(2);
     // i32 值也直接走 csel：两个候选值都是符号扩展形态，选出来仍是符号扩展形态。
-    EVT OpVT = VT.isFloatingPoint() ? MVT::i64 : VT;
+    //
+    // 注意：f32 不能像 f64 那样 bitcast 到 i64 再选择——BITCAST 只允许同宽转换，
+    // f32->i64 是非法位转换，会让 DAG 里出现宽度不一致的节点，最终在
+    // InstrEmitter::constrainRegClass 里崩溃（Mälardalen sqrt / lms 就是这么挂的）。
+    // GPR 寄存器类本来就同时承载 f32/f64，csel 只是"搬寄存器内容"，所以直接
+    // 用原类型做 CSEL 即可，不需要任何位转换。
+    EVT OpVT = VT;
     if (!VT.isFloatingPoint()) {
       // 候选值是常量 0 时直接用零寄存器，省掉一次零物化。
       TV = useZeroReg(TV, DAG);
       FV = useZeroReg(FV, DAG);
     }
-    if (VT.isFloatingPoint()) {
-      TV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, TV);
-      FV = DAG.getNode(ISD::BITCAST, DL, MVT::i64, FV);
-    }
     // 用 ISA 的 csel 做条件执行：CSEL_CG 由 AsmPrinter 展开成
     //   mv r15, cond ; csel rd, rs1, rs2, r15
     // 共 2 条指令、无分支（旧实现是 4 条位掩码序列）。条件值恒为 0/1
     // （来自 SETCC 或 i1 截断），因此 csel 只看 bit0 是安全的。
-    SDValue Sel = DAG.getNode(RMISD::CSEL, DL, OpVT, TV, FV, Cond);
-    if (VT.isFloatingPoint())
-      Sel = DAG.getNode(ISD::BITCAST, DL, VT, Sel);
-    return Sel;
+    return DAG.getNode(RMISD::CSEL, DL, OpVT, TV, FV, Cond);
   }
   case ISD::BRCOND: {
     SDValue Chain = Op.getOperand(0);

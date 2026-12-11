@@ -1,0 +1,442 @@
+== 6. 向量 ALU（VALU，0x7A）
+
+VALU 类是逐元素运算：目的块的第 i 个元素只依赖源块的第 i 个元素，元素之间没有交互。
+本章所有指令共用以下前序条件：
+
+[source]
+----
+N = Desc[vd].size DIV esz(vfmt);
+require Desc[va].size >= N * esz(vfmt);
+require Desc[vb].size >= N * esz(vfmt);   // 双源指令
+----
+
+谓词按目的元素编号；被屏蔽的元素不读不写。整数运算默认按模 2^位宽 回绕，
+vfmt[5] = 1 时饱和。浮点运算按 IEEE 754 的 round-to-nearest-even，
+vfmt[4] = 1 时改为向零舍入。
+
+[%autowidth,options="header"]
+|===
+| vop | 指令 | 语义
+
+| 0x00 | vadd | 加
+| 0x01 | vsub | 减
+| 0x02 | vmul | 乘
+| 0x03 | vdiv | 除
+| 0x04 | vmin | 最小值
+| 0x05 | vmax | 最大值
+| 0x06 | vabs | 绝对值
+| 0x07 | vneg | 取负
+| 0x08 | vnot | 按位取反
+| 0x09 | vand | 按位与
+| 0x0A | vor | 按位或
+| 0x0B | vxor | 按位异或
+| 0x0C | vshl | 左移
+| 0x0D | vshr | 逻辑右移
+| 0x0E | vsra | 算术右移
+| 0x0F | vfma | 融合乘加
+| 0x10 | vfms | 融合乘减
+| 0x11 | vsqrt | 平方根
+| 0x12 | vrcp | 倒数
+| 0x13 | vexp2 | 2 的幂
+| 0x14 | vlog2 | 以 2 为底的对数
+| 0x15 | vtanh | 双曲正切
+| 0x16 | vcvt | 格式转换
+| 0x17 | vsel | 谓词选择
+|===
+
+=== 6.1 算术
+
+==== vadd
+
+逐元素相加。
+
+.汇编语法
+[source]
+----
+vadd <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vadd
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = E(va, i) + E(vb, i);
+
+----
+
+==== vsub
+
+逐元素相减（vd = va - vb）。
+
+.汇编语法
+[source]
+----
+vsub <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vsub
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = E(va, i) - E(vb, i);
+
+----
+
+==== vmul
+
+逐元素相乘。
+
+.汇编语法
+[source]
+----
+vmul <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vmul
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = E(va, i) * E(vb, i);
+
+----
+
+==== vdiv
+
+逐元素相除。浮点按 IEEE 754 定义（除零得 ±Inf，0/0 得 NaN）；整数除法向零截断，
+除数为 0 时报 VEC_DIV0，INT_MIN / -1 回绕为 INT_MIN。
+
+.汇编语法
+[source]
+----
+vdiv <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vdiv
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        if IsInteger(vfmt) && E(vb, i) == 0 then
+            Fault(VEC_DIV0);
+        Mem[EA(vd, i), esz] = Div(E(va, i), E(vb, i));
+
+----
+
+==== vmin
+
+逐元素最小值。整数按 vfmt 的有无符号比较；浮点按 IEEE minimumNumber 语义：
+一方为 NaN 时取另一方，双方为 NaN 时结果为正则 NaN。
+
+.汇编语法
+[source]
+----
+vmin <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vmin
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Min(E(va, i), E(vb, i));
+
+----
+
+==== vmax
+
+逐元素最大值，NaN 规则同 vmin。
+
+.汇编语法
+[source]
+----
+vmax <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vmax
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Max(E(va, i), E(vb, i));
+
+----
+
+=== 6.2 一元运算
+
+==== vabs
+
+逐元素绝对值。整数 abs(最小负数) 回绕为最小负数；vfmt[5] = 1 时饱和为最大正数。
+浮点只清符号位，NaN 保持 NaN。
+
+.汇编语法
+[source]
+----
+vabs <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vabs
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Abs(E(va, i));
+
+----
+
+==== vneg
+
+逐元素取负。整数按二进制补码取负（最小负数回绕）；浮点翻转符号位。
+
+.汇编语法
+[source]
+----
+vneg <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vneg
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = Neg(E(va, i));
+
+----
+
+==== vnot
+
+逐元素按位取反。只对整数格式有效，浮点格式报 VEC_ILLEGAL。
+
+.汇编语法
+[source]
+----
+vnot <vd>, <va>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vnot
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = NOT E(va, i);
+
+----
+
+=== 6.3 逻辑
+
+==== vand
+
+逐元素按位与。
+
+.汇编语法
+[source]
+----
+vand <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vand
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = E(va, i) AND E(vb, i);
+
+----
+
+==== vor
+
+逐元素按位或。
+
+.汇编语法
+[source]
+----
+vor <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vor
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = E(va, i) OR E(vb, i);
+
+----
+
+==== vxor
+
+逐元素按位异或。
+
+.汇编语法
+[source]
+----
+vxor <vd>, <va>, <vb>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vxor
+----
+
+.Operation
+[source]
+----
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = E(va, i) XOR E(vb, i);
+
+----
+
+=== 6.4 移位
+
+移位量可以来自立即数 vimm，也可以来自标量寄存器 vs，由 vfmt[4] 选择。
+实际移位量对元素位宽取模，即 amount MOD (esz*8)。
+
+==== vshl
+
+逐元素逻辑左移。
+
+.汇编语法
+[source]
+----
+vshl <vd>, <va>, #<imm>{, <vm>}
+vshl <vd>, <va>, <rs>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vshl
+----
+
+.Operation
+[source]
+----
+sh = (vfmt[4] == 0) ? vimm[5:0] : GPR[vs][5:0];
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = E(va, i) << (sh MOD (esz*8));
+
+----
+
+==== vshr
+
+逐元素逻辑右移（高位补 0）。
+
+.汇编语法
+[source]
+----
+vshr <vd>, <va>, #<imm>{, <vm>}
+vshr <vd>, <va>, <rs>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vshr
+----
+
+.Operation
+[source]
+----
+sh = (vfmt[4] == 0) ? vimm[5:0] : GPR[vs][5:0];
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = E(va, i) >> (sh MOD (esz*8));   // 逻辑
+
+----
+
+==== vsra
+
+逐元素算术右移（符号扩展）。
+
+.汇编语法
+[source]
+----
+vsra <vd>, <va>, #<imm>{, <vm>}
+vsra <vd>, <va>, <rs>{, <vm>}
+----
+
+.编码
+[source]
+----
+BAR:vsra
+----
+
+.Operation
+[source]
+----
+sh = (vfmt[4] == 0) ? vimm[5:0] : GPR[vs][5:0];
+for i = 0 to N-1
+    if Active(vm, i) then
+        Mem[EA(vd, i), esz] = SAR(E(va, i), sh MOD (esz*8));
+----
+
