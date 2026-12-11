@@ -151,3 +151,46 @@ __attribute__((weak)) long time(long *t) {
   return 0;
 }
 void exit(int code) { (void)code; for (;;) {} }
+
+/* MiBench 的部分内核把它们原来的 main 留在 TU 里（入口被 -Dmain=<name> 改名，
+ * 真正跑的是 port_rm 的驱动），那个 main 引用了 stdio 的文件 API。这些路径
+ * 永远不会被执行，但链接器要求符号存在——补最小桩。
+ * 注意 fopen 返回 NULL：万一真的被执行，内核自己的 "cannot open" 分支会走，
+ * 不会静默读进垃圾数据。 */
+typedef struct __rm_FILE FILE;
+FILE *fopen(const char *path, const char *mode) {
+  (void)path; (void)mode;
+  return (FILE *)0;
+}
+int fclose(FILE *f) { (void)f; return 0; }
+int ferror(FILE *f) { (void)f; return 0; }
+int fscanf(FILE *f, const char *fmt, ...) {
+  (void)f; (void)fmt;
+  return -1; /* EOF */
+}
+int putchar(int c) { putc_(c); return c; }
+int puts(const char *s) { puts_(s); putc_('\n'); return 0; }
+unsigned long fread(void *buf, unsigned long sz, unsigned long n, FILE *f) {
+  (void)buf; (void)sz; (void)n; (void)f;
+  return 0; /* 桩：任何依赖真实读盘的内核都会在自检里失败，不会静默通过 */
+}
+void perror(const char *s) { (void)s; }
+int getc(FILE *f) { (void)f; return -1; /* EOF */ }
+int fgetc(FILE *f) { (void)f; return -1; }
+/* stdout/stderr 只是"另一个 fd"：fprintf 直接走 printf 的输出通道。 */
+FILE *const stdout = (FILE *)1;
+FILE *const stderr = (FILE *)2;
+int fflush(FILE *f) { (void)f; return 0; }
+int fprintf(FILE *f, const char *fmt, ...) {
+  (void)f;
+  va_list ap;
+  va_start(ap, fmt);
+  int r = vprintf_(fmt, ap);
+  va_end(ap);
+  return r;
+}
+int strncmp(const char *a, const char *b, unsigned long n) {
+  while (n && *a && *a == *b) { a++; b++; n--; }
+  if (!n) return 0;
+  return (unsigned char)*a - (unsigned char)*b;
+}
