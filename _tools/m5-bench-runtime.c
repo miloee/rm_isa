@@ -125,6 +125,17 @@ void *malloc(unsigned long n) {
   return p;
 }
 void free(void *p) { (void)p; }
+void *calloc(unsigned long n, unsigned long s) {
+  void *p = malloc(n * s);
+  if (p) memset(p, 0, n * s);
+  return p;
+}
+int memcmp(const void *a, const void *b, unsigned long n) {
+  const unsigned char *x = a, *y = b;
+  for (unsigned long i = 0; i < n; i++)
+    if (x[i] != y[i]) return (int)x[i] - (int)y[i];
+  return 0;
+}
 
 struct tms { long a, b, c, d; };
 long times(struct tms *t) { if (t) { t->a = t->b = t->c = t->d = 0; } return 0; }
