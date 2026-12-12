@@ -83,3 +83,16 @@ m5-mbedtls-llc         RESULT: PASS (mbedtls MD5/SHA1/SHA256: spike-rm == rmsim 
 m5-coremark-llc        RESULT: PASS (CoreMark via llc [O0 O2]: each level matches rmsim with all CRCs validated, outputs identical across levels)
 m5-dhrystone-llc       RESULT: PASS (Dhrystone through llc -O2, spike-rm == rmsim, self-checks ok)
 m5-linpack-llc         RESULT: PASS (LINPACK via llc -O2: spike-rm == rmsim, norm=1.945618)
+
+--- 10) 全部修完后的最终状态（2026-12-12T02:42:14Z）
+Embench: ==== EMBENCH: PASS=16 FAIL=0
+TACLe/Malardalen/其他套件:
+m5-malardalen-llc      RESULT: PASS
+m5-tacle-llc           RESULT: PASS
+m5-beebs-llc           RESULT: PASS
+m5-mibench-all         RESULT: PASS
+m5-scimark2-llc        RESULT: PASS (SciMark2: spike-rm == rmsim == native, five-kernel checksums match)
+m5-mbedtls-llc         RESULT: PASS (mbedtls MD5/SHA1/SHA256: spike-rm == rmsim == native, digests match)
+m5-coremark-llc        RESULT: PASS (CoreMark via llc [O0 O2]: each level matches rmsim with all CRCs validated, outputs identical across levels)
+m5-dhrystone-llc       RESULT: PASS (Dhrystone through llc -O2, spike-rm == rmsim, self-checks ok)
+m5-linpack-llc         RESULT: PASS (LINPACK via llc -O2: spike-rm == rmsim, norm=1.945618)

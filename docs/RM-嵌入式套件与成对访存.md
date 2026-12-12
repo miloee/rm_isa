@@ -146,30 +146,142 @@ LINPACK 动态从 29951 降到 28378（成对访存 pass 的收益）。
 |------|------|
 | `accept-all.sh --full` | **22/22 PASS** |
 | Mälardalen | **29/29** |
-| TACLe | 19/20（matrix1 是 clang 的 UB 优化，见下） |
-| BEEBS | 16/16 |
-| Embench | 15/16（slre 编译期慢、nsichneu 需约 2e9 步，见下） |
+| TACLe | **20/20** |
+| BEEBS | **16/16** |
+| Embench | **16/16** |
 | MiBench small | **7/7** |
 | SciMark2 | PASS（五个内核 checksum 三方一致） |
 | mbedTLS | PASS（MD5/SHA1/SHA256 三方摘要一致） |
 
-**matrix1 说明**：clang `-O2` 把 `matrix1_return()` 里 `C[i] (i <= 100)` 的
-越界读当作 UB，直接生成了一个 `for(;;);` 死循环（IR 层就是 `20: br label %20`）。
-同一份 IR 用 RV64 后端编译出来也是 `j .` 自循环——不是 RM 后端的问题。
+**全部绿了。** 剩下的三个曾是红的一一对应三个真实缺陷，见下面的补充章节。
 
-**slre / nsichneu 说明**：这两个是**编译/运行时间**问题，不是正确性。
+## 6. 收尾：把最后三个红的也修掉
 
-* `slre`：`llc -O2` 在它上面要 60–95 秒。定位结果是 Loop Strength Reduction
-  在把 `slre_match` 内联后的超大函数上爆炸——`-O1`/`-O0` 正常，
-  `-disable-lsr` 后 0.02 秒；`opt -passes=loop-reduce` 单独跑同一文件也是
-  0.02 秒（说明是 llc 的 IR 管线到达 LSR 时的函数形态问题，不是 LSR 本身）。
-  试过三种 LSR 代价序（LLVM 默认 / Insns 优先 / NumBaseAdds 折算寄存器）
-  都慢，`-lsr-complexity-limit` 也无效。属于**预存缺陷**：上一轮 Embench
-  全量跑同样在这里超时（当时的上限是 700 s）。
-* `nsichneu`：本身就是约 2×10⁹ 步的大基准（rmsim 的 `--stats` 正好在 2e9
-  步上限收住，`spike-rm` 跑 600 s 还没完）。原生构建同样要跑很久。
+这一节记录把 Embench 从 15/16 推到 16/16、TACLe 从 19/20 推到 20/20 的过程，
+三个问题都是**真实缺陷**，不是"基准太慢"。
 
-## 5. 复现
+### 6.1 分支放松（BranchRelaxation）完全缺失 → nsichneu 死循环
+
+这是**最严重的一个**：不是编译慢，是**静默生成错误代码**。
+
+**症状**：Embench `nsichneu` 在 rmsim 上跑 20 亿步（`--stats` 上限）不结束，
+`spike-rm` 超时；但同一份 C 用 gcc 原生编译只要 0.004 秒。
+
+**定位过程**：
+
+1. 把 `LOCAL_SCALE_FACTOR` 从 1232 改成 1 重编译——**还是** 20 亿步。说明不是
+   迭代次数问题，是死循环。
+2. `rmsim --trace` 采样：PC 在 `0x1654c..0x16608` 之间来回跳，`r21`（外层
+   循环上界）在某处被改成 `0x1`。
+3. 反汇编看到关键三条：
+
+```asm
+1250c:  mv r0, r21          # 外层循环上界 = 1232
+1253c:  beq r7, r0, .LBB2_3 # 循环计数器 == 上界就退出
+...
+# 而 .LBB2_3 在函数最后（0x16638），距 0x1253c 有 16644 字节
+```
+
+4. `benchmark_body` 被完全展开成 **16.6 KB** 的单个函数。RM 的条件分支用
+   `off12` 编码位移（存 `off/4`，即 ±2048 字节），根本装不下 16644。
+5. `RMAsmBackend::fixup_rm_pcrel_12` 里是 `patchImm(Data, 0xFFF, Value >> 2)`
+   —— **超范围时高位被静默截掉**，分支落到一个完全无关的地址。
+
+**为什么之前没暴露**：`BranchRelaxation` pass 根本没加进管线。它的前置钩子
+在 `TargetInstrInfo` 里默认是：
+
+* `getInstSizeInBytes` → 返回 `~0U`
+* `isBranchOffsetInRange` / `getBranchDestBlock` / `insertIndirectBranch`
+  → `llvm_unreachable`
+
+没有这些钩子，pass 一加就崩。其它后端（RISC-V / AArch64 / LoongArch …）都
+自己在 `addPreEmitPass` 里 `addPass(&BranchRelaxationPassID)`。
+
+**修复**（`RMInstrInfo.cpp` / `RMInstrInfo.h` / `RMTargetMachine.cpp`）：
+
+```cpp
+unsigned RMInstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
+  // 不实现时基类返回 ~0U，块大小变成天文数字，放松循环永远收敛不了。
+  return get(MI.getOpcode()).getSize();
+}
+
+bool RMInstrInfo::isBranchOffsetInRange(unsigned Opc, int64_t Off) const {
+  if (Off % 4) return false;
+  int64_t W = Off / 4;
+  switch (Opc) {
+  case RM::B: case RM::BL: case RM::JAL: return isInt<21>(W);   // ±4 MB
+  case RM::BEQ: case RM::BNE: case RM::BLT: case RM::BGE:
+  case RM::BLTU: case RM::BGEU: case RM::TBZ: case RM::TBNZ:
+    return isInt<12>(W);                                        // ±2048 B
+  default: return true;
+  }
+}
+```
+
+`getBranchDestBlock` 必须对 `RET` / `BRIND` 返回 `nullptr`（BranchRelaxation 会
+对块尾**任意**终止指令调用它），返回 `llvm_unreachable` 会直接段错误。
+
+pass 顺序：`addPreEmitPass()` 里先 `BranchRelaxationPassID`，再 `RMPairMem`。
+
+**教训**：分支位移截断是**静默**的——asm 输出不检查立即数范围，只有 obj 里
+的编码才暴露。这类 bug 只能靠"跑起来"发现，静态指令数完全看不出来。
+
+### 6.2 LSR 公式搜索爆炸 → slre 编译 95 秒
+
+**症状**：同一份 clang IR，RV64 后端 0.03 秒，RM 后端 95 秒。
+
+**定位**：`-disable-lsr` 后 0.02 秒。逐个 hook 排查发现是
+`RMTargetLowering::isLegalAddressingMode` 的建模比 RISC-V 更严：
+
+| | 旧 RM 模型 | RISC-V 模型 |
+|---|---|---|
+| 无基址寄存器 | 非法 | **合法**（"i" 形式）|
+| `BaseOffs` 判定 | `±2047*Size`（按宽度缩放）| `isInt<12>`（不缩放）|
+| `Scale == 1` 且有基址 | 非法 | 非法 |
+
+LSR 的**公式搜索空间完全由这个钩子决定**。更严的模型让 LSR 为每个 use 枚举
+大量 base/offset 组合去凑，在 `slre_match`（61 个基本块、40 个 phi）上指数
+爆炸。
+
+**修复**：改成 RISC-V 形状的模型。两处关键点：
+
+* 允许 `!HasBaseReg`——RM 有软件零寄存器 r63，`ld rd, imm(r63)` 是一条合法的
+  绝对地址访存。
+* `BaseOffs` 用 `isInt<12>` 判定，不按访问宽度缩放。LSR 查询的已经是**字节**
+  偏移；能不能装下由选择器的 `FoldMemAddress`（用 `[-2048*Size, 2047*Size]`）
+  判断。
+
+**结果**：slre 95 秒 → **0.03 秒**，而且**全部基准的静态指令数逐模块完全不变**
+（访问模式本来就都能装进真正的访存立即数）。
+
+### 6.3 TACLeBench matrix1 的越界读（基准自身的 bug）
+
+`C` 声明为 `int C[X*Z]`（100 个元素），但 `matrix1_return()` 用
+`for (i = 0; i <= X*Z; i++) checksum += C[i]` —— 读 `C[100]`，越界一个。
+期望 checksum 是 1000（100 个元素 × 10），说明作者本意是 `i < X*Z`。
+
+clang `-O2` 把这段 UB 优化成 IR 层死循环（`20: br label %20`）；**同一份 IR
+用 RV64 后端编译出来也是 `j .` 自循环**，所以从来不是 RM 的问题。
+
+**修复**：新增 `_tools/patches/`，TACLe 驱动启动时幂等地 `patch -p1` 应用。
+把基准的意图写清楚之后，三方跑的是同一份有定义的代码。
+
+### 6.4 xgboost：gnu89 的 for-init 作用域
+
+`xgboost.c` 在外层 `for (size_t i = ...)` 里嵌套 `for (uint8_t i = 1; ...)`。
+`-std=gnu89` 下 for-init 里的声明泄漏到外层作用域，直接"redefinition with a
+different type"。改成 `-std=gnu99`（正常的 for-init 作用域），同时加
+`-Wno-implicit-function-declaration -Wno-implicit-int` 让依赖隐式声明的内核
+继续编译。
+
+### 6.5 运行库补齐
+
+`m5-bench-runtime.c` 补了 `memmove` / `strchr` / `strrchr` / `isdigit` /
+`isxdigit` / `isspace` / `isalpha` / `isalnum`（wikisort 与 slre 需要的），
+`rm_math.c` 补了 `sqrt`（牛顿迭代）—— 之前没提供是因为注释说"后端尚不支持
+FP setcc 选择"，但那条限制在本轮修 FP select 时已经消掉了。
+
+## 7. 复现
 
 ```bash
 bash _tools/accept-all.sh --full        # 22/22
