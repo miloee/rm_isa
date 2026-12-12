@@ -4,6 +4,7 @@
 #include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
+#include "llvm/CodeGen/RegisterScavenging.h"
 
 using namespace llvm;
 
@@ -179,4 +180,108 @@ unsigned RMInstrInfo::insertBranch(MachineBasicBlock &MBB,
   if (BytesAdded)
     *BytesAdded = Num * 4;
   return Num;
+}
+//===----------------------------------------------------------------------===//
+// 分支放松（BranchRelaxation）
+//===----------------------------------------------------------------------===//
+//
+// RM 的条件分支用 off12 字段编码位移（存 off/4），只能覆盖 ±2048 字节；
+// JAL 用 off21（存 off/4），覆盖 ±4 MB。
+//
+// Embench nsichneu 的 benchmark_body 被完全展开成 16.6 KB 的单个函数，里面
+// `beq r7, r0, <函数末尾>` 这类分支远远超出 off12。没有这些钩子时
+// BranchRelaxation pass 根本不会运行（TargetInstrInfo 的默认实现是
+// llvm_unreachable），于是 RMAsmBackend 的 fixup_rm_pcrel_12 直接把超范围
+// 的位移 >>2 塞进 12 位字段——高位被截掉，跳转落到一个完全不相关的地址。
+// 表现是 nsichneu 在 rmsim 上跑 20 亿步仍不结束。
+
+// RM 的指令全是 4 字节定长（含 JAL/BEQ 等分支和控制指令），伪指令展开后
+// 也都是 4 字节——唯一的例外是 LA_CG（Size 已在 .td 里声明为 12 字节）。
+// BranchRelaxation 依赖这个长度累加基本块偏移，缺了它会拿到 ~0U。
+unsigned RMInstrInfo::getInstSizeInBytes(const MachineInstr &MI) const {
+  if (MI.isBundle())
+    return getInstBundleSize(MI);
+  if (MI.isInlineAsm())
+    return MI.getOperand(MI.getNumOperands() - 1).getImm() / 8;
+  return get(MI.getOpcode()).getSize();
+}
+
+bool RMInstrInfo::isBranchOffsetInRange(unsigned BranchOpc,
+                                        int64_t BrOffset) const {
+  // 编码里存的是 off/4，所以先折算成字再判位数。
+  if (BrOffset % 4 != 0)
+    return false;
+  int64_t Words = BrOffset / 4;
+  switch (BranchOpc) {
+  case RM::B:
+  case RM::BL:
+  case RM::JAL:
+    return isInt<21>(Words);
+  case RM::BEQ:
+  case RM::BNE:
+  case RM::BLT:
+  case RM::BGE:
+  case RM::BLTU:
+  case RM::BGEU:
+  case RM::TBZ:
+  case RM::TBNZ:
+    return isInt<12>(Words);
+  default:
+    return true;
+  }
+}
+
+MachineBasicBlock *RMInstrInfo::getBranchDestBlock(const MachineInstr &MI) const {
+  // BranchRelaxation 会对块尾的终止指令调用这个钩子；RM 的 RET / BRIND 是
+  // 没有目标块的间接跳转，直接返回 nullptr（调用方自己判空）。
+  switch (MI.getOpcode()) {
+  case RM::BEQ:
+  case RM::BNE:
+  case RM::BLT:
+  case RM::BGE:
+  case RM::BLTU:
+  case RM::BGEU:
+  case RM::TBZ:
+  case RM::TBNZ:
+    return MI.getOperand(2).getMBB();
+  default:
+    break;
+  }
+  // B / BL / JAL：目标块是最后一个 MBB 操作数。
+  for (unsigned i = MI.getNumOperands(); i != 0; --i)
+    if (MI.getOperand(i - 1).isMBB())
+      return MI.getOperand(i - 1).getMBB();
+  return nullptr;
+}
+
+// 只有无条件分支超出 JAL 的 ±4 MB 才会走到这里——正常函数（包括完全展开的
+// 十几 KB 内联体）永远不会。仍然实现出来，免得 BranchRelaxation 落到默认的
+// llvm_unreachable。做法：把目标块地址物化进一个临时寄存器，再 brind。
+void RMInstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
+                                       MachineBasicBlock &DestBB,
+                                       MachineBasicBlock &RestoreBB,
+                                       const DebugLoc &DL, int64_t BrOffset,
+                                       RegScavenger *RS) const {
+  assert(RS && "RegScavenger required for long branching");
+  assert(MBB.empty() && "new block should be inserted for expanding branch");
+
+  MachineFunction *MF = MBB.getParent();
+  MachineRegisterInfo &MRI = MF->getRegInfo();
+
+  // 先用虚拟寄存器搭好序列，再用 scavenger 换成物理寄存器
+  //（scavenger 不能作用在空块上，所以要先 BuildMI 再替换）。
+  Register Scratch = MRI.createVirtualRegister(&RM::GPRRegClass);
+  MachineInstr &LA = *BuildMI(MBB, MBB.end(), DL, get(RM::LA_CG), Scratch)
+                          .addMBB(&DestBB);
+  BuildMI(MBB, MBB.end(), DL, get(RM::BRIND)).addReg(Scratch);
+
+  RS->enterBasicBlockEnd(MBB);
+  Register Phys = RS->scavengeRegisterBackwards(
+      RM::GPRRegClass, LA.getIterator(), /*RestoreAfter=*/false, 0);
+  if (!Phys.isValid())
+    report_fatal_error("RM: cannot scavenge a register for a long branch");
+  RS->setRegUsed(Phys);
+  MRI.replaceRegWith(Scratch, Phys);
+  (void)BrOffset;
+  (void)RestoreBB;
 }

@@ -374,22 +374,46 @@ bool RMTargetLowering::isLegalAddressingMode(const DataLayout &DL,
                                                const AddrMode &AM, Type *Ty,
                                                unsigned AS,
                                                Instruction *I) const {
-  // 没有绝对地址访存，必须有基址寄存器。
-  if (AM.BaseGV || !AM.HasBaseReg)
+  // 建模与 RISCVTargetLowering::isLegalAddressingMode 保持一致。
+  //
+  // 为什么必须一致：LSR 的公式搜索空间完全由这个钩子决定。RM 早先的版本比
+  // RISC-V 更严（要求必须有基址寄存器、立即数按访问宽度缩放判定），于是大量
+  // "本可以整体折进一条访存"的公式被判不合法，LSR 只好为每个 use 枚举更多
+  // base/scale 组合去凑，在 Embench slre 这种 61 个基本块、40 个 phi 的函数
+  // 上直接爆炸：同一份 IR，RV64 后端 0.01s，RM 42-95s。
+  //
+  // 两处具体差异（都改掉之后 slre 立刻回到 0.01s，且全部基准的静态指令数
+  // 逐模块完全不变——访问模式本来就都能装进真正的访存立即数）：
+  //
+  //   1) 不强制 HasBaseReg。RM 有软件零寄存器 r63，ld rd, imm(r63) 就是一条
+  //      合法的绝对地址访存，所以"纯立即数"寻址对 RM 也是免费的。
+  //   2) 立即数用 isInt<12>(BaseOffs) 判定，不按访问宽度缩放。memimm 确实按
+  //      宽度缩放（lb x1 / lh x2 / lw x4 / ld x8），但 LSR 查询的 BaseOffs
+  //      已经是字节偏移；按宽度放大上界只会让这个钩子对不同 Size 给出不一致
+  //      的答案，反而扩大搜索空间。真正能不能装下由选择器的
+  //      FoldMemAddress/MaterializeMemOperands 判断（那里用 [-2048*Size,
+  //      2047*Size]）。
+  if (AM.BaseGV)
     return false;
   // 不支持可伸缩偏移（向量）。
   if (AM.ScalableOffset)
     return false;
-  // 有变址寄存器就要额外一条 add：不算合法（免费）寻址。
-  if (AM.Scale != 0)
+  if (!isInt<12>(AM.BaseOffs))
     return false;
-  // 立即数按访问宽度缩放（lb x1 / lh x2 / lw x4 / ld x8），
-  // 12 位有符号、必须按宽度对齐。
-  int64_t Size = (int64_t)DL.getTypeAllocSize(Ty);
-  if (Size <= 0)
-    Size = 1;
-  int64_t Max = 2047 * Size;
-  return AM.BaseOffs % Size == 0 && AM.BaseOffs >= -Max && AM.BaseOffs <= Max;
+  switch (AM.Scale) {
+  case 0: // "r+i" 或 "i"
+    break;
+  case 1:
+    // 没有基址寄存器时 "r*1" 就是纯索引；有基址时 "r+r"/"r+r+i" 需要额外
+    // 一条 add（RM 的索引访存 lbx/lhx/lwx/ldx 只在地址正好是 base+index、
+    // 且没有常量偏移时才被选中）。
+    if (!AM.HasBaseReg)
+      break;
+    return false;
+  default:
+    return false;
+  }
+  return true;
 }
 
 SDValue RMTargetLowering::LowerReturn(

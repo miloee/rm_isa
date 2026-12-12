@@ -33,6 +33,13 @@ printf '.text\n.globl rm_write\nrm_write:\n  li r28, 64\n  ecall\n  jalr r0, r16
 "$CLANG" -O2 -fno-builtin -S -emit-llvm "$ROOT/_tools/m5-bench-runtime.c" -o "$D/rt.ll"
 "$BIN/llc" -mtriple=rm -O2 -filetype=obj "$D/rt.ll" -o "$D/rt.o" || { echo "RESULT: FAIL (llc rt)"; exit 1; }
 
+# 先打基准修补（幂等）：TACLeBench 的 matrix1_return() 用 i <= X*Z 读越界一个元素。
+# clang -O2 会把这段 UB 优化成 IR 层死循环（20: br label %20），RV64 后端同样如此，
+# 所以这不是 RM 的问题——把基准的意图写清楚，三方才跑同一份有定义的代码。
+for pf in "$ROOT/_tools/patches"/*.patch; do
+  [ -e "$pf" ] || continue
+  patch -d "$TC/upstream" -p1 --forward --silent < "$pf" || true
+done
 npass=0; nfail=0; failed=""
 for K in $KERNELS; do
   SD=$SRC/$K

@@ -17,7 +17,7 @@ RMSIM=$ROOT/RM-Tools/sim/rmsim
 SIM_TIMEOUT=${SIM_TIMEOUT:-20}
 mkdir -p "$D"
 
-BASE='--target=riscv64-unknown-elf -march=rv64imafd -mabi=lp64d -fno-builtin -ffreestanding -std=gnu89 -w -S -emit-llvm'
+BASE='--target=riscv64-unknown-elf -march=rv64imafd -mabi=lp64d -fno-builtin -ffreestanding -std=gnu99 -w -Wno-implicit-function-declaration -Wno-implicit-int -S -emit-llvm'
 INC="-I$PORT -I$STUBS"
 DEFS='-DBOARD_REPEAT_FACTOR=32 -DCALIB_SCALE=0 -DGLOBAL_SCALE_FACTOR=1'
 

@@ -187,6 +187,30 @@ unsigned long fread(void *buf, unsigned long sz, unsigned long n, FILE *f) {
 }
 void perror(const char *s) { (void)s; }
 int getc(FILE *f) { (void)f; return -1; /* EOF */ }
+int isxdigit(int c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+         (c >= 'A' && c <= 'F');
+}
+int isdigit(int c) { return c >= '0' && c <= '9'; }
+int isspace(int c) {
+  return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' ||
+         c == '\r';
+}
+int isalpha(int c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
+int isalnum(int c) { return isalpha(c) || isdigit(c); }
+char *strchr(const char *s, int c) {
+  do {
+    if (*s == (char)c) return (char *)s;
+  } while (*s++);
+  return (char *)0;
+}
+char *strrchr(const char *s, int c) {
+  const char *r = (char *)0;
+  do {
+    if (*s == (char)c) r = s;
+  } while (*s++);
+  return (char *)r;
+}
 int fgetc(FILE *f) { (void)f; return -1; }
 /* stdout/stderr 只是"另一个 fd"：fprintf 直接走 printf 的输出通道。 */
 FILE *const stdout = (FILE *)1;

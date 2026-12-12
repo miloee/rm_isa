@@ -89,7 +89,14 @@ public:
   // （CSR_RM 是连续寄存器，RMFrameLowering 又把它们放进连续栈槽）。
   // 必须放在 PEI 之后——保存/恢复指令是 PEI 才插进来的，帧偏移也要等它消解
   // 成立即数。见 RMPairMem.cpp。
-  void addPreEmitPass() override { addPass(createRMPairMemPass()); }
+  void addPreEmitPass() override {
+    // 分支放松必须在成对访存之前：它可能插入新块、反转条件，
+    // 而 RMPairMem 只做相邻指令合并，两者互不影响，但放松应尽早，
+    // 让后面的指令尺寸估算准确（JAL 与 beq 都是 4 字节，顺序其实无所谓，
+    // 放在前面更符合其它后端的习惯）。
+    addPass(&BranchRelaxationPassID);
+    addPass(createRMPairMemPass());
+  }
 
   // 把 C11 atomics 展开成 libatomic 风格调用（见 RMISelLowering.h 的
   // shouldExpandAtomic*InIR）：RM 是单核模拟器目标，运行库用普通 load/store
