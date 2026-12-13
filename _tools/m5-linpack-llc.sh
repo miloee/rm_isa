@@ -15,7 +15,7 @@ BASE='--target=riscv64-unknown-elf -march=rv64imafd -mabi=lp64d -fno-builtin -ff
 "$CLANG" $BASE -${LP_OPT:-O2} -isystem "$STUBS" -I"$P" -o "$D/linpack.ll" "$P/linpack_rm.c" || { echo 'RESULT: FAIL (clang linpack)'; exit 1; }
 "$CLANG" -O2 -fno-builtin -S -emit-llvm "$ROOT/_tools/m5-bench-runtime.c" -o "$D/rt.ll"
 
-printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  li r28, 93\n  ecall\n' > "$D/start.s"
+printf '.text\n.globl _start\n_start:\n  lu12i r63, 0\n  li sp, 0x80000\n  bl main\n  li r28, 93\n  ecall\n' > "$D/start.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/start.s" -o "$D/start.o"
 printf '.text\n.globl rm_write\nrm_write:\n  li r28, 64\n  ecall\n  jalr r0, r16, 0\n' > "$D/sys.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/sys.s" -o "$D/sys.o"

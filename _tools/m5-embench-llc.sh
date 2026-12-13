@@ -24,7 +24,7 @@ DEFS='-DBOARD_REPEAT_FACTOR=32 -DCALIB_SCALE=0 -DGLOBAL_SCALE_FACTOR=1'
 ALL_KERNELS='crc32 md5sum matmult-int nettle-sha256 nettle-aes edn huffbench statemate slre sglib-combined ud wikisort depthconv xgboost aha-mont64 nsichneu'
 KERNELS=${KERNELS:-$ALL_KERNELS}
 
-printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  li r28, 93\n  ecall\n' > "$D/start.s"
+printf '.text\n.globl _start\n_start:\n  lu12i r63, 0\n  li sp, 0x80000\n  bl main\n  li r28, 93\n  ecall\n' > "$D/start.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/start.s" -o "$D/start.o"
 printf '.text\n.globl rm_write\nrm_write:\n  li r28, 64\n  ecall\n  jalr r0, r16, 0\n' > "$D/sys.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/sys.s" -o "$D/sys.o"

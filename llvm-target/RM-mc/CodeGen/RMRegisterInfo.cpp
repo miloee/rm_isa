@@ -35,14 +35,22 @@ BitVector RMRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // 无调用的叶子函数不会保存 ra，任何用到 r16 的虚拟寄存器都会覆盖返回地址，
   // 函数返回时跳到垃圾地址（CoreMark 的 core_init_matrix 暴露了这一点）。
   Reserved.set(RM::R16);  // ra
-  // r15(c15) 作为条件执行（csel/cmov）的"条件传送寄存器"：CSEL_CG 伪指令
-  // 展开为 "mv r15, cond; csel ..., r15"，把任意 GPR 条件值搬进 c0-c15 区。
-  // 保留它，避免寄存器分配器在其上放活值。
-  Reserved.set(RM::R15);  // c15 条件传送寄存器
+  // r15 曾经作为唯一的"条件传送寄存器"被保留（CSEL_CG 把条件搬进 c15）。
+  // ABI v1 起条件值可以直接落在任意 r0-r15（CReg 是规范寄存器类），
+  // r15 因此回到可分配池，不再保留。
+  // r17 是**线程指针 tp**（ABI v1）。它由内核/线程库维护，编译器既不分配也
+  // 不保存：跨调用、跨 syscall、跨信号都必须保持不变，所以没进 CSR_RM
+  // （否则每个函数都会白存一次），也不在调用指令的 Defs 里。
+  Reserved.set(RM::R17);  // tp
   // r63 作为"编译器零寄存器"：由 emitPrologue 在入口清零，之后只读。
   // RM 的 r0 不是硬连零，但编译器可以自己保留一个恒为零的寄存器，
   // 让 li rd, small 变成一条 addi rd, r63, imm（而不是 lu12i+addi 两条）。
   Reserved.set(RM::R63);
+  // r53 是 RMFrameLowering::adjustSP 物化大帧常量时的 scratch。adjustSP 目前
+  // 只出现在序言/尾声，理论上此刻没有本函数的活值；但 shrink-wrapping 或多个
+  // 尾声如果夹住了活值就会被踩。保留它换来的是"绝对安全"，代价是一个可分配
+  // 寄存器——实测静态指令数没有变化（分配器本来也很少选它）。
+  Reserved.set(RM::R53);  // 帧调整 scratch
   return Reserved;
 }
 

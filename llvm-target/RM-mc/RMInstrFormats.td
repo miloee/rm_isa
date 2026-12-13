@@ -351,11 +351,6 @@ def ADJCALLSTACKUP   : RM_Pseudo<(outs), (ins i64imm:$amt1, i64imm:$amt2),
 // are expanded to JAL in RMMCInstLower.
 def off21cg : Operand<iPTR>;
 
-// 条件选择（codegen-only）：rd = cond(bit0) ? rs1 : rs2。
-// AsmPrinter 展开为 "mv r15, cond; csel rd, rs1, rs2, r15"；
-// r15(c15) 在 getReservedRegs 里保留，专用于把条件值搬进 c0-c15 区。
-def CSEL_CG : RM_Pseudo<(outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2, GPR:$cond), []>;
-
 // 融合乘加（codegen-only）：rd = c + rs1*rs2。
 // ISA 的 fmadd.* 是两地址累加形式（rd = rd + rs1*rs2），所以伪指令把 rd 和加数
 // $c 约束成同一个寄存器：TwoAddressInstructionPass 会插一条 copy c -> rd（通常能
@@ -382,7 +377,8 @@ let isCall = 1,
     // 不能在调用间保存值；callee 的返回地址由序言保存到栈槽、尾声恢复。
     // r63（编译器零寄存器）不在这里，也不在 CSR_RM 里：它是"进程入口为 0、
     // 之后只读"的不变量（见 RMFrameLowering 的说明），调用既不写也不破坏它。
-    Defs = [R0, R1, R2, R3, R4, R5, R6, R7, R15, R16, R17, R20, R21, R22, R23, R24, R25, R26, R27, R28, R37, R38, R39, R40, R41, R42, R43, R44, R45, R46, R47, R48, R49, R50, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62] in {
+    // r17(tp) 与 r63(软件零) 都不在这里：它们是 ABI 不变量，调用不破坏。
+    Defs = [R0, R1, R2, R3, R4, R5, R6, R7, R15, R16, R20, R21, R22, R23, R24, R25, R26, R27, R28, R37, R38, R39, R40, R41, R42, R43, R44, R45, R46, R47, R48, R49, R50, R51, R52, R53, R54, R55, R56, R57, R58, R59, R60, R61, R62] in {
 // 直接调用：jal r16, target（target 为符号）
 def BL : RM_Pseudo<(outs), (ins off21cg:$off21), []> {
   // 调用不是终止指令：它返回后继续执行。

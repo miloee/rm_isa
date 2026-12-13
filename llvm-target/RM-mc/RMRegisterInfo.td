@@ -17,9 +17,10 @@ let Namespace = "RM" in {
   }
 }
 
-// ABI 别名（与 RM ABI 一致：ra=r16, sp=r18）
+// ABI 别名（与 RM ABI v1 一致：ra=r16, tp=r17, sp=r18）
 def SP : RMReg<18, "sp">, DwarfRegAlias<R18>;
 def RA : RMReg<16, "ra">, DwarfRegAlias<R16>;
+def TP : RMReg<17, "tp">, DwarfRegAlias<R17>;
 
 // ADR-001：统一寄存器类。GPR 同时承载整数与全部标量浮点类型（f64/f32/f16/bf16/fp8）。
 // 编码上 FP 指令的 6 位字段与整数寄存器共用同一编号空间。
@@ -32,4 +33,10 @@ def RA : RMReg<16, "ra">, DwarfRegAlias<R16>;
 def GPR : RegisterClass<"RM", [i64, i32, f64, f32, f16, bf16], 64,
                         (add (sequence "R%u", 0, 63))>;
 def FPR : RegisterClass<"RM", [f64], 64, (sequence "F%u", 0, 63)>;
-def CReg : RegisterClass<"RM", [i1], 16, (sequence "C%u", 0, 15)>;
+// 条件寄存器类：ISA 的 csel/cmov/cseli 只有 4 位条件字段，只能引用 r0-r15。
+// 这里必须是**规范寄存器** R0..R15（c0-c15 只是同一物理寄存器的汇编别名）。
+// 早先用 C0..C15 别名做寄存器类是个陷阱：别名与 R#N 是不同的寄存器 ID，
+// 寄存器分配器会把它们当成两个不同的寄存器，分配到 C3 的值与 R3 互不可见。
+// 改成规范寄存器后，条件值可以被分配到任意 r0-r15，多个条件可以同时存活，
+// 不再需要 RMCSelCondFold 那个"把比较结果硬塞进 r15"的补丁。
+def CReg : RegisterClass<"RM", [i1], 16, (sequence "R%u", 0, 15)>;

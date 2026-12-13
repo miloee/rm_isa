@@ -1,7 +1,7 @@
 //===- RMTargetMachine.cpp - RM Target Machine -------------*- C++ -*-===//
 #include "RMTargetMachine.h"
 #include "RMMachineFunctionInfo.h"
-#include "RMCSelCondFold.h"
+
 #include "RMPairMem.h"
 #include "RMPreCoalesceSink.h"
 #include "RMRedundantExtensionElim.h"
@@ -79,9 +79,6 @@ public:
   void addPreRegAlloc() override {
     addPass(createRMRedundantExtensionElimPass());
     addPass(createRMPreCoalesceSinkPass());
-    // csel 的条件必须经 r15(c15)：把"同块、单 use"的比较结果直接写进 r15，
-    // 省掉 AsmPrinter 展开时那条 mv r15, cond（每个条件选择一条）。
-    addPass(createRMCSelCondFoldPass());
   }
 
   // PEI（prologue/epilogue 插入 + 帧索引消解）之后：把物理寄存器天然相邻的

@@ -12,7 +12,6 @@ add_llvm_component_library(LLVMRMCodeGen
   RMISelDAGToDAG.cpp
   RMISelLowering.cpp
   RMMCInstLower.cpp
-  RMCSelCondFold.cpp
   RMPreCoalesceSink.cpp
   RMRedundantExtensionElim.cpp
   RMPairMem.cpp

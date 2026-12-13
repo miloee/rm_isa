@@ -1309,11 +1309,13 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     return;
   }
   case RMISD::CSEL: {
-    // (trueVal, falseVal, cond) -> CSEL_CG；AsmPrinter 再展开成 mv+csel。
-    // 结果类型跟随值类型（i64 或 i32；FP 已在下降时 bitcast 成 i64）。
+    // (trueVal, falseVal, cond) -> csel 一条指令。
+    // cond 的操作数类是 CReg（r0-r15），InstrEmitter 在需要时插一条 COPY 把
+    // 条件搬进某个条件寄存器；寄存器分配器再把这条 COPY 向前折叠进比较指令的
+    // 目的寄存器，于是比较直接写 cN、csel 直接读 cN，不同条件落到不同寄存器，
+    // 不再像旧实现那样全部挤进 r15。
     SDValue Ops[] = {N->getOperand(0), N->getOperand(1), N->getOperand(2)};
-    ReplaceNode(N, CurDAG->getMachineNode(RM::CSEL_CG, DL, N->getValueType(0),
-                                          Ops));
+    ReplaceNode(N, CurDAG->getMachineNode(RM::CSEL, DL, N->getValueType(0), Ops));
     return;
   }
   case RMISD::BR_CC: {

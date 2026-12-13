@@ -31,9 +31,10 @@ ArrayRef<const char *> RMTargetInfo::getGCCRegNames() const {
 }
 
 // 别名与 RMRegisterInfo.td / RM ABI 保持一致：
-//   ra = r16、sp = r18、c0..c15 = r0..r15、r63 是编译器零寄存器。
+//   ra = r16、tp = r17、sp = r18、c0..c15 = r0..r15、r63 是编译器零寄存器。
 const TargetInfo::GCCRegAlias RMTargetInfo::GCCRegAliases[] = {
     {{"ra"}, "r16"},
+    {{"tp"}, "r17"},
     {{"sp"}, "r18"},
     {{"c0"}, "r0"},   {{"c1"}, "r1"},   {{"c2"}, "r2"},   {{"c3"}, "r3"},
     {{"c4"}, "r4"},   {{"c5"}, "r5"},   {{"c6"}, "r6"},   {{"c7"}, "r7"},

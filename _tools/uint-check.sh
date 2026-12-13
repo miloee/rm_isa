@@ -24,7 +24,7 @@ SRC=$ROOT/_tools/uint-tests.c
 SECS=${SECS:-"0 1 2 3 4 5 6 7 8"}
 OPTS=${OPTS:-"O0 O2"}
 mkdir -p "$D"
-printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  ecall\n' > "$D/start.s"
+printf '.text\n.globl _start\n_start:\n  lu12i r63, 0\n  li sp, 0x80000\n  bl main\n  ecall\n' > "$D/start.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/start.s" -o "$D/start.o" || exit 1
 
 # 从模拟器 --dump-regs 输出里取 r21 的低 32 位（r21=0 时不打印，按 0 处理）

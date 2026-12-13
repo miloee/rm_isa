@@ -13,7 +13,7 @@ SPIKE=/home/milo/rvv-alt/riscv-isa-sim/riscv-isa-sim/build/rm-spike
 RMSIM=/mnt/d/dsh_workspace/RM-Tools/sim/rmsim
 SRC=_tools/i32-ops.c
 mkdir -p "$D"
-printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  ecall\n' > "$D/start.s"
+printf '.text\n.globl _start\n_start:\n  lu12i r63, 0\n  li sp, 0x80000\n  bl main\n  ecall\n' > "$D/start.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/start.s" -o "$D/start.o" || exit 1
 gcc -O1 -w "$SRC" -o "$D/native" || { echo "gcc failed"; exit 1; }
 "$D/native"; nat=$?

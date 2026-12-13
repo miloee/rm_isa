@@ -12,7 +12,7 @@ mkdir -p "$D"
 # ---- RM 侧 ----
 "$CLANG" -O2 -fno-builtin -S -emit-llvm "$ROOT/_tools/bench-noop-runtime.c" -o "$D/rt.ll" || exit 1
 "$BIN/llc" -mtriple=rm -O2 -filetype=obj "$D/rt.ll" -o "$D/rt.rm.o" || exit 1
-printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  li r28, 93\n  ecall\n' > "$D/start.rm.s"
+printf '.text\n.globl _start\n_start:\n  lu12i r63, 0\n  li sp, 0x80000\n  bl main\n  li r28, 93\n  ecall\n' > "$D/start.rm.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/start.rm.s" -o "$D/start.rm.o" || exit 1
 build_rm() {
   local name="$1"; shift

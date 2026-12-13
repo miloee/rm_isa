@@ -6,7 +6,7 @@ CLANG=/home/milo/rvv-alt/llvm-project/build/bin/clang
 BIN=/home/milo/rvv-alt/llvm-official/build-official/bin
 SPIKE=/home/milo/rvv-alt/riscv-isa-sim/riscv-isa-sim/build/rm-spike
 mkdir -p "$D"
-printf '.text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  ecall\n' > "$D/start.s"
+printf '.text\n.globl _start\n_start:\n  lu12i r63, 0\n  li sp, 0x80000\n  bl main\n  ecall\n' > "$D/start.s"
 "$BIN/llvm-mc" -triple=rm -filetype=obj "$D/start.s" -o "$D/start.o"
 for src in "$ROOT"/RM-Compiler/tests/c/*.c; do
   name=$(basename "$src" .c)

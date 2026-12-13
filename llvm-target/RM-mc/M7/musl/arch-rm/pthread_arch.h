@@ -1,16 +1,18 @@
-/* 没有线程指针寄存器（ABI 里没有 tp）。
+/* 线程指针 tp = r17（RM ABI v1）。
  *
- * 单线程静态链接用固定的 pthread 结构体：__get_tp() 返回它的地址，
- * 于是 __pthread_self() == __get_tp()（见 pthread_impl.h 的 !TLS_ABOVE_TP
- * 分支）。结构体本身在 src/thread/rm/tp.c 里定义，由 __init_tp 初始化。
+ * ABI 里 tp 是**不变量**：内核/线程库维护它，编译器既不分配也不保存，
+ * 调用、syscall、信号都不会破坏它（见 docs/RM-ABI-v1.md）。
  *
- * 这样不需要动 ABI，也不需要保留任何 callee-saved 寄存器。
+ * 本文件假定 tp 指向线程描述符 struct __pthread，于是
+ * __pthread_self() == __get_tp()（pthread_impl.h 的 !TLS_ABOVE_TP 分支）。
+ * 静态单线程程序的 tp 由 crt 在调用 __libc_start_main 之前建立。
  */
 
 static inline uintptr_t __get_tp()
 {
-	extern pthread_t __rm_default_pthread;
-	return (uintptr_t)__rm_default_pthread;
+	uintptr_t tp;
+	__asm__ __volatile__("mv %0, r17" : "=r"(tp));
+	return tp;
 }
 
 #define TP_ADJ(p) (p)

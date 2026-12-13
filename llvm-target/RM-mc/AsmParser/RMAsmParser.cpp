@@ -246,6 +246,12 @@ ParseStatus RMAsmParser::tryParseRegister(MCRegister &Reg, SMLoc &StartLoc,
   Reg = MatchRegisterName(Name);
   if (!Reg)
     return ParseStatus::NoMatch;
+  // c0-c15 是 r0-r15 的汇编别名（同一物理寄存器）。条件操作数的寄存器类
+  // CReg 只含规范寄存器 R0..R15，所以这里把 c#N 直接归一化成 r#N：这样
+  // "csel rd, rs1, rs2, c1" 与 "... r1" 汇编出同一条指令，寄存器分配器也只会
+  // 看到一套寄存器 ID（别名混进寄存器类会让 RA 把 C3 与 R3 当成两个寄存器）。
+  if (Reg >= RM::C0 && Reg <= RM::C15)
+    Reg = MCRegister(RM::R0 + (Reg.id() - RM::C0));
   Parser.Lex();
   return ParseStatus::Success;
 }

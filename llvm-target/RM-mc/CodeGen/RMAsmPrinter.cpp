@@ -126,28 +126,6 @@ void RMAsmPrinter::emitInstruction(const MachineInstr *MI) {
     EmitToStreamer(*OutStreamer, M);
     return;
   }
-  if (MI->getOpcode() == RM::CSEL_CG) {
-    // 条件选择：条件必须放在保留的 c15(r15)。
-    //   mv r15, cond    （RMCSelCondFold 已把比较结果直接写进 r15 时省略）
-    //   csel rd, rs1, rs2, r15
-    if (MI->getOperand(3).getReg() != RM::R15) {
-      MCInst Mv;
-      Mv.setOpcode(RM::MV);
-      Mv.addOperand(MCOperand::createReg(RM::R15));
-      Mv.addOperand(MCOperand::createReg(MI->getOperand(3).getReg()));
-      EmitToStreamer(*OutStreamer, Mv);
-    }
-
-    MCInst Cs;
-    Cs.setOpcode(RM::CSEL);
-    Cs.addOperand(MCOperand::createReg(MI->getOperand(0).getReg()));
-    Cs.addOperand(MCOperand::createReg(MI->getOperand(1).getReg()));
-    Cs.addOperand(MCOperand::createReg(MI->getOperand(2).getReg()));
-    Cs.addOperand(MCOperand::createReg(RM::R15));
-    EmitToStreamer(*OutStreamer, Cs);
-    return;
-  }
-
   RMMCInstLower MCInstLowering(OutContext, *this);
   MCInst TmpInst;
   MCInstLowering.Lower(MI, TmpInst);

@@ -289,10 +289,10 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
       TV = useZeroReg(TV, DAG);
       FV = useZeroReg(FV, DAG);
     }
-    // 用 ISA 的 csel 做条件执行：CSEL_CG 由 AsmPrinter 展开成
-    //   mv r15, cond ; csel rd, rs1, rs2, r15
-    // 共 2 条指令、无分支（旧实现是 4 条位掩码序列）。条件值恒为 0/1
-    // （来自 SETCC 或 i1 截断），因此 csel 只看 bit0 是安全的。
+    // 用 ISA 的 csel 做条件执行：一条 csel，无分支（旧实现是 4 条位掩码序列）。
+    // 条件操作数类是 CReg(r0-r15)，InstrEmitter 按需插 COPY，RA 再把它折叠
+    // 进比较指令的目的寄存器——于是不同条件落到不同的 cN，而不是全挤 r15。
+    // 条件值恒为 0/1（来自 SETCC 或 i1 截断），因此 csel 只看 bit0 是安全的。
     return DAG.getNode(RMISD::CSEL, DL, OpVT, TV, FV, Cond);
   }
   case ISD::BRCOND: {

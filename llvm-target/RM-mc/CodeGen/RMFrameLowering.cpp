@@ -31,6 +31,10 @@ static void adjustSP(MachineBasicBlock &MBB, MachineBasicBlock::iterator I,
     ++Q;
     R -= 4096;
   }
+  // 大帧调整的 scratch。adjustSP 只出现在序言/尾声（此时没有本函数的活值），
+  // 所以直接用它不需要 scavenger。注意 r53 目前在调用指令的 Defs 里
+  // （caller-clobbered），但**没有**在 getReservedRegs 里保留——如果将来
+  // 出现 shrink-wrapping 或多个尾声夹着活值的情况，需要把它也保留掉。
   BuildMI(MBB, I, DL, TII.get(RM::LU12I), RM::R53).addImm(Q);
   while (R > 1023) {
     BuildMI(MBB, I, DL, TII.get(RM::ADDI), RM::R53)
