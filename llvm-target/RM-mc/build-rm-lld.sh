@@ -73,5 +73,6 @@ cmake -S llvm -B "$BUILD_DIR" \
 echo "== 4) build llvm-mc, llc, llvm-readobj, llvm-objdump, llvm-objcopy, ld.lld =="
 # The lld target also creates the bin/ld.lld symlink.
 cmake --build "$BUILD_DIR" -j"${JOBS:-$(nproc)}" --target \
-  llvm-mc llc llvm-readobj llvm-objdump llvm-objcopy lld
-echo "== done: $BUILD_DIR/bin/{llvm-mc,llc,llvm-readobj,llvm-objdump,llvm-objcopy,ld.lld} =="
+  llvm-mc llc llvm-readobj llvm-objdump llvm-objcopy llvm-ar llvm-nm llvm-size \
+  llvm-strings lld
+echo "== done: $BUILD_DIR/bin/{llvm-mc,llc,llvm-readobj,llvm-objdump,llvm-objcopy,llvm-ar,llvm-nm,llvm-size,llvm-strings,ld.lld} =="

@@ -1391,6 +1391,26 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     ReplaceNode(N, CurDAG->getMachineNode(RM::RET, DL, MVT::Other, N->getOperand(0)));
     return;
   }
+  // 内联汇编：RM 的 ecall/syscall 包装、屏障、读写控制寄存器都靠它。
+  // """
+  // 框架里由 SelectionDAGISel::Select_INLINEASM 处理，但那是 private 成员，
+  // 而 RM 的 Select 完整覆盖了框架的分发，所以这里照抄它的逻辑。
+  // 内联汇编的操作数里带 MDNode（!srcloc 之类），框架会把它们直接标记为已选择。
+  case ISD::MDNODE_SDNODE:
+  case ISD::PREFETCH:
+    N->setNodeId(-1);
+    return;
+  case ISD::INLINEASM:
+  case ISD::INLINEASM_BR: {
+    std::vector<SDValue> Ops(N->op_begin(), N->op_end());
+    SelectInlineAsmMemoryOperands(Ops, DL);
+    const EVT VTs[] = {MVT::Other, MVT::Glue};
+    SDValue New = CurDAG->getNode(N->getOpcode(), DL, VTs, Ops);
+    New->setNodeId(-1);
+    ReplaceUses(N, New.getNode());
+    CurDAG->RemoveDeadNode(N);
+    return;
+  }
   default:
     errs() << "RM ISel: cannot select node ";
     N->print(errs(), CurDAG);

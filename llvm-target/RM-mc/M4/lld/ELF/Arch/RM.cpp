@@ -45,12 +45,20 @@ using namespace lld::elf;
 namespace {
 class RM final : public TargetInfo {
 public:
-  RM(Ctx &ctx) : TargetInfo(ctx) {}
+  RM(Ctx &ctx) : TargetInfo(ctx) {
+    // 动态链接用的重定位类型。RM 没有 GOT 头（writeGotHeader 用默认空实现），
+    // 所以只需要在这里登记 dynamic 段里要写的类型。
+    pltRel = R_RM_JUMP_SLOT;
+    relativeRel = R_RM_RELATIVE;
+    iRelativeRel = R_RM_IRELATIVE;
+    symbolicRel = R_RM_64;
+  }
 
   RelExpr getRelExpr(RelType type, const Symbol &s,
                      const uint8_t *loc) const override;
   void relocate(uint8_t *loc, const Relocation &rel,
                 uint64_t val) const override;
+  int64_t getImplicitAddend(const uint8_t *buf, RelType type) const override;
 };
 } // namespace
 
@@ -114,6 +122,11 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     write32le(loc, val);
     break;
   case R_RM_64:
+  case R_RM_RELATIVE:
+  case R_RM_GLOB_DAT:
+  case R_RM_JUMP_SLOT:
+  case R_RM_IRELATIVE:
+    // 动态重定位都是 64 位绝对地址（B + A / S / (B + A)()）。
     write64le(loc, val);
     break;
   case R_RM_PCREL_ADDR: {
@@ -154,6 +167,34 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
   }
   default:
     llvm_unreachable("unknown relocation");
+  }
+}
+
+// 动态重定位的加数：RELATIVE / IRELATIVE 读出现场值，JUMP_SLOT 没有隐含加数。
+int64_t RM::getImplicitAddend(const uint8_t *buf, RelType type) const {
+  switch (type) {
+  case R_RM_NONE:
+    return 0;
+  case R_RM_RELATIVE:
+  case R_RM_IRELATIVE:
+    return read64le(buf);
+  case R_RM_GLOB_DAT:
+  case R_RM_JUMP_SLOT:
+    return 0;
+  case R_RM_64:
+  case R_RM_ADDR:
+  case R_RM_PCREL_ADDR:
+    return read64le(buf);
+  case R_RM_32:
+  case R_RM_PCREL_32:
+    return SignExtend64<32>(read32le(buf));
+  case R_RM_PCREL_12:
+  case R_RM_PCREL_21:
+  case R_RM_PCREL_15:
+    return 0;
+  default:
+    InternalErr(ctx, buf) << "cannot read addend for relocation " << type;
+    return 0;
   }
 }
 
