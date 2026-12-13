@@ -144,6 +144,17 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   // 不用 CSEL（其条件寄存器只有 r0-r15，寄存器分配约束复杂）。
   setOperationAction(ISD::SELECT, MVT::i64, Custom);
   setOperationAction(ISD::SELECT_CC, MVT::i64, Custom);
+  // 变长 alloca（VLA / musl 的 execl 系、getcwd、res_msend 都用）。
+  // RM 没有专用的栈调整指令序列，但合法化器的 ExpandDYNAMIC_STACKALLOC 会
+  // 生成 "sp = sp - align(size)" + CopyToReg(sp)，正好对上 ADDI/SUB。
+  // 之前没设这条动作，节点保持 Legal 直接进选择器，于是 "cannot select node
+  // dynamic_stackalloc" —— musl 有 7 个文件卡在这里。
+  setOperationAction(ISD::DYNAMIC_STACKALLOC, MVT::i64, Expand);
+  // 栈指针登记 + STACKSAVE/STACKRESTORE 展开：合法化器据此把
+  // stacksave/stackrestore 变成"读/写 sp"的 CopyFromReg/CopyToReg。
+  // 变长 alloca 的代码（musl execl 系、getcwd、res_msend）反过来也要用到。
+  setStackPointerRegisterToSaveRestore(RM::R18);
+  setOperationAction({ISD::STACKSAVE, ISD::STACKRESTORE}, MVT::Other, Expand);
   for (MVT VT : {MVT::f64, MVT::f32, MVT::f16, MVT::bf16}) {
     setOperationAction(ISD::SELECT, VT, Custom);
     setOperationAction(ISD::SELECT_CC, VT, Custom);
@@ -368,6 +379,20 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   default:
     return SDValue();
   }
+}
+
+std::pair<unsigned, const TargetRegisterClass *>
+RMTargetLowering::getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
+                                               StringRef Constraint,
+                                               MVT VT) const {
+  // 统一寄存器文件：整数与全部标量浮点都在 GPR 里，所以 "r" 一律映射到
+  // GPR 寄存器类（保留寄存器 r17/r53/r63 由分配器自动避开）。
+  // 不映射的话后端拿不到可用寄存器，clang 会报
+  //   "could not allocate output register for constraint 'r'"
+  // （musl 的 __libc_start_main 用 __asm__("" : "+r"(stage2)) 做编译器屏障。）
+  if (Constraint.size() == 1 && Constraint[0] == 'r')
+    return std::make_pair(0U, &RM::GPRRegClass);
+  return TargetLowering::getRegForInlineAsmConstraint(TRI, Constraint, VT);
 }
 
 bool RMTargetLowering::isLegalAddressingMode(const DataLayout &DL,

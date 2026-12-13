@@ -79,6 +79,14 @@ public:
   // RM 访存只有 "基址 + 按访问宽度缩放的 12 位立即数"；基址+变址要先算一条
   // add，所以不能像默认 TTI 那样把 Scale==1 的 r+r 当成合法（免费）寻址，
   // 否则 LSR 会把指针增量改写成 base+index，循环体里白白多一条 add。
+  // 内联汇编约束 -> 寄存器类。"r" 必须显式映射到 GPR 类，否则后端拿不到
+  // 可用寄存器，clang 直接报
+  //   "could not allocate output register for constraint 'r'"
+  // （musl 的 __libc_start_main 用 __asm__("" : "+r"(stage2)) 做编译器屏障）。
+  std::pair<unsigned, const TargetRegisterClass *>
+  getRegForInlineAsmConstraint(const TargetRegisterInfo *TRI,
+                               StringRef Constraint, MVT VT) const override;
+
   bool isLegalAddressingMode(const DataLayout &DL, const AddrMode &AM,
                              Type *Ty, unsigned AS,
                              Instruction *I = nullptr) const override;

@@ -19,6 +19,15 @@ public:
       : SelectionDAGISel(TM, OptLevel) {}
 
   void Select(SDNode *N) override;
+
+  // 内联汇编的内存操作数（"m" 约束）必须由目标自己选。
+  // 基类默认返回 true（失败），于是任何带 "m" 操作数的内联汇编都会报
+  // "Could not match memory address. Inline asm failure!"。musl 里有 18 个
+  // 文件踩到（va_list/alloca/FP 相关的内联汇编）。
+  // RM 的访存地址就是单个基址寄存器 + 立即数，直接把地址 SDValue 透传即可。
+  bool SelectInlineAsmMemoryOperand(
+      const SDValue &Op, const InlineAsm::ConstraintCode ConstraintID,
+      std::vector<SDValue> &OutOps) override;
 };
 
 class RMDAGToDAGISelLegacy : public SelectionDAGISelLegacy {
@@ -1419,6 +1428,23 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     errs() << "\n";
     report_fatal_error("RM ISel: cannot select node");
   }
+}
+
+bool RMDAGToDAGISel::SelectInlineAsmMemoryOperand(
+    const SDValue &Op, const InlineAsm::ConstraintCode ConstraintID,
+    std::vector<SDValue> &OutOps) {
+  switch (ConstraintID) {
+  case InlineAsm::ConstraintCode::m:
+  case InlineAsm::ConstraintCode::o:
+  case InlineAsm::ConstraintCode::Q:
+  case InlineAsm::ConstraintCode::Z:
+    // 简单内存操作数：地址已经是一个可直接用于访存的 SDValue。
+    OutOps.push_back(Op);
+    return false;
+  default:
+    break;
+  }
+  return true;
 }
 
 FunctionPass *llvm::createRMISelDag(RMTargetMachine &TM, CodeGenOptLevel OptLevel) {
