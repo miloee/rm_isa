@@ -99,7 +99,7 @@ def run(cmd, **kw):
 
 
 # 生成一次 start.o
-(D / "start.s").write_text(".text\n.globl _start\n_start:\n  li sp, 0x80000\n  bl main\n  ecall\n")
+(D / "start.s").write_text('.text\n.globl _start\n_start:\n  lu12i r63, 0\n  li sp, 0x80000\n  bl main\n  ecall\n\n.globl memset\nmemset:\n  mv r1, r21\n  mv r2, r22\n  mv r3, r23\nLms_loop:\n  beq r3, r63, Lms_done\n  sb r2, 0(r1)\n  addi r1, r1, 1\n  addi r3, r3, -1\n  jal r0, Lms_loop\nLms_done:\n  jalr r0, r16, 0\n.globl memcpy\nmemcpy:\n  mv r1, r21\n  mv r2, r22\n  mv r3, r23\nLmc_loop:\n  beq r3, r63, Lmc_done\n  lb r4, 0(r2)\n  sb r4, 0(r1)\n  addi r1, r1, 1\n  addi r2, r2, 1\n  addi r3, r3, -1\n  jal r0, Lmc_loop\nLmc_done:\n  jalr r0, r16, 0\n.globl memmove\nmemmove:\n  mv r1, r21\n  mv r2, r22\n  mv r3, r23\n  beq r3, r63, Lmm_done\n  blt r2, r1, Lmm_fwd\n  add r1, r1, r3\n  add r2, r2, r3\nLmm_back:\n  addi r1, r1, -1\n  addi r2, r2, -1\n  lb r4, 0(r2)\n  sb r4, 0(r1)\n  addi r3, r3, -1\n  beq r3, r63, Lmm_done\n  jal r0, Lmm_back\nLmm_fwd:\n  lb r4, 0(r2)\n  sb r4, 0(r1)\n  addi r1, r1, 1\n  addi r2, r2, 1\n  addi r3, r3, -1\n  beq r3, r63, Lmm_done\n  jal r0, Lmm_fwd\nLmm_done:\n  jalr r0, r16, 0\n')
 run([BIN + "/llvm-mc", "-triple=rm", "-filetype=obj", str(D / "start.s"), "-o", str(D / "start.o")])
 
 rng = random.Random(SEED)

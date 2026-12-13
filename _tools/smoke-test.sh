@@ -51,7 +51,7 @@ _start:
 rm_write:
   li r28, 64            # write
   ecall
-  jalr r63, r16, 0
+  jalr r0, r16, 0
 EOF
 if "$RM_BIN/llvm-mc" -triple=rm -filetype=obj "$D/crt.s" -o "$D/crt.o" 2>"$D/mc.err"; then
   ok "llvm-mc 汇编启动代码"

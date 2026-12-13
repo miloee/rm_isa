@@ -51,6 +51,14 @@ void RMAsmPrinter::emitAddressMaterialization(const MachineInstr *MI) {
     // 跳转表地址：符号由 emitJumpTableInfo 定义。
     AddrExpr = MCSymbolRefExpr::create(GetJTISymbol(MO.getIndex()), OutContext);
     break;
+  case MachineOperand::MO_MachineBasicBlock:
+    // 分支放松（BranchRelaxation）插入的长跳转用它物化目标块地址。
+    // 漏掉这一条会让 release 构建里的 llvm_unreachable 变成 UB：switch 落到
+    // MO_JumpTableIndex 分支，用垃圾索引调 GetJTISymbol()，于是生成
+    // ".LJTI<fn>_<乱数>" 这种从未定义过的临时符号，汇编期报 undefined
+    // temporary symbol（musl aio.c 就是这样挂的）。
+    AddrExpr = MCSymbolRefExpr::create(MO.getMBB()->getSymbol(), OutContext);
+    break;
   default:
     llvm_unreachable("unsupported LA_CG operand");
   }

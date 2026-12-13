@@ -270,6 +270,10 @@ void RMInstrInfo::insertIndirectBranch(MachineBasicBlock &MBB,
 
   // 先用虚拟寄存器搭好序列，再用 scavenger 换成物理寄存器
   //（scavenger 不能作用在空块上，所以要先 BuildMI 再替换）。
+  // 目标块的标号必须真的发出来：它是一个被间接引用的标签，不是分支指令的
+  // 操作数，AsmPrinter 不会因为别的引用自动保留它。
+  DestBB.setLabelMustBeEmitted();
+
   Register Scratch = MRI.createVirtualRegister(&RM::GPRRegClass);
   MachineInstr &LA = *BuildMI(MBB, MBB.end(), DL, get(RM::LA_CG), Scratch)
                           .addMBB(&DestBB);

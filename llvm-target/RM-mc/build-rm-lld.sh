@@ -43,6 +43,9 @@ cp "$HERE/M4/lld/ELF/Arch/RM.cpp" "$LLVM_SRC/lld/ELF/Arch/RM.cpp"
 # R_RM_PCREL_32 / supportsRM，DWARF 和 -funwind-tables 会出现"编译通过但
 # dwarfdump 解析不了"的假成功（历史上就是这样漏掉的）。
 python3 "$HERE/M5/apply-dwarf-relocs.py" "$LLVM_SRC"
+# M7: 把 RM 登记进 LLVM 的 runtime-libcall 表。不登记的话任何 libcall 展开都会
+# 造出空名外部符号（getLibcallImpl 一律 Unsupported），选择器直接崩。
+python3 "$HERE/M7/apply-libcalls-rm.py" "$LLVM_SRC"
 rm -rf "$LLVM_SRC/llvm/lib/Target/RM/M4" \
        "$LLVM_SRC/llvm/lib/Target/RM/patches" \
        "$LLVM_SRC/llvm/lib/Target/RM/utils/check-encodings.mjs" \
