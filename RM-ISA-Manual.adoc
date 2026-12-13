@@ -9,6 +9,22 @@
 :attribute-missing: warn
 :lang: zh-CN
 
+[WARNING]
+====
+**本文档已过时（v0.1，2026-11-30）。**
+
+它描述的是旧编码方案（416 条指令、**7 位主操作码**、major 0x58/0x68 等）。
+现行实现遵循 **编码规范 v1.3.1**（300 条、**4 位主操作码**、class 在 bits[3:1]），
+两者**编码完全不同**，按本文档核对二进制会得出错误结论。
+
+权威来源：
+
+* `docs/RM-编码规范-v1.md` —— 编码规范 v1.3.1（权威）
+* `RM-Test-Vectors-v13.csv` —— 可执行的编码向量（`_tools/check-encodings-v13.py` 校验）
+* `docs/RM-ISA-控制流-ARM体例.md` —— 控制流指令的 ARM 体例规范（含 decode/operation 伪代码）
+
+本文档的章节结构仍可参考，但**所有编码、位域、主操作码数字不得采信**。
+====
 [preface]
 == 前言
 
