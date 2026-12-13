@@ -589,12 +589,22 @@ SDValue RMTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
   for (auto &Reg : RegsToPass)
     Chain = DAG.getCopyToReg(Chain, DL, Reg.first, Reg.second);
 
-  // 目标地址：全局符号转成 target global address
+  // 目标地址：全局符号转成 target global address。
+  //
+  // ExternalSymbol 同样必须转成 **Target**ExternalSymbol：CLI.Callee 可能来自
+  // 合法化器生成的 libcall（ExpandLibCall 用 DAG.getExternalSymbol 造出来），
+  // 那是非 target 形态。漏掉这一步，DAG 里就会留下一个裸 ISD::ExternalSymbol，
+  // 选择器发 CALLR 时把它当普通寄存器操作数带进去，最终报
+  // "cannot select node i64 = ExternalSymbol" 而崩溃 —— musl 的 aio.c 就挂了
+  // 在这里（libcall 展开后调用点拿到的正是非 target ExternalSymbol）。
   SDValue Callee = CLI.Callee;
   if (auto *G = dyn_cast<GlobalAddressSDNode>(Callee))
     Callee = DAG.getTargetGlobalAddress(G->getGlobal(), DL,
                                         getPointerTy(DAG.getDataLayout()),
                                         G->getOffset());
+  else if (auto *ES = dyn_cast<ExternalSymbolSDNode>(Callee))
+    Callee = DAG.getTargetExternalSymbol(
+        ES->getSymbol(), getPointerTy(DAG.getDataLayout()));
 
   // RMISD::CALL：操作数 = {callee, [参数寄存器(隐式使用)...], chain}，
   // 结果 = {chain, glue}。

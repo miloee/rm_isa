@@ -7,8 +7,19 @@
 #   LLVM_SRC  default /home/milo/rvv-alt/llvm-project
 #   BUILD_DIR default $LLVM_SRC/build-rm  (reused/reconfigured in place)
 set -e
-LLVM_SRC=${1:-/home/milo/rvv-alt/llvm-project}
-BUILD_DIR=${2:-$LLVM_SRC/build-rm}
+# 只安装源码、不 configure/build（供 _tools/build-toolchain.sh 统一编排）
+NO_BUILD=0
+ARGS=()
+for a in "$@"; do
+  case "$a" in
+    --no-build) NO_BUILD=1 ;;
+    *) ARGS+=("$a") ;;
+  esac
+done
+LLVM_SRC=${ARGS[0]:-/home/milo/rvv-alt/llvm-project}
+BUILD_DIR=${ARGS[1]:-$LLVM_SRC/build-rm}
+# cmake 要启用的 LLVM 子项目；要从 RM 编译 C 源码就设成 "lld;clang"
+RM_LLVM_PROJECTS=${RM_LLVM_PROJECTS:-lld}
 HERE=$(cd "$(dirname "$0")" && pwd)
 
 echo "== 1) install RM target sources into $LLVM_SRC/llvm/lib/Target/RM =="
@@ -58,12 +69,17 @@ grep -q 'PCREL_32' "$LLVM_SRC/llvm/lib/Target/RM/MCTargetDesc/RMELFObjectWriter.
   echo "ERROR: RMELFObjectWriter 缺少 PCREL_32" >&2; exit 1; }
 echo "   patches OK (PCREL_32 + DWARF resolver)"
 
-echo "== 3) configure (RM experimental target + lld project) =="
+if [ "$NO_BUILD" = 1 ]; then
+  echo "== 3) configure/build skipped (--no-build) =="
+  exit 0
+fi
+
+echo "== 3) configure (RM experimental target + $RM_LLVM_PROJECTS project) =="
 cmake -S llvm -B "$BUILD_DIR" \
   -DCMAKE_BUILD_TYPE=Release \
   -DLLVM_TARGETS_TO_BUILD=RISCV \
   -DLLVM_EXPERIMENTAL_TARGETS_TO_BUILD=RM \
-  -DLLVM_ENABLE_PROJECTS=lld \
+  -DLLVM_ENABLE_PROJECTS="$RM_LLVM_PROJECTS" \
   -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
   -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
   -DLLVM_ENABLE_TERMINFO=OFF -DLLVM_ENABLE_LIBXML2=OFF \
@@ -74,5 +90,5 @@ echo "== 4) build llvm-mc, llc, llvm-readobj, llvm-objdump, llvm-objcopy, ld.lld
 # The lld target also creates the bin/ld.lld symlink.
 cmake --build "$BUILD_DIR" -j"${JOBS:-$(nproc)}" --target \
   llvm-mc llc llvm-readobj llvm-objdump llvm-objcopy llvm-ar llvm-nm llvm-size \
-  llvm-strings lld
+  llvm-strings lld $([ "$RM_LLVM_PROJECTS" != "${RM_LLVM_PROJECTS%;clang}" ] && echo clang)
 echo "== done: $BUILD_DIR/bin/{llvm-mc,llc,llvm-readobj,llvm-objdump,llvm-objcopy,llvm-ar,llvm-nm,llvm-size,llvm-strings,ld.lld} =="
