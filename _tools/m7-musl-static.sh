@@ -104,6 +104,31 @@ int main(int argc, char **argv) {
 EOF
 build_run stdio "$(printf 'argc=1 malloc ok len=9')"
 
+cat > "$D/misc.c" <<'EOF'
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+static int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }
+int main(void) {
+  int a[6] = {5, 2, 8, 1, 9, 3};
+  qsort(a, 6, sizeof(int), cmp);
+  printf("qsort=%d,%d,%d,%d,%d,%d\n", a[0],a[1],a[2],a[3],a[4],a[5]);
+  printf("sqrt=%.3f pow=%.3f\n", sqrt(2.0), pow(2.0, 10.0));
+  printf("strtod=%.2f\n", strtod("3.5", 0));
+  FILE *f = fopen("/tmp/rm-m7-misc.txt", "w");
+  if (!f) return 1;
+  fprintf(f, "line=%d\n", 42);
+  fclose(f);
+  printf("file ok\n");
+  return 0;
+}
+EOF
+build_run misc "$(printf 'qsort=1,2,3,5,8,9
+sqrt=1.414 pow=1024.000
+strtod=3.50
+file ok')"
+
 echo
 if [ "$fail" = 0 ]; then
   echo "==== MUSL: PASS ===="

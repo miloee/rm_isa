@@ -73,6 +73,12 @@ thr = src / "src" / "thread" / "rm"
 thr.mkdir(parents=True, exist_ok=True)
 shutil.copyfile(here / "musl" / "src-thread-rm-tp.c", thr / "tp.c")
 print("installed src/thread/rm/tp.c")
+# __set_thread_area：设 r17=tp。不提供的话会用通用 C 版返回 -ENOSYS，
+# __init_tp 失败 → a_crash()（写地址 0）；rmsim 映射了地址 0 所以看不出，
+# 真内核上会启动即崩。
+shutil.copyfile(here / "musl" / "src-thread-rm-set-thread-area.s",
+                thr / "__set_thread_area.s")
+print("installed src/thread/rm/__set_thread_area.s")
 
 # 5) configure: 加 rm -> ARCH=rm 映射
 cfg = src / "configure"
