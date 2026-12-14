@@ -194,7 +194,6 @@ typedef struct {
 1. `e_flags` 写入 ABI 版本（等内核侧需求）。
 2. 动态 TLS（global-dynamic / `__tls_get_addr`）与动态库的 initial-exec。
 3. 信号帧结构与 `rt_sigreturn`（等 musl 的 `bits/signal.h`）。
-4. `dlopen` 后的 `dlsym` 符号查找（`dlopen` 可用，`dlsym` 报 "Symbol not found"）。
 
 ## 10. 变更记录
 
@@ -204,3 +203,7 @@ typedef struct {
 - 2026-12-14：TLS lowering（`R_RM_TLS_TPREL`、`RMISD::TLS_ADDR`）；动态链接
   （PIC GOT / PLT、`R_RM_GOT_PCREL`、`R_RM_GLOB_DAT`/`JUMP_SLOT`、musl ldso
   移植、rmsim 的 PT_INTERP / 文件映射 `mmap` / `MAP_FIXED`）。
+- 2026-12-14：`dlopen`/`dlsym` 修复——rmsim 的 `fstat` 之前返回全零的
+  `st_dev/st_ino`，musl 的 `load_library` 用 `(dev,ino)` 判断"文件是否已加载"，
+  导致任何 `.so` 都匹配到已加载的 `libc.so`；现在 `fstat`/`newfstatat` 填真实
+  `dev/ino/size/...`（stdin/stdout/stderr 仍写零，与 spike-rm 对齐）。

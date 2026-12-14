@@ -102,9 +102,7 @@ bash _tools/m5-embench-llc.sh      # 16/16
 - **特权架构**（M/S 模式、中断、异常向量、MMU/TLB）未实现。
 - **信号帧 / `rt_sigreturn`** 未实现（`restore.s` 已按 syscall 139 实现，但没有信号帧布局）。
 - **动态 TLS**（global-dynamic，`__tls_get_addr`）未实现；静态 TLS（local-exec /
-  initial-exec）可用。
-- **`dlopen` 后 `dlsym` 查不到符号**（`dlopen` 本身可用）——musl 的 `__dlsym`
-  依赖调用者返回地址定位 DSO，待查。
+  initial-exec）可用（`-ftls-model=local-exec` / `initial-exec`）。
 - 向量/矩阵扩展只在编码空间预留（逃逸区 `0x78`–`0x7F`），未定义。
 - `long double` 与 `double` 同为 64 位（RM 无原生 f128）；不支持严格浮点
   （无 FP 状态/控制寄存器，`-frounding-math` 会被禁用并告警）。

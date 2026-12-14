@@ -78,6 +78,28 @@ expect="$(printf 'foo(1)=43 foo_val=42\nfoo(2)=102')"
 [ "$out" = "$expect" ] && ok "自定义 .so（PLT 调用 + GOT 变量）" \
   || { bad "自定义 .so 输出不符"; echo "    期望: $expect"; echo "    实际: $out"; }
 
+# dlopen / dlsym：运行时加载 .so 并查符号
+cat > "$D/dl.c" <<'EOF'
+#include <stdio.h>
+#include <dlfcn.h>
+typedef int (*fn)(int);
+int main(void) {
+  void *h = dlopen("__LIBFOO__", RTLD_NOW);
+  if (!h) { printf("dlopen failed: %s\n", dlerror()); return 1; }
+  fn f = (fn)dlsym(h, "foo");
+  printf("dlsym: %s -> %d\n", f ? "ok" : "null", f ? f(5) : -1);
+  return 0;
+}
+EOF
+sed -i "s|__LIBFOO__|$D/libfoo.so|" "$D/dl.c"
+"$RM_BIN/clang" --target=rm -O2 -fno-pic $INC -w -c "$D/dl.c" -o "$D/dl.o" 2>"$D/dl.cc.err" \
+  || { bad "dl.c 编译失败"; head -3 "$D/dl.cc.err"; }
+"$RM_BIN/ld.lld" -m elf64rm -o "$D/dl.elf" -dynamic-linker "$LIBC" $LINK "$D/dl.o" $TAIL \
+  2>"$D/dl.ld.err" || { bad "dl.elf 链接失败"; head -5 "$D/dl.ld.err"; }
+out=$("$RMSIM" --elf "$D/dl.elf" --syscall 2>&1)
+[ "$out" = "dlsym: ok -> 47" ] && ok "dlopen / dlsym（运行时加载 + 符号查找）" \
+  || { bad "dlopen/dlsym 输出不符"; echo "    实际: $out"; }
+
 echo
 if [ "$fail" = 0 ]; then
   echo "==== DYNAMIC: PASS ===="

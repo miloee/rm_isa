@@ -22,6 +22,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <sys/stat.h>
 #include <cstdio>
 #include <map>
 #include <cstdlib>
@@ -1277,13 +1278,92 @@ static bool execute(Sim &s) {
           s.r[21] = 0;
         } else if (nr == 139) {  // rt_sigreturn
           s.r[21] = 0;
-        } else if (nr == 80) {  // fstat(fd, statbuf)：写零
-          const uint64_t buf = s.r[22];
+        } else if (nr == 80) {  // fstat(fd, statbuf)
+          const uint64_t fd = s.r[21], buf = s.r[22];
+          auto it = s.fdtab.find(static_cast<int>(fd));
+          if (buf + 128 > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-14);
+          } else if (it == s.fdtab.end()) {
+            // stdin/stdout/stderr 不在 fdtab 里：保持旧的"写零 + 成功"行为
+            // （与 spike-rm 对齐；M6 的 fstat(0) 差分测试依赖这一点）。
+            if (fd <= 2) {
+              std::memset(s.mem.data() + buf, 0, 128);
+              s.r[21] = 0;
+            } else {
+              s.r[21] = static_cast<uint64_t>(-9);
+            }
+          } else {
+            struct stat hst;
+            std::memset(&hst, 0, sizeof hst);
+            if (fstat(fileno(it->second), &hst) != 0) {
+              s.r[21] = static_cast<uint64_t>(-9);
+            } else {
+              // 按 musl arch/rm/bits/stat.h 的布局填写。
+              // st_dev / st_ino 必须是**真实且互异**的：musl 的 dlopen 用
+              // (dev, ino) 判断"这个文件是不是已经加载过的 DSO"；全零会让
+              // 任何 .so 都匹配到第一个已加载的库（libc.so）→ dlsym 找不到。
+              char *m = reinterpret_cast<char *>(s.mem.data() + buf);
+              std::memset(m, 0, 128);
+              const uint64_t dev = static_cast<uint64_t>(hst.st_dev);
+              const uint64_t ino = static_cast<uint64_t>(hst.st_ino);
+              const uint32_t mode = static_cast<uint32_t>(hst.st_mode);
+              const uint32_t nlink = static_cast<uint32_t>(hst.st_nlink);
+              const uint32_t uid = static_cast<uint32_t>(hst.st_uid);
+              const uint32_t gid = static_cast<uint32_t>(hst.st_gid);
+              const int64_t size = static_cast<int64_t>(hst.st_size);
+              const uint32_t blksize = static_cast<uint32_t>(hst.st_blksize);
+              const int64_t blocks = static_cast<int64_t>(hst.st_blocks);
+              std::memcpy(m + 0, &dev, 8);
+              std::memcpy(m + 8, &ino, 8);
+              std::memcpy(m + 16, &mode, 4);
+              std::memcpy(m + 20, &nlink, 4);
+              std::memcpy(m + 24, &uid, 4);
+              std::memcpy(m + 28, &gid, 4);
+              std::memcpy(m + 48, &size, 8);
+              std::memcpy(m + 56, &blksize, 4);
+              std::memcpy(m + 64, &blocks, 8);
+              s.r[21] = 0;
+            }
+          }
+        } else if (nr == 79) {  // newfstatat(dirfd, path, statbuf, flags)
+          const uint64_t path = s.r[22], buf = s.r[23];
+          std::string pth;
+          for (int i = 0; i < 4096; i++) {
+            if (path + i >= kMemSize) break;
+            const char c = static_cast<char>(s.mem[path + i]);
+            if (c == 0) break;
+            pth.push_back(c);
+          }
           if (buf + 128 > kMemSize) {
             s.r[21] = static_cast<uint64_t>(-14);
           } else {
-            std::memset(s.mem.data() + buf, 0, 128);
-            s.r[21] = 0;
+            struct stat hst;
+            std::memset(&hst, 0, sizeof hst);
+            if (stat(pth.c_str(), &hst) != 0) {
+              s.r[21] = static_cast<uint64_t>(-2);
+            } else {
+              char *m = reinterpret_cast<char *>(s.mem.data() + buf);
+              std::memset(m, 0, 128);
+              const uint64_t dev = static_cast<uint64_t>(hst.st_dev);
+              const uint64_t ino = static_cast<uint64_t>(hst.st_ino);
+              const uint32_t mode = static_cast<uint32_t>(hst.st_mode);
+              const uint32_t nlink = static_cast<uint32_t>(hst.st_nlink);
+              const uint32_t uid = static_cast<uint32_t>(hst.st_uid);
+              const uint32_t gid = static_cast<uint32_t>(hst.st_gid);
+              const int64_t size = static_cast<int64_t>(hst.st_size);
+              const uint32_t blksize = static_cast<uint32_t>(hst.st_blksize);
+              const int64_t blocks = static_cast<int64_t>(hst.st_blocks);
+              std::memcpy(m + 0, &dev, 8);
+              std::memcpy(m + 8, &ino, 8);
+              std::memcpy(m + 16, &mode, 4);
+              std::memcpy(m + 20, &nlink, 4);
+              std::memcpy(m + 24, &uid, 4);
+              std::memcpy(m + 28, &gid, 4);
+              std::memcpy(m + 48, &size, 8);
+              std::memcpy(m + 56, &blksize, 4);
+              std::memcpy(m + 64, &blocks, 8);
+              s.r[21] = 0;
+            }
           }
         } else if (nr == 291) {  // statx(dirfd,path,flags,buf)：写零
           const uint64_t buf = s.r[24];
