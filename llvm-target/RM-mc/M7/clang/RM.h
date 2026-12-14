@@ -60,7 +60,12 @@ public:
 
     MCountName = "_mcount";
     HasFloat16 = true;
-    HasStrictFP = true;
+    // RM **没有 FP 状态/控制寄存器**（没有 fcsr，也没有舍入模式/异常标志），
+    // 所以不支持严格浮点：HasStrictFP 保持 false。
+    // 若声明为 true，clang 会把 -frounding-math 变成 llvm.experimental.constrained.*
+    // 内建，后端又不认识 STRICT_* 节点，选择阶段直接崩（musl 的 exp/exp2/fma/
+    // fmaf/pow 就是这么挂的）。保持 false 时 clang 会打一条 warning 并禁用
+    // RoundingMath，退回普通 FP 运算。
     resetDataLayout();
   }
 
@@ -96,10 +101,27 @@ public:
 
   bool validateAsmConstraint(const char *&Name,
                              TargetInfo::ConstraintInfo &Info) const override {
-    // r0..r63 由 GCCRegNames 统一处理；这里只放行通用立即数约束。
+    // 注意：这是纯虚函数，基类没有"通用约束"的 fallback。只放行 I/J 的话，
+    // 'r' 会被当成未知约束，clang 在处理模板里的 %0 时把它当立即数展开，
+    // 于是内联汇编操作数变成空串，报
+    //   invalid operand in inline asm: 'mv r18, $1 ; jr $0'
+    // （musl 的 __unmapself 用 CRTJMP 宏就是这种写法）。
     switch (*Name) {
     default:
       return false;
+    case 'r':
+      // 任意通用寄存器 r0..r63。
+      Info.setAllowsRegister();
+      return true;
+    case 'm':
+      // 内存操作数（后端 SelectInlineAsmMemoryOperand 已支持）。
+      Info.setAllowsMemory();
+      return true;
+    case 'i':
+    case 'n':
+      // 编译期立即数。
+      Info.setRequiresImmediate();
+      return true;
     case 'I':
       // addi/lui 类 12 位有符号立即数。
       Info.setRequiresImmediate(-2048, 2047);

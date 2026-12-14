@@ -35,6 +35,35 @@ for f in sorted(here.joinpath("musl", "arch-rm").iterdir()):
 (arch_rm / "bits" / "setjmp.h").write_text("typedef unsigned long __jmp_buf[32];\n", encoding="utf-8")
 print("installed arch/rm/bits/setjmp.h")
 
+# 3b) include/elf.h：补 R_RM_* 重定位类型（musl 的 dynlink.h/IS_RELATIVE 要用）。
+#     musl 的 elf.h 是按目标条件定义重定位常量的，没有 rm 分支。
+ELF_BLOCK = (
+    "#define R_RM_NONE               0\n"
+    "#define R_RM_PCREL_12           1\n"
+    "#define R_RM_PCREL_21           2\n"
+    "#define R_RM_PCREL_15           3\n"
+    "#define R_RM_32                 4\n"
+    "#define R_RM_64                 5\n"
+    "#define R_RM_ADDR               6\n"
+    "#define R_RM_PCREL_ADDR         7\n"
+    "#define R_RM_PCREL_32           8\n"
+    "#define R_RM_RELATIVE           9\n"
+    "#define R_RM_GLOB_DAT          10\n"
+    "#define R_RM_JUMP_SLOT         11\n"
+    "#define R_RM_IRELATIVE         12\n"
+    "\n"
+)
+elf_h = src / "include" / "elf.h"
+es = elf_h.read_text(encoding="utf-8")
+if "R_RM_RELATIVE" in es:
+    print("include/elf.h already has R_RM_*")
+else:
+    anchor = "#define R_BPF_NONE\t\t0"
+    if anchor not in es:
+        raise SystemExit("ERROR: include/elf.h anchor not found")
+    elf_h.write_text(es.replace(anchor, ELF_BLOCK + anchor, 1), encoding="utf-8")
+    print("patched include/elf.h: R_RM_*")
+
 # 4) 无 tp 时的主线程 pthread 结构体（Makefile 的 ARCH_GLOBS 会自动收 src/thread/rm/*.c）
 thr = src / "src" / "thread" / "rm"
 thr.mkdir(parents=True, exist_ok=True)

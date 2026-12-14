@@ -1,6 +1,7 @@
 //===- RMAsmPrinter.cpp - RM Assembly Printer --------------*- C++ -*-===//
 #include "RMAsmPrinter.h"
 #include "MCTargetDesc/RMMCTargetDesc.h"
+#include "MCTargetDesc/RMInstPrinter.h"
 #include "RM.h"
 #include "RMMCInstLower.h"
 #include <string>
@@ -138,6 +139,52 @@ void RMAsmPrinter::emitInstruction(const MachineInstr *MI) {
   MCInst TmpInst;
   MCInstLowering.Lower(MI, TmpInst);
   EmitToStreamer(*OutStreamer, TmpInst);
+}
+
+bool RMAsmPrinter::PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
+                                   const char *ExtraCode, raw_ostream &OS) {
+  // 先让基类处理带修饰符的情形（%c / %n / %a / %s）。
+  if (!AsmPrinter::PrintAsmOperand(MI, OpNo, ExtraCode, OS))
+    return false;
+
+  const MachineOperand &MO = MI->getOperand(OpNo);
+  if (ExtraCode && ExtraCode[0]) {
+    if (ExtraCode[1] != 0)
+      return true; // 未知修饰符。
+    switch (ExtraCode[0]) {
+    default:
+      return true;
+    case 'i':
+      // 非寄存器时输出字面量 'i'。
+      if (!MO.isReg())
+        OS << 'i';
+      return false;
+    case 'r':
+      // 寄存器编号（0..63）。
+      if (!MO.isReg())
+        return true;
+      OS << (MO.getReg() >= RM::R0 && MO.getReg() <= RM::R63
+                 ? MO.getReg() - RM::R0
+                 : 0);
+      return false;
+    }
+  }
+
+  switch (MO.getType()) {
+  case MachineOperand::MO_Immediate:
+    OS << MO.getImm();
+    return false;
+  case MachineOperand::MO_Register:
+    if (MO.getReg() == 0)
+      return true;
+    OS << RMInstPrinter::getRegisterName(MO.getReg());
+    return false;
+  case MachineOperand::MO_GlobalAddress:
+    getSymbol(MO.getGlobal())->print(OS, MAI);
+    return false;
+  default:
+    return true;
+  }
 }
 
 extern "C" LLVM_EXTERNAL_VISIBILITY void LLVMInitializeRMAsmPrinter() {

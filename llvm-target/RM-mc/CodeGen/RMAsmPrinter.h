@@ -17,6 +17,14 @@ public:
 
 
   void emitInstruction(const MachineInstr *MI) override;
+
+  // 内联汇编操作数打印。基类 AsmPrinter::PrintAsmOperand 只处理带修饰符的
+  // 情形（%c/%n/%a…），对**不带修饰符的 %0** 直接返回 true（失败），于是
+  // 模板里的 %0 不会被替换，报
+  //   invalid operand in inline asm: 'mv r18, $1 ; jr $0'
+  // 各目标都要自己覆写它来打印寄存器/立即数操作数（musl 的 CRTJMP 宏踩到）。
+  bool PrintAsmOperand(const MachineInstr *MI, unsigned OpNo,
+                       const char *ExtraCode, raw_ostream &OS) override;
   // 跳转表：在函数所在的代码段内发出 4 字节“相对表基址”的标签差表项，
   // 同段标签差由汇编器本地消解，不需要跨段重定位。
   void emitJumpTableInfo() override;
