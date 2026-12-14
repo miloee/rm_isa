@@ -35,6 +35,10 @@ for f in sorted(here.joinpath("musl", "arch-rm").iterdir()):
 (arch_rm / "bits" / "setjmp.h").write_text("typedef unsigned long __jmp_buf[32];\n", encoding="utf-8")
 print("installed arch/rm/bits/setjmp.h")
 
+# 3a) long double = double（RM 没有原生 f128；否则 printf 要软浮点 __*tf2 辅助）
+shutil.copyfile(here / "musl" / "arch-rm-bits" / "float.h", arch_rm / "bits" / "float.h")
+print("installed arch/rm/bits/float.h (long double = double)")
+
 # 3b) include/elf.h：补 R_RM_* 重定位类型（musl 的 dynlink.h/IS_RELATIVE 要用）。
 #     musl 的 elf.h 是按目标条件定义重定位常量的，没有 rm 分支。
 ELF_BLOCK = (

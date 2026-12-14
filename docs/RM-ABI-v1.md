@@ -146,9 +146,29 @@ typedef struct {
 | syscall 参数 | r21–r26 | a0–a5 | x0–x5 |
 | callee-saved | 16 个（r8–r14, r19, r29–r36） | 12 个（s0–s11） | 10 个（x19–x28） |
 
+## 8.1 浮点：`long double` 与严格浮点
+
+| 项 | 规定 |
+|---|---|
+| 标量浮点类型 | f16 / f32 / f64，全部在 GPR 里 |
+| **`long double`** | **64 位**，与 `double` 相同（RM 无原生 f128） |
+| 严格浮点 | **不支持**：没有 FP 状态/控制寄存器（无 fcsr、无舍入模式、无异常标志） |
+| `-frounding-math` | 编译器会告警并禁用；`-ffp-exception-behavior=strict` 同理 |
+
+> 为什么 `long double` 是 64 位：若取 128 位，printf 这类用 `long double` 的库代码
+> 需要 `__floatsitf` / `__eqtf2` 等软浮点辅助函数，而 RM 没有 compiler-rt。
+> 取 64 位后与 32 位目标（如 arm）一致，静态 musl 可以完全自洽地链接。
+> 对应地 `arch/rm/bits/float.h` 的 `LDBL_*` 取 double 的值。
+
 ## 9. 待办
 
 1. `e_flags` 写入 ABI 版本（等内核侧需求）。
 2. TLS lowering + `R_RM_TLS_*` 重定位 + musl 的 tp 初始化。
 3. 信号帧结构与 `rt_sigreturn`（等 musl 的 `bits/signal.h`）。
 4. 完整动态链接（GOT/PLT、ldso）。
+
+## 10. 变更记录
+
+- 2026-12-14：`long double` 从 128 位改为 64 位；明确不支持严格浮点
+  （`HasStrictFP = false`）。这样 musl 的 printf/malloc 等不依赖软浮点 f128，
+  静态 musl 可以完整构建并运行。

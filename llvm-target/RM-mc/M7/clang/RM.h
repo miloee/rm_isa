@@ -38,9 +38,13 @@ class LLVM_LIBRARY_VISIBILITY RMTargetInfo : public TargetInfo {
 public:
   RMTargetInfo(const llvm::Triple &Triple, const TargetOptions &)
       : TargetInfo(Triple) {
-    LongDoubleWidth = 128;
-    LongDoubleAlign = 128;
-    LongDoubleFormat = &llvm::APFloat::IEEEquad();
+    // RM 没有原生 f128（标量浮点只有 f16/f32/f64，都在 GPR 里）。
+    // 若把 long double 定为 128 位，printf 这类用 long double 的库代码会
+    // 需要 __floatsitf/__eqtf2 之类软浮点辅助函数，而 RM 没有 compiler-rt。
+    // 因此 long double = double（64 位），与 32 位目标（如 arm）一致。
+    LongDoubleWidth = 64;
+    LongDoubleAlign = 64;
+    LongDoubleFormat = &llvm::APFloat::IEEEdouble();
     SuitableAlign = 128;
     WCharType = SignedInt;
     WIntType = UnsignedInt;

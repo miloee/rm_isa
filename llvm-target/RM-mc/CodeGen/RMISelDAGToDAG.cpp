@@ -600,6 +600,30 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     case ISD::SETUGT: Opc = FpCmp(2, VT); Swap = true; break;
     case ISD::SETUGE: Opc = FpCmp(1, VT); Swap = true; break;
     case ISD::SETUNE: Opc = FpCmp(0, VT); Invert = true; break;
+    // 有序/无序（NaN 判定）。RM 的 FP 比较只有 feq/flt/fle，且三者遇 NaN 全返假，
+    // 所以 feq(x, x) 恰好就是"x 不是 NaN"：
+    //   seto(a,b)  = !isnan(a) && !isnan(b) =  feq(a,a) &  feq(b,b)
+    //   setuo(a,b) =  isnan(a) ||  isnan(b) = ~feq(a,a) | ~feq(b,b)
+    // C 的 isnan()/isunordered() 会生成这两个条件码；musl 的 math 里有。
+    case ISD::SETO:
+    case ISD::SETUO: {
+      const unsigned Feq = FpCmp(0, VT);
+      auto SelfEq = [&](SDValue X) {
+        return SDValue(CurDAG->getMachineNode(Feq, DL, MVT::i64, {X, X}), 0);
+      };
+      SDValue EqA = SelfEq(A), EqB = SelfEq(B);
+      SDValue One = CurDAG->getTargetConstant(1, DL, MVT::i64);
+      if (CC == ISD::SETO) {
+        ReplaceNode(N, CurDAG->getMachineNode(RM::AND, DL, MVT::i64, {EqA, EqB}));
+        return;
+      }
+      SDValue NA = SDValue(
+          CurDAG->getMachineNode(RM::XORI, DL, MVT::i64, {EqA, One}), 0);
+      SDValue NB = SDValue(
+          CurDAG->getMachineNode(RM::XORI, DL, MVT::i64, {EqB, One}), 0);
+      ReplaceNode(N, CurDAG->getMachineNode(RM::OR, DL, MVT::i64, {NA, NB}));
+      return;
+    }
     default: Fail("unsupported FP setcc");
     }
     SDValue L = Swap ? B : A, R2 = Swap ? A : B;

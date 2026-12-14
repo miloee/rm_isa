@@ -1120,6 +1120,11 @@ static bool execute(Sim &s) {
     case 0:  // ecall
       if (s.syscallMode) {
         const uint64_t nr = s.r[28];
+        if (getenv("RM_SYSCALL_TRACE"))
+          std::fprintf(stderr, "[sc] nr=%llu a0=%llx a1=%llx a2=%llx a3=%llx\n",
+                       (unsigned long long)nr, (unsigned long long)s.r[21],
+                       (unsigned long long)s.r[22], (unsigned long long)s.r[23],
+                       (unsigned long long)s.r[24]);
         if (nr == 64) {  // write(fd, buf, len)
           const uint64_t fd = s.r[21], buf = s.r[22], len = s.r[23];
           if (buf + len > kMemSize) { s.r[21] = static_cast<uint64_t>(-14); break; }
@@ -1686,7 +1691,8 @@ static uint64_t buildStack(Sim &s, const std::vector<std::string> &args) {
   }
   p &= ~uint64_t(15);
   const uint64_t n = av.size();
-  p -= (n + 3) * 8;  // argc + argv[] + NULL + envp NULL
+  // argc + argv[] + NULL + envp NULL + auxv(AT_PAGESZ, 4096; AT_NULL, 0)
+  p -= (n + 3) * 8 + 4 * 8;
   if (p < 0x1000) return 0;
   const uint64_t sp = p;
   auto wr64 = [&](uint64_t off, uint64_t v) {
@@ -1696,6 +1702,12 @@ static uint64_t buildStack(Sim &s, const std::vector<std::string> &args) {
   for (size_t i = 0; i < n; i++) wr64((i + 1) * 8, addrs[i]);
   wr64((n + 1) * 8, 0);  // argv NULL
   wr64((n + 2) * 8, 0);  // envp NULL
+  // auxv：musl 的 __init_libc 从 envp 之后读它来拿 AT_PAGESZ（libc.page_size）。
+  // 缺了它 page_size=0，mallocng 的 mmap 长度算成 0 → EINVAL → malloc 全失败。
+  wr64((n + 3) * 8, 6);   // AT_PAGESZ
+  wr64((n + 4) * 8, 4096);
+  wr64((n + 5) * 8, 0);   // AT_NULL
+  wr64((n + 6) * 8, 0);
   return sp;
 }
 

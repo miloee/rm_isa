@@ -100,11 +100,21 @@ bash _tools/m5-embench-llc.sh      # 16/16
 ## 已知缺口
 
 - **特权架构**（M/S 模式、中断、异常向量、MMU/TLB）未实现。
-- **musl 全量移植**卡在 LLVM 侧一处缺陷：RM 的 libcall 集合没有在
-  `RuntimeLibcalls.td` 里注册，任何需要 libcall 展开的操作都会造出空名外部符号。
 - **完整动态链接**（`.so`、GOT/PLT、ldso）未实现；静态 PIE 可用。
 - **TLS** 的 ABI 已定（`tp = r17`），代码生成与重定位未实现。
 - 向量/矩阵扩展只在编码空间预留（逃逸区 `0x78`–`0x7F`），未定义。
+- `long double` 与 `double` 同为 64 位（RM 无原生 f128）；不支持严格浮点
+  （无 FP 状态/控制寄存器，`-frounding-math` 会被禁用并告警）。
+
+## musl 静态库
+
+```bash
+bash _tools/fetch-deps.sh          # 下载 musl 1.2.5
+bash _tools/m7-musl-static.sh      # 安装 arch/rm 移植 + 构建 libc.a + 链接运行测试
+```
+
+`libc.a` 可用的验证：`write` / `printf` / `malloc` / `argv` 都能跑。
+`_tools/accept-all.sh` 已把这项作为 M7 阶段纳入。
 
 ## 许可证
 
