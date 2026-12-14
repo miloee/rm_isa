@@ -165,6 +165,9 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   // M4: symbol addresses are materialised by a fixed auipc + 3 x addi
   // sequence (RMISD::ADDR -> LA_CG).
   setOperationAction(ISD::GlobalAddress, MVT::i64, Custom);
+  // TLS：local-exec/initial-exec 静态模型走 RMISD::TLS_ADDR（tp + TPREL）；
+  // global-dynamic 暂不支持（需要 __tls_get_addr 与动态链接）。
+  setOperationAction(ISD::GlobalTLSAddress, MVT::i64, Custom);
 
   // M6: variadic function support (printf style).  Both are custom because the
   // RM va_list is a plain "void *cursor" (clang's builtin va_list for the
@@ -372,6 +375,8 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
     SDValue Off = DAG.getConstant(GA->getOffset(), DL, PtrVT);
     return DAG.getNode(ISD::ADD, DL, PtrVT, Base, Off);
   }
+  case ISD::GlobalTLSAddress:
+    return LowerGlobalTLSAddress(Op, DAG);
   case ISD::VASTART:
     return LowerVASTART(Op, DAG);
   case ISD::VAARG:
@@ -687,6 +692,35 @@ SDValue RMTargetLowering::LowerCall(TargetLowering::CallLoweringInfo &CLI,
 // unused argument registers in front, the caller's stack arguments right
 // behind, so a plain pointer walk covers both.
 //===----------------------------------------------------------------------===//
+
+SDValue RMTargetLowering::LowerGlobalTLSAddress(SDValue Op,
+                                                SelectionDAG &DAG) const {
+  const GlobalAddressSDNode *GA = cast<GlobalAddressSDNode>(Op);
+  SDLoc DL(Op);
+  EVT PtrVT = getPointerTy(DAG.getDataLayout());
+  TLSModel::Model Model = getTargetMachine().getTLSModel(GA->getGlobal());
+
+  switch (Model) {
+  case TLSModel::LocalExec:
+  case TLSModel::InitialExec: {
+    // 静态 TLS：链接器给出符号相对 tp 的偏移，地址 = tp + 偏移。
+    // 静态链接下 initial-exec 与 local-exec 等价（不经 GOT）；动态库的 IE
+    // 需要 GOT 槽，留到动态链接支持时补。
+    SDValue TGA = DAG.getTargetGlobalAddress(GA->getGlobal(), DL, PtrVT, 0);
+    SDValue Base = DAG.getNode(RMISD::TLS_ADDR, DL, PtrVT, TGA);
+    if (GA->getOffset() == 0)
+      return Base;
+    return DAG.getNode(ISD::ADD, DL, PtrVT, Base,
+                       DAG.getConstant(GA->getOffset(), DL, PtrVT));
+  }
+  default:
+    // general-dynamic / local-dynamic 需要调用 __tls_get_addr 和
+    // {modid, offset} 参数对；等动态链接支持后再实现。
+    DAG.getContext()->emitError("RM: dynamic TLS model is not supported yet "
+                                "(use -ftls-model=local-exec)");
+    return DAG.getUNDEF(PtrVT);
+  }
+}
 
 SDValue RMTargetLowering::LowerVASTART(SDValue Op, SelectionDAG &DAG) const {
   MachineFunction &MF = DAG.getMachineFunction();

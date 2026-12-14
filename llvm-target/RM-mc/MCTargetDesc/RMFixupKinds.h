@@ -47,6 +47,12 @@ enum Fixups {
   fixup_rm_abs_addr,   // LU12I + 2 x ADDI absolute address
   fixup_rm_pcrel_addr, // AUIPC + 2 x ADDI PC-relative address
 
+  // TLS local-exec: same LU12I + 2 x ADDI sequence, but the relocation value
+  // is the TP-relative offset (R_RM_TLS_TPREL) instead of an address.  The
+  // instruction is still LU12I; the emitter tags the MCInst with a flag so
+  // that getUImm18() picks this fixup kind.
+  fixup_rm_tls_tprel,
+
   fixup_rm_invalid, // sentinel, not a real fixup
   NumTargetFixupKinds = fixup_rm_invalid - FirstTargetFixupKind
 };

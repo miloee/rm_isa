@@ -36,5 +36,13 @@ def LA_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
   let hasSideEffects = 0;
 }
 
+// TLS local-exec 地址物化伪指令，由 RMAsmPrinter 展开成
+//   lu12i rd, <tprel> ; addi rd, rd, lo1 ; addi rd, rd, lo2 ; add rd, rd, tp
+// 共 4 条指令（16 字节）。第一条 lu12i 带 R_RM_TLS_TPREL 重定位。
+def TLS_LE_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
+  let Size = 16;
+  let hasSideEffects = 0;
+}
+
 // Assembler pseudo, expanded by RMAsmParser::emitLa.
 def LA : RM_AsmPseudo<(outs GPR:$rd), (ins imm32:$addr), "la $rd, $addr">;

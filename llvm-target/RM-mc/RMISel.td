@@ -24,6 +24,13 @@ def RMBrCC : SDNode<"RMISD::BR_CC", SDT_RMBrCC, [SDNPHasChain]>;
 def SDT_RMAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
 def RMAddr : SDNode<"RMISD::ADDR", SDT_RMAddr>;
 
+// TLS local-exec 地址物化：操作数 = 目标全局符号（TLS 符号），结果 = 指针值。
+// ISel 变成 TLS_LE_CG 伪指令，AsmPrinter 展开为
+//   lu12i rd, %tprel ; addi rd, rd, lo1 ; addi rd, rd, lo2 ; add rd, rd, tp
+// 第一条指令带 R_RM_TLS_TPREL 重定位（值 = TP 相对偏移）。
+def SDT_RMTlsAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
+def RMTlsAddr : SDNode<"RMISD::TLS_ADDR", SDT_RMTlsAddr>;
+
 // 直接调用：操作数 = 调用目标地址；结果 = chain, glue
 def SDT_RMCall : SDTypeProfile<0, 1, [SDTCisPtrTy<0>]>;
 def RMCall : SDNode<"RMISD::CALL", SDT_RMCall,

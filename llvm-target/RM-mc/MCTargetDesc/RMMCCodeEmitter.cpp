@@ -138,9 +138,14 @@ unsigned RMMCCodeEmitter::getUImm18(
   const MCOperand &MO = MI.getOperand(OpNo);
   if (MO.isExpr()) {
     bool PcRel = MI.getOpcode() == RM::AUIPC;
-    MCFixup FX = MCFixup::create(
-        0, MO.getExpr(),
-        MCFixupKind(PcRel ? RM::fixup_rm_pcrel_addr : RM::fixup_rm_abs_addr));
+    // TLS 物化（TLS_LE_CG）用同一个 LU12I 指令，但重定位类型是
+    // R_RM_TLS_TPREL（值 = TP 相对偏移，不是地址）。AsmPrinter 会给这个
+    // MCInst 置 flags=1 来区分；普通 LU12I 绝对地址是 flags=0。
+    bool IsTls = (MI.getFlags() & 1) != 0 && !PcRel;
+    MCFixupKind Kind = IsTls ? RM::fixup_rm_tls_tprel
+                             : (PcRel ? RM::fixup_rm_pcrel_addr
+                                      : RM::fixup_rm_abs_addr);
+    MCFixup FX = MCFixup::create(0, MO.getExpr(), MCFixupKind(Kind));
     if (PcRel)
       FX.setPCRel();
     Fixups.push_back(FX);

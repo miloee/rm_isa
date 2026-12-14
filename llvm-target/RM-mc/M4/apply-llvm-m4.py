@@ -93,4 +93,13 @@ edit("lld/ELF/CMakeLists.txt",
      "  Arch/RISCV.cpp\n  Arch/RM.cpp\n",
      "Arch/RM.cpp")
 
+# --- 7. lld/ELF/InputSection.cpp: RM 用 TLS Variant 2（TLS 在 TP 下方）---
+# musl 的 RM 移植用 !TLS_ABOVE_TP 布局：tp 指向 pthread 结构体，TLS 块在 tp
+# 下方。这与 x86-64 的 Variant 2 相同；不加这个 case 会命中
+# default: llvm_unreachable("unhandled ctx.arg.emachine")。
+edit("lld/ELF/InputSection.cpp",
+     "    // Variant 2.\n  case EM_HEXAGON:",
+     "    // Variant 2.\n  case EM_RM:\n  case EM_HEXAGON:",
+     "case EM_RM:\n  case EM_HEXAGON:")
+
 print("OK: LLVM/lld M4 patch applied")

@@ -1623,9 +1623,17 @@ static bool loadImage(Sim &s, const char *path) {
   return true;
 }
 
+// 写给 auxv 的 ELF 信息：musl 的 static_init_tls 靠 AT_PHDR/AT_PHNUM 找到
+// PT_TLS 段来初始化 TLS；没有它们 __thread 变量读出来全是 0。
+struct ElfAuxInfo {
+  uint64_t phdr = 0;  // 程序头在内存中的地址（PT_PHDR 或第一个 PT_LOAD 里）
+  uint32_t phent = 56;
+  uint32_t phnum = 0;
+};
+
 // ELF64（RM ELF，e_machine=EM_RM）装载：把 PT_LOAD 段复制到平面内存；
 // 返回入口地址（失败返回 0xFFFFFFFFFFFFFFFF）。
-static uint64_t loadElf(Sim &s, const char *path) {
+static uint64_t loadElf(Sim &s, const char *path, ElfAuxInfo &aux) {
   FILE *fp = std::fopen(path, "rb");
   if (!fp) return ~0ull;
   std::fseek(fp, 0, SEEK_END);
@@ -1658,25 +1666,37 @@ static uint64_t loadElf(Sim &s, const char *path) {
   const uint64_t phoff = rd64(32);
   const uint16_t phentsize = rd16(54);
   const uint16_t phnum = rd16(56);
+  uint64_t phdrAddr = 0;
   for (unsigned i = 0; i < phnum; i++) {
     const size_t ph = static_cast<size_t>(phoff) + i * phentsize;
     if (ph + 56 > buf.size()) return ~0ull;
     const uint32_t type = rd32(ph);
-    if (type != 1) continue;  // PT_LOAD
     const uint64_t off = rd64(ph + 8), vaddr = rd64(ph + 16);
     const uint64_t filesz = rd64(ph + 32), memsz = rd64(ph + 40);
+    if (type == 6 && !phdrAddr) {  // PT_PHDR：程序头自己的映射地址
+      phdrAddr = vaddr;
+      continue;
+    }
+    if (type != 1) continue;  // PT_LOAD
+    // 程序头通常落在第一个 PT_LOAD 里（offset 0 的文件头 + 程序头）。
+    if (!phdrAddr && phoff >= off && phoff < off + filesz)
+      phdrAddr = vaddr + (phoff - off);
     // 用减法做边界判断，避免 vaddr+memsz / off+filesz 的整数回绕。
     if (vaddr > kMemSize || memsz > kMemSize - vaddr) return ~0ull;
     if (off > buf.size() || filesz > buf.size() - off) return ~0ull;
     if (filesz) std::memcpy(s.mem.data() + vaddr, buf.data() + off, filesz);
     if (memsz > filesz) std::memset(s.mem.data() + vaddr + filesz, 0, memsz - filesz);
   }
+  aux.phdr = phdrAddr;
+  aux.phent = phentsize;
+  aux.phnum = phnum;
   return entry;
 }
 
 // 进程初始栈（与 Linux 类似）：sp -> [argc][argv0..argvN][NULL][envp NULL]
 // argv[0] 固定为 "prog"。返回 sp。
-static uint64_t buildStack(Sim &s, const std::vector<std::string> &args) {
+static uint64_t buildStack(Sim &s, const std::vector<std::string> &args,
+                          const ElfAuxInfo &aux) {
   std::vector<std::string> av;
   av.push_back("prog");
   for (const auto &a : args) av.push_back(a);
@@ -1691,8 +1711,8 @@ static uint64_t buildStack(Sim &s, const std::vector<std::string> &args) {
   }
   p &= ~uint64_t(15);
   const uint64_t n = av.size();
-  // argc + argv[] + NULL + envp NULL + auxv(AT_PAGESZ, 4096; AT_NULL, 0)
-  p -= (n + 3) * 8 + 4 * 8;
+  // argc + argv[] + NULL + envp NULL + auxv(5 对 = 10 words)
+  p -= (n + 3) * 8 + 10 * 8;
   if (p < 0x1000) return 0;
   const uint64_t sp = p;
   auto wr64 = [&](uint64_t off, uint64_t v) {
@@ -1704,10 +1724,16 @@ static uint64_t buildStack(Sim &s, const std::vector<std::string> &args) {
   wr64((n + 2) * 8, 0);  // envp NULL
   // auxv：musl 的 __init_libc 从 envp 之后读它来拿 AT_PAGESZ（libc.page_size）。
   // 缺了它 page_size=0，mallocng 的 mmap 长度算成 0 → EINVAL → malloc 全失败。
-  wr64((n + 3) * 8, 6);   // AT_PAGESZ
-  wr64((n + 4) * 8, 4096);
-  wr64((n + 5) * 8, 0);   // AT_NULL
-  wr64((n + 6) * 8, 0);
+  wr64((n + 3) * 8, 3);   // AT_PHDR
+  wr64((n + 4) * 8, aux.phdr);
+  wr64((n + 5) * 8, 4);   // AT_PHENT
+  wr64((n + 6) * 8, aux.phent);
+  wr64((n + 7) * 8, 5);   // AT_PHNUM
+  wr64((n + 8) * 8, aux.phnum);
+  wr64((n + 9) * 8, 6);   // AT_PAGESZ
+  wr64((n + 10) * 8, 4096);
+  wr64((n + 11) * 8, 0);  // AT_NULL
+  wr64((n + 12) * 8, 0);
   return sp;
 }
 
@@ -1766,8 +1792,9 @@ int main(int argc, char **argv) {
     return 1;
   }
   Sim s;
+  ElfAuxInfo aux;
   if (elf) {
-    const uint64_t e = loadElf(s, elf);
+    const uint64_t e = loadElf(s, elf, aux);
     if (e == ~0ull) {
       std::fprintf(stderr, "rmsim: cannot load ELF %s\n", elf);
       return 2;
@@ -1792,7 +1819,7 @@ int main(int argc, char **argv) {
         }
       }
     }
-    const uint64_t sp = buildStack(s, args);
+    const uint64_t sp = buildStack(s, args, aux);
     if (!sp) {
       std::fprintf(stderr, "rmsim: cannot build initial stack\n");
       return 2;

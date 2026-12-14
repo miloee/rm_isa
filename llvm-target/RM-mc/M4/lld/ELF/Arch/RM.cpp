@@ -77,6 +77,9 @@ RelExpr RM::getRelExpr(RelType type, const Symbol &s,
   case R_RM_64:
   case R_RM_ADDR:
     return R_ABS;
+  case R_RM_TLS_TPREL:
+    // TP 相对偏移：val = getTlsTpOffset(sym) + A，可能是负数。
+    return R_TPREL;
   default:
     Err(ctx) << getErrorLoc(ctx, loc) << "unknown relocation (" << type.v
              << ") against symbol " << &s;
@@ -141,7 +144,9 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     patchImm(loc + 4, 0x7FF, static_cast<uint32_t>(Lo));
     break;
   }
-  case R_RM_ADDR: {
+  case R_RM_ADDR:
+  case R_RM_TLS_TPREL: {
+    // TLS_TPREL 和绝对地址一样是"有符号 32 位量"，用同一套 lu12i+2xaddi 拆分。
     int64_t V = static_cast<int64_t>(val);
     int64_t Hi = (V + 2048) >> 12;
     int64_t Lo = V - (Hi << 12);
@@ -184,6 +189,7 @@ int64_t RM::getImplicitAddend(const uint8_t *buf, RelType type) const {
   case R_RM_64:
   case R_RM_ADDR:
   case R_RM_PCREL_ADDR:
+  case R_RM_TLS_TPREL:
     return read64le(buf);
   case R_RM_32:
   case R_RM_PCREL_32:

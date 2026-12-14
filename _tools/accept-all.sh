@@ -61,6 +61,8 @@ echo '--- M6: Linux 用户态（20 个差分测试）'
 run 'M6 userland' bash _tools/m6-all.sh
 echo '--- M7: musl 静态库端到端'
 run 'M7 musl static' bash _tools/m7-musl-static.sh
+echo '--- M8: TLS lowering'
+run 'M8 TLS' bash _tools/m8-tls.sh
 
 elapsed=$(( $(date +%s) - start_all ))
 echo '===================================='

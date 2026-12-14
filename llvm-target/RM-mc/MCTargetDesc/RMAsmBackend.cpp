@@ -122,6 +122,10 @@ public:
       patchImm(Data, 0x7FFF, static_cast<uint32_t>(Value));
       break;
     case RM::fixup_rm_abs_addr:
+    case RM::fixup_rm_tls_tprel:
+      // TLS local-exec 的偏移和绝对地址一样是"有符号 32 位量"，用同一套
+      // lu12i + 2 x addi 拆分（区别只在重定位类型：R_RM_TLS_TPREL，值由
+      // 链接器按 TP 相对偏移算）。
       patchAddrSeq(Data, static_cast<int64_t>(Value));
       break;
     case RM::fixup_rm_pcrel_addr:
@@ -138,6 +142,7 @@ public:
         {"fixup_rm_pcrel_15", 4, 15, 0},
         {"fixup_rm_abs_addr", 4, 18, 0},
         {"fixup_rm_pcrel_addr", 4, 18, 0},
+        {"fixup_rm_tls_tprel", 4, 18, 0},
     };
     if (Kind < FirstTargetFixupKind)
       return MCAsmBackend::getFixupKindInfo(Kind);

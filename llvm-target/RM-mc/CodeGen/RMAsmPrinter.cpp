@@ -114,9 +114,63 @@ void RMAsmPrinter::emitJumpTableInfo() {
     OutStreamer->switchSection(CurSection);
 }
 
+// TLS local-exec：把 lu12i+2xaddi（R_RM_TLS_TPREL，值 = 符号的 TP 相对偏移）
+// 再加到 tp(r17) 上。展开成 4 条指令：
+//   lu12i rd, %tprel         ; 重定位在第一条上，链接器 patch 这 12 字节
+//   addi  rd, rd, lo1
+//   addi  rd, rd, lo2
+//   add   rd, rd, tp
+// 第一条 MCInst 置 flags=1，让 RMMCCodeEmitter::getUImm18 选
+// fixup_rm_tls_tprel（R_RM_TLS_TPREL）而不是普通绝对地址的 R_RM_ADDR。
+void RMAsmPrinter::emitTlsLeMaterialization(const MachineInstr *MI) {
+  const MachineOperand &MO = MI->getOperand(1);
+  const MCSymbol *Sym = nullptr;
+  switch (MO.getType()) {
+  case MachineOperand::MO_GlobalAddress:
+    Sym = getSymbol(MO.getGlobal());
+    break;
+  case MachineOperand::MO_ExternalSymbol:
+    Sym = GetExternalSymbolSymbol(MO.getSymbolName());
+    break;
+  default:
+    llvm_unreachable("unsupported TLS_LE_CG operand");
+  }
+
+  MCRegister Rd = MI->getOperand(0).getReg();
+  const MCExpr *TpRelExpr = MCSymbolRefExpr::create(Sym, OutContext);
+
+  MCInst Lu;
+  Lu.setOpcode(RM::LU12I);
+  Lu.addOperand(MCOperand::createReg(Rd));
+  Lu.addOperand(MCOperand::createExpr(TpRelExpr));
+  Lu.setFlags(1); // 标记：这是 TLS 物化，用 R_RM_TLS_TPREL
+  EmitToStreamer(*OutStreamer, Lu);
+
+  // 两个 addi 的立即数由链接器（或汇编器 fixup）patch。
+  for (int I = 0; I < 2; ++I) {
+    MCInst A;
+    A.setOpcode(RM::ADDI);
+    A.addOperand(MCOperand::createReg(Rd));
+    A.addOperand(MCOperand::createReg(Rd));
+    A.addOperand(MCOperand::createImm(0));
+    EmitToStreamer(*OutStreamer, A);
+  }
+
+  MCInst Add;
+  Add.setOpcode(RM::ADD);
+  Add.addOperand(MCOperand::createReg(Rd));
+  Add.addOperand(MCOperand::createReg(Rd));
+  Add.addOperand(MCOperand::createReg(RM::R17)); // tp
+  EmitToStreamer(*OutStreamer, Add);
+}
+
 void RMAsmPrinter::emitInstruction(const MachineInstr *MI) {
   if (MI->getOpcode() == RM::LA_CG) {
     emitAddressMaterialization(MI);
+    return;
+  }
+  if (MI->getOpcode() == RM::TLS_LE_CG) {
+    emitTlsLeMaterialization(MI);
     return;
   }
   if (MI->getOpcode() == RM::FMADD_CG_D || MI->getOpcode() == RM::FMADD_CG_S ||

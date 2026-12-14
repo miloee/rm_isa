@@ -1062,6 +1062,14 @@ void RMDAGToDAGISel::Select(SDNode *N) {
                                           N->getValueType(0), Addr));
     return;
   }
+  case RMISD::TLS_ADDR: {
+    // TLS local-exec：TLS_LE_CG 由 AsmPrinter 展开为
+    // lu12i+addi+addi+add tp（带 R_RM_TLS_TPREL）。
+    SDValue Addr = N->getOperand(0);
+    ReplaceNode(N, CurDAG->getMachineNode(RM::TLS_LE_CG, DL,
+                                          N->getValueType(0), Addr));
+    return;
+  }
   case ISD::CONDCODE:
   case ISD::RegisterMask:
   case ISD::CopyFromReg:
@@ -1070,6 +1078,7 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::BasicBlock:
   case ISD::TargetConstant:
   case ISD::TargetGlobalAddress:
+  case ISD::TargetGlobalTLSAddress:
   case ISD::TargetExternalSymbol:
   case ISD::TargetBlockAddress:
   case ISD::TargetJumpTable:

@@ -33,6 +33,8 @@ public:
 private:
   // Expands the LA_CG pseudo into auipc + 3 x addi.
   void emitAddressMaterialization(const MachineInstr *MI);
+  // Expands TLS_LE_CG: lu12i(tprel) + 2 x addi + add rd, rd, tp.
+  void emitTlsLeMaterialization(const MachineInstr *MI);
 };
 } // namespace llvm
 
