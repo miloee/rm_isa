@@ -100,7 +100,8 @@ bash _tools/m5-embench-llc.sh      # 16/16
 ## 已知缺口
 
 - **特权架构**（M/S 模式、中断、异常向量、MMU/TLB）未实现。
-- **信号帧 / `rt_sigreturn`** 未实现（`restore.s` 已按 syscall 139 实现，但没有信号帧布局）。
+- **信号投递**（内核侧）未实现：用户态 `mcontext_t`（64 GPR + PC）与
+  `rt_sigreturn`（syscall 139）已按 ABI 定义（见 ABI §8.3），但没有内核构造信号帧。
 - **动态 TLS**（global-dynamic，`__tls_get_addr`）未实现；静态 TLS（local-exec /
   initial-exec）可用（`-ftls-model=local-exec` / `initial-exec`）。
 - 向量/矩阵扩展只在编码空间预留（逃逸区 `0x78`–`0x7F`），未定义。

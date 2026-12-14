@@ -189,11 +189,36 @@ typedef struct {
 > 静态链接下 initial-exec 与 local-exec 等价（不经 GOT）；动态库里的 IE 需要
 > GOT 槽，等 dynamic TLS 一起补。
 
+## 8.3 信号帧（用户态布局；投递由内核实现）
+
+统一寄存器文件 → 信号帧只需保存 64 个 GPR 加 PC，没有独立 FP 状态。
+
+```c
+/* arch/rm/bits/signal.h */
+typedef unsigned long __rm_mc_gp_state[64];
+
+typedef struct mcontext_t {
+	__rm_mc_gp_state __gregs;   /* __gregs[i] = 被中断时的 r_i（r16=ra/r17=tp/r18=sp 在其中） */
+	unsigned long __pc;         /* 被中断时的 PC */
+} mcontext_t;
+
+struct sigcontext {              /* _GNU_SOURCE / _BSD_SOURCE */
+	unsigned long gregs[64];
+	unsigned long pc;
+};
+```
+
+* 信号返回：`rt_sigreturn` = syscall 139（`src/signal/rm/restore.s`）。
+* `SIGSTKSZ` / `MINSIGSTKSZ` = 8192 / 2048 字节。
+* **信号投递不在本仓库范围**：`rt_sigaction`/`rt_sigprocmask` 由实现返回 0，
+  rmsim 不构造信号帧；这里只固定用户态可见的 `mcontext_t` / `ucontext_t` 布局。
+
 ## 9. 待办
 
 1. `e_flags` 写入 ABI 版本（等内核侧需求）。
 2. 动态 TLS（global-dynamic / `__tls_get_addr`）与动态库的 initial-exec。
-3. 信号帧结构与 `rt_sigreturn`（等 musl 的 `bits/signal.h`）。
+3. 信号投递（内核侧：`rt_sigaction` 生效、构造信号帧、跳 `SA_RESTORER`/restore）；
+   用户态布局已定（见 §8.3）。
 
 ## 10. 变更记录
 

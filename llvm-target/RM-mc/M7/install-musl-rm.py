@@ -39,6 +39,11 @@ print("installed arch/rm/bits/setjmp.h")
 shutil.copyfile(here / "musl" / "arch-rm-bits" / "float.h", arch_rm / "bits" / "float.h")
 print("installed arch/rm/bits/float.h (long double = double)")
 
+# 3c) 信号帧 mcontext：统一寄存器文件的 64 个 GPR + PC（不再沿用 riscv64 的
+#     gregs[32] + FP 状态布局）。信号投递由内核实现，这里只固定 ABI 布局。
+shutil.copyfile(here / "musl" / "arch-rm-bits" / "signal.h", arch_rm / "bits" / "signal.h")
+print("installed arch/rm/bits/signal.h (mcontext = 64 GPR + pc)")
+
 # 3b) include/elf.h：补 R_RM_* 重定位类型（musl 的 dynlink.h/IS_RELATIVE 要用）。
 #     musl 的 elf.h 是按目标条件定义重定位常量的，没有 rm 分支。
 ELF_BLOCK = (
