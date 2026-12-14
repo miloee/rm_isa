@@ -35,6 +35,8 @@ private:
   void emitAddressMaterialization(const MachineInstr *MI);
   // Expands TLS_LE_CG: lu12i(tprel) + 2 x addi + add rd, rd, tp.
   void emitTlsLeMaterialization(const MachineInstr *MI);
+  // Expands GOT_CG: auipc + addi materialising the GOT slot address (PIC).
+  void emitGotMaterialization(const MachineInstr *MI);
 };
 } // namespace llvm
 

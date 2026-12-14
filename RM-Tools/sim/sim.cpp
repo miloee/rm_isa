@@ -247,6 +247,15 @@ struct Sim {
     if (addr > kMemSize || n > kMemSize - addr) {
       std::fprintf(stderr, "rmsim: bad memory access addr=0x%llx size=%u\n",
                    (unsigned long long)addr, n);
+      if (getenv("RM_DEBUG_REGS")) {
+        std::fprintf(stderr, " pc=0x%llx steps=%llu",
+                     (unsigned long long)(pc ? pc - 4 : 0),
+                     (unsigned long long)steps);
+        for (int i = 0; i < 64; i++)
+          std::fprintf(stderr, " r%d=0x%llx", i, (unsigned long long)r[i]);
+
+        std::fprintf(stderr, "\n");
+      }
       std::exit(3);
     }
   }
@@ -1212,18 +1221,42 @@ static bool execute(Sim &s) {
           s.halt = true;
           s.exitCode = static_cast<int>(s.r[21] & 0xff);
         } else if (nr == 222) {  // mmap(addr,len,prot,flags,fd,off)
-          const uint64_t len = s.r[22];
+          // 支持：匿名映射、文件映射（musl 的 map_library 用 mmap(fd) 加载 .so）、
+          // MAP_FIXED（把各 PT_LOAD 段覆盖到预留区）。
+          const uint64_t addr = s.r[21], len = s.r[22];
+          const uint64_t flags = s.r[24], fd = s.r[25], off = s.r[26];
+          const bool fixed = (flags & 0x10) != 0;  // MAP_FIXED
+          const bool anon = (flags & 0x20) != 0;   // MAP_ANONYMOUS
+          uint64_t a = (fixed && addr) ? (addr & ~uint64_t(0xfff))
+                                       : ((s.mmapTop + 0xfff) & ~uint64_t(0xfff));
           if (len == 0) {
             s.r[21] = static_cast<uint64_t>(-22);  // -EINVAL
+          } else if (len > kMemSize || a > kMemSize - len) {
+            s.r[21] = static_cast<uint64_t>(-12);  // -ENOMEM
           } else {
-            const uint64_t a = (s.mmapTop + 0xfff) & ~0xfffull;
-            if (len > kMemSize || a > kMemSize - len) {
-              s.r[21] = static_cast<uint64_t>(-12);  // -ENOMEM
-            } else {
-              std::memset(s.mem.data() + a, 0, len);
-              s.mmapTop = a + len;
-              s.r[21] = a;
+            std::memset(s.mem.data() + a, 0, len);
+            if (!anon) {
+              // 文件映射：把 fd 在 off 处的 len 字节读进来；超出 EOF 的部分保持 0。
+              auto it = s.fdtab.find(static_cast<int>(fd));
+              if (it != s.fdtab.end()) {
+                std::fseek(it->second, static_cast<long>(off), SEEK_SET);
+                if (std::fread(s.mem.data() + a, 1, len, it->second) == 0) {
+                  // 读失败/空文件：保留零填充即可
+                }
+              }
             }
+            if (!fixed) s.mmapTop = a + len;
+            s.r[21] = a;
+          }
+        } else if (nr == 67) {  // pread(fd, buf, len, off)
+          const uint64_t fd = s.r[21], buf = s.r[22], len = s.r[23], off = s.r[24];
+          auto it = s.fdtab.find(static_cast<int>(fd));
+          if (it == s.fdtab.end() || buf + len > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-9);
+          } else {
+            std::fseek(it->second, static_cast<long>(off), SEEK_SET);
+            const size_t got = std::fread(s.mem.data() + buf, 1, len, it->second);
+            s.r[21] = static_cast<uint64_t>(static_cast<int64_t>(got));
           }
         } else if (nr == 215) {  // munmap
           s.r[21] = 0;
@@ -1626,14 +1659,18 @@ static bool loadImage(Sim &s, const char *path) {
 // 写给 auxv 的 ELF 信息：musl 的 static_init_tls 靠 AT_PHDR/AT_PHNUM 找到
 // PT_TLS 段来初始化 TLS；没有它们 __thread 变量读出来全是 0。
 struct ElfAuxInfo {
-  uint64_t phdr = 0;  // 程序头在内存中的地址（PT_PHDR 或第一个 PT_LOAD 里）
+  uint64_t phdr = 0;   // 程序头在内存中的地址（PT_PHDR 或第一个 PT_LOAD 里）
   uint32_t phent = 56;
   uint32_t phnum = 0;
+  uint64_t entry = 0;  // 主程序入口（AT_ENTRY）
+  uint64_t base = 0;   // 动态解释器加载基址（AT_BASE）
+  std::string interp;  // PT_INTERP（动态链接器路径）
 };
 
 // ELF64（RM ELF，e_machine=EM_RM）装载：把 PT_LOAD 段复制到平面内存；
 // 返回入口地址（失败返回 0xFFFFFFFFFFFFFFFF）。
-static uint64_t loadElf(Sim &s, const char *path, ElfAuxInfo &aux) {
+static uint64_t loadElf(Sim &s, const char *path, ElfAuxInfo &aux,
+                        uint64_t bias = 0) {
   FILE *fp = std::fopen(path, "rb");
   if (!fp) return ~0ull;
   std::fseek(fp, 0, SEEK_END);
@@ -1673,24 +1710,35 @@ static uint64_t loadElf(Sim &s, const char *path, ElfAuxInfo &aux) {
     const uint32_t type = rd32(ph);
     const uint64_t off = rd64(ph + 8), vaddr = rd64(ph + 16);
     const uint64_t filesz = rd64(ph + 32), memsz = rd64(ph + 40);
+    if (type == 3 && aux.interp.empty()) {  // PT_INTERP：动态链接器路径
+      if (off < buf.size() && filesz <= buf.size() - off && filesz < 256) {
+        aux.interp.assign(reinterpret_cast<const char *>(buf.data() + off),
+                          static_cast<size_t>(filesz));
+        while (!aux.interp.empty() && aux.interp.back() == '\0')
+          aux.interp.pop_back();
+      }
+      continue;
+    }
     if (type == 6 && !phdrAddr) {  // PT_PHDR：程序头自己的映射地址
-      phdrAddr = vaddr;
+      phdrAddr = bias + vaddr;
       continue;
     }
     if (type != 1) continue;  // PT_LOAD
     // 程序头通常落在第一个 PT_LOAD 里（offset 0 的文件头 + 程序头）。
     if (!phdrAddr && phoff >= off && phoff < off + filesz)
-      phdrAddr = vaddr + (phoff - off);
+      phdrAddr = bias + vaddr + (phoff - off);
     // 用减法做边界判断，避免 vaddr+memsz / off+filesz 的整数回绕。
-    if (vaddr > kMemSize || memsz > kMemSize - vaddr) return ~0ull;
+    const uint64_t va = bias + vaddr;
+    if (va > kMemSize || memsz > kMemSize - va) return ~0ull;
     if (off > buf.size() || filesz > buf.size() - off) return ~0ull;
-    if (filesz) std::memcpy(s.mem.data() + vaddr, buf.data() + off, filesz);
-    if (memsz > filesz) std::memset(s.mem.data() + vaddr + filesz, 0, memsz - filesz);
+    if (filesz) std::memcpy(s.mem.data() + va, buf.data() + off, filesz);
+    if (memsz > filesz) std::memset(s.mem.data() + va + filesz, 0, memsz - filesz);
   }
   aux.phdr = phdrAddr;
   aux.phent = phentsize;
   aux.phnum = phnum;
-  return entry;
+  aux.entry = bias + entry;
+  return bias + entry;
 }
 
 // 进程初始栈（与 Linux 类似）：sp -> [argc][argv0..argvN][NULL][envp NULL]
@@ -1711,8 +1759,8 @@ static uint64_t buildStack(Sim &s, const std::vector<std::string> &args,
   }
   p &= ~uint64_t(15);
   const uint64_t n = av.size();
-  // argc + argv[] + NULL + envp NULL + auxv(5 对 = 10 words)
-  p -= (n + 3) * 8 + 10 * 8;
+  // argc + argv[] + NULL + envp NULL + auxv(7 对 = 14 words)
+  p -= (n + 3) * 8 + 14 * 8;
   if (p < 0x1000) return 0;
   const uint64_t sp = p;
   auto wr64 = [&](uint64_t off, uint64_t v) {
@@ -1732,8 +1780,12 @@ static uint64_t buildStack(Sim &s, const std::vector<std::string> &args,
   wr64((n + 8) * 8, aux.phnum);
   wr64((n + 9) * 8, 6);   // AT_PAGESZ
   wr64((n + 10) * 8, 4096);
-  wr64((n + 11) * 8, 0);  // AT_NULL
-  wr64((n + 12) * 8, 0);
+  wr64((n + 11) * 8, 7);  // AT_BASE（动态解释器基址；静态程序为 0）
+  wr64((n + 12) * 8, aux.base);
+  wr64((n + 13) * 8, 9);  // AT_ENTRY（主程序入口）
+  wr64((n + 14) * 8, aux.entry);
+  wr64((n + 15) * 8, 0);  // AT_NULL
+  wr64((n + 16) * 8, 0);
   return sp;
 }
 
@@ -1800,6 +1852,21 @@ int main(int argc, char **argv) {
       return 2;
     }
     s.pc = e;
+    // 动态链接：主程序有 PT_INTERP 时，把解释器（ld-musl-rm.so.1）加载到固定
+    // 基址，AT_BASE 指向它、AT_ENTRY 是主程序入口，PC 交给解释器。
+    // 之后 musl 的 ldso 自己 mmap DT_NEEDED 的库、做重定位并跳到 AT_ENTRY。
+    if (!aux.interp.empty()) {
+      ElfAuxInfo iaux;
+      const uint64_t kInterpBase = 0x200000;  // 2MB，避开主程序（0x10000）与 mmap 区（4MB 起）
+      const uint64_t ientry = loadElf(s, aux.interp.c_str(), iaux, kInterpBase);
+      if (ientry == ~0ull) {
+        std::fprintf(stderr, "rmsim: cannot load interpreter %s\n",
+                     aux.interp.c_str());
+        return 2;
+      }
+      aux.base = kInterpBase;
+      s.pc = ientry;
+    }
   } else if (!loadImage(s, image)) {
     std::fprintf(stderr, "rmsim: cannot load image %s\n", image);
     return 1;

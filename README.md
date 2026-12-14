@@ -100,11 +100,29 @@ bash _tools/m5-embench-llc.sh      # 16/16
 ## 已知缺口
 
 - **特权架构**（M/S 模式、中断、异常向量、MMU/TLB）未实现。
-- **完整动态链接**（`.so`、GOT/PLT、ldso）未实现；静态 PIE 可用。
-- **TLS** 的 ABI 已定（`tp = r17`），代码生成与重定位未实现。
+- **信号帧 / `rt_sigreturn`** 未实现（`restore.s` 已按 syscall 139 实现，但没有信号帧布局）。
+- **动态 TLS**（global-dynamic，`__tls_get_addr`）未实现；静态 TLS（local-exec /
+  initial-exec）可用。
+- **`dlopen` 后 `dlsym` 查不到符号**（`dlopen` 本身可用）——musl 的 `__dlsym`
+  依赖调用者返回地址定位 DSO，待查。
 - 向量/矩阵扩展只在编码空间预留（逃逸区 `0x78`–`0x7F`），未定义。
 - `long double` 与 `double` 同为 64 位（RM 无原生 f128）；不支持严格浮点
   （无 FP 状态/控制寄存器，`-frounding-math` 会被禁用并告警）。
+
+## 动态链接与 TLS
+
+```bash
+bash _tools/m9-dynamic.sh   # 动态可执行 + 自定义 .so（PLT 调用 / GOT 变量）
+bash _tools/m8-tls.sh       # __thread（local-exec / initial-exec）
+```
+
+- **PIC**：`-fPIC` 下可抢占的全局地址走 GOT（`R_RM_GOT_PCREL` + `ld`），
+  可抢占调用走 PLT（JAL 的 `R_RM_PCREL_21` 在链接时视符号可抢占性变成 PLT 项）。
+- **ldso**：musl 的 `libc.so` 就是动态链接器（`-e _dlstart`）；rmsim 通过
+  `PT_INTERP` 把它加载到固定基址，`auxv` 提供 `AT_BASE`/`AT_ENTRY`/`AT_PHDR`，
+  并支持文件映射 `mmap` + `MAP_FIXED` 以加载 `.so`。
+- **TLS**：`R_RM_TLS_TPREL`（TP 相对偏移），`tp = r17`；TLS 位于 `tp` 下方
+  （ELF TLS Variant 2，与 musl 的 `!TLS_ABOVE_TP` 布局一致）。
 
 ## musl 静态库
 

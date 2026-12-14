@@ -52,6 +52,18 @@ public:
     relativeRel = R_RM_RELATIVE;
     iRelativeRel = R_RM_IRELATIVE;
     symbolicRel = R_RM_64;
+    // GOT 槽里放的是符号地址：可抢占符号用 GLOB_DAT 动态重定位，本地符号
+    // 由 lld 用 RELATIVE/symbolicRel 直接填。
+    gotRel = R_RM_GLOB_DAT;
+    tlsModuleIndexRel = R_RM_TLS_DTPMOD64;
+    tlsOffsetRel = R_RM_TLS_DTPREL64;
+
+    // PLT 项：auipc + addi + ld + jalr（4 条 = 16 字节）。
+    // musl 的 ldso 不做懒绑定（加载时一次性解析全部 PLT 重定位），所以
+    // 不需要 PLT 头；pltHeaderSize = 0。
+    pltEntrySize = 16;
+    ipltEntrySize = 16;
+    pltHeaderSize = 0;
   }
 
   RelExpr getRelExpr(RelType type, const Symbol &s,
@@ -59,6 +71,12 @@ public:
   void relocate(uint8_t *loc, const Relocation &rel,
                 uint64_t val) const override;
   int64_t getImplicitAddend(const uint8_t *buf, RelType type) const override;
+  RelType getDynRel(RelType type) const override {
+    return type == symbolicRel ? type : static_cast<RelType>(R_RM_NONE);
+  }
+  void writePltHeader(uint8_t *buf) const override {}
+  void writePlt(uint8_t *buf, const Symbol &sym,
+                uint64_t pltEntryAddr) const override;
 };
 } // namespace
 
@@ -68,14 +86,26 @@ RelExpr RM::getRelExpr(RelType type, const Symbol &s,
   case R_RM_NONE:
     return R_NONE;
   case R_RM_PCREL_12:
-  case R_RM_PCREL_21:
   case R_RM_PCREL_15:
   case R_RM_PCREL_32:
   case R_RM_PCREL_ADDR:
     return R_PC;
+  case R_RM_PCREL_21:
+    // JAL（直接调用）。给 R_PLT_PC 后：可抢占符号在共享链接里自动生成 PLT 项，
+    // 非可抢占符号由 lld 的 fromPlt() 折回普通 PC 相对直调。
+    return R_PLT_PC;
+  case R_RM_GOT_PCREL:
+    // GOT 槽地址（PC 相对）：val = GOT(sym) + A - P。
+    return R_GOT_PC;
   case R_RM_32:
   case R_RM_64:
   case R_RM_ADDR:
+  case R_RM_RELATIVE:
+  case R_RM_GLOB_DAT:
+  case R_RM_JUMP_SLOT:
+  case R_RM_IRELATIVE:
+  case R_RM_TLS_DTPMOD64:
+  case R_RM_TLS_DTPREL64:
     return R_ABS;
   case R_RM_TLS_TPREL:
     // TP 相对偏移：val = getTlsTpOffset(sym) + A，可能是负数。
@@ -132,7 +162,8 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     // 动态重定位都是 64 位绝对地址（B + A / S / (B + A)()）。
     write64le(loc, val);
     break;
-  case R_RM_PCREL_ADDR: {
+  case R_RM_PCREL_ADDR:
+  case R_RM_GOT_PCREL: {
     // auipc 的语义是 pc + sext(imm18) << 11；hi 取 (V + 1024) >> 11 之后
     // lo 必然落在 [-1024, 1023]，一条 11 位 addi 就够（地址物化两条指令）。
     int64_t V = static_cast<int64_t>(val);
@@ -190,6 +221,7 @@ int64_t RM::getImplicitAddend(const uint8_t *buf, RelType type) const {
   case R_RM_ADDR:
   case R_RM_PCREL_ADDR:
   case R_RM_TLS_TPREL:
+  case R_RM_GOT_PCREL:
     return read64le(buf);
   case R_RM_32:
   case R_RM_PCREL_32:
@@ -202,6 +234,45 @@ int64_t RM::getImplicitAddend(const uint8_t *buf, RelType type) const {
     InternalErr(ctx, buf) << "cannot read addend for relocation " << type;
     return 0;
   }
+}
+
+// RM 指令字编码（与 llvm-target/RM-mc/RMInstrFormats.td 对应）：
+//   AUIPC: rd[31:26] subop25=1 funct3[24:22]=1 imm18[21:4] class[3:1]=4
+//   ADDI : rd[31:26] rs1[25:20] bit19=0 funct4[18:15]=0 imm11[14:4] class=2
+//   LD   : rd[31:26] rs1[25:20] funct4[19:16]=6 imm12[15:4](imm>>3) class=3
+//   JALR : rd[31:26] subop25=1 rs1[24:19] imm15[18:4] class=6
+static uint32_t encAuipc(uint32_t rd, int64_t imm18) {
+  return (rd << 26) | (1u << 25) | (1u << 22) |
+         ((static_cast<uint32_t>(imm18) & 0x3FFFF) << 4) | (4u << 1);
+}
+static uint32_t encAddi(uint32_t rd, uint32_t rs1, int64_t imm11) {
+  return (rd << 26) | (rs1 << 20) |
+         ((static_cast<uint32_t>(imm11) & 0x7FF) << 4) | (2u << 1);
+}
+static uint32_t encLd(uint32_t rd, uint32_t rs1, int64_t byteOff) {
+  return (rd << 26) | (rs1 << 20) | (6u << 16) |
+         ((static_cast<uint32_t>(byteOff >> 3) & 0xFFF) << 4) | (3u << 1);
+}
+static uint32_t encJalr(uint32_t rd, uint32_t rs1, int64_t imm15) {
+  return (rd << 26) | (1u << 25) | (rs1 << 19) |
+         ((static_cast<uint32_t>(imm15) & 0x7FFF) << 4) | (6u << 1);
+}
+
+// PLT 项（16 字节）：
+//   auipc r7, hi        ; r7 = &got.plt[i] - P 的高位
+//   addi  r7, r7, lo    ; r7 = &got.plt[i]
+//   ld    r7, 0(r7)     ; r7 = 目标函数地址（ldso 加载时填好）
+//   jalr  r0, r7, 0     ; 跳过去；r16 里是调用者的返回地址
+// r7 是 caller-saved，PLT 项可以随便用。
+void RM::writePlt(uint8_t *buf, const Symbol &sym,
+                  uint64_t pltEntryAddr) const {
+  int64_t off = static_cast<int64_t>(sym.getGotPltVA(ctx) - pltEntryAddr);
+  int64_t hi = (off + 1024) >> 11;
+  int64_t lo = off - (hi << 11);
+  write32le(buf + 0, encAuipc(7, hi));
+  write32le(buf + 4, encAddi(7, 7, lo));
+  write32le(buf + 8, encLd(7, 7, 0));
+  write32le(buf + 12, encJalr(0, 7, 0));
 }
 
 void elf::setRMTargetInfo(Ctx &ctx) { ctx.target.reset(new RM(ctx)); }

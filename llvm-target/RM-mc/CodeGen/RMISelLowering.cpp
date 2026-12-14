@@ -7,6 +7,8 @@
 #include "llvm/CodeGen/MachineFunction.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/CodeGen/SelectionDAG.h"
+#include "llvm/IR/GlobalValue.h"
+#include "llvm/Target/TargetMachine.h"
 
 using namespace llvm;
 
@@ -363,6 +365,22 @@ SDValue RMTargetLowering::LowerOperation(SDValue Op, SelectionDAG &DAG) const {
   case ISD::GlobalAddress: {
     const GlobalAddressSDNode *GA = cast<GlobalAddressSDNode>(Op);
     EVT PtrVT = getPointerTy(DAG.getDataLayout());
+    // PIC + 可抢占符号：不能直接用 PC 相对地址（可执行文件/DSO 里符号可能被
+    // 别的定义抢占），要走 GOT：GOT 槽地址由 auipc+addi 物化（R_RM_GOT_PCREL），
+    // 再 ld 一次取出真正的地址。非 PIC 或 DSO-local（hidden/本地）符号仍走
+    // PC 相对，省一条 load。
+    const GlobalValue *GV = GA->getGlobal();
+    bool IsPIC = getTargetMachine().getRelocationModel() == Reloc::PIC_;
+    if (IsPIC && !GV->isDSOLocal()) {
+      SDValue TGA = DAG.getTargetGlobalAddress(GV, DL, PtrVT, 0);
+      SDValue Slot = DAG.getNode(RMISD::GOT_ADDR, DL, PtrVT, TGA);
+      SDValue Ptr = DAG.getLoad(PtrVT, DL, DAG.getEntryNode(), Slot,
+                                MachinePointerInfo(), Align(8));
+      if (GA->getOffset() == 0)
+        return Ptr;
+      return DAG.getNode(ISD::ADD, DL, PtrVT, Ptr,
+                         DAG.getConstant(GA->getOffset(), DL, PtrVT));
+    }
     // 偏移拆出来：基址物化（auipc+3×addi，四条指令）只依赖符号本身，
     // 于是同一基本块里对同一全局的多次访问可以共享一次 LA_CG；偏移作为
     // 普通常量加法，随后由 FoldMemAddress 折进 load/store 的缩放立即数。

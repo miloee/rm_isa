@@ -1062,6 +1062,13 @@ void RMDAGToDAGISel::Select(SDNode *N) {
                                           N->getValueType(0), Addr));
     return;
   }
+  case RMISD::GOT_ADDR: {
+    // PIC 的 GOT 槽地址：auipc+addi（R_RM_GOT_PCREL），结果 = GOT 槽地址。
+    SDValue Addr = N->getOperand(0);
+    ReplaceNode(N, CurDAG->getMachineNode(RM::GOT_CG, DL,
+                                          N->getValueType(0), Addr));
+    return;
+  }
   case RMISD::TLS_ADDR: {
     // TLS local-exec：TLS_LE_CG 由 AsmPrinter 展开为
     // lu12i+addi+addi+add tp（带 R_RM_TLS_TPREL）。

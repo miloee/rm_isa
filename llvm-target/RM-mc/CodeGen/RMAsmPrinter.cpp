@@ -164,9 +164,48 @@ void RMAsmPrinter::emitTlsLeMaterialization(const MachineInstr *MI) {
   EmitToStreamer(*OutStreamer, Add);
 }
 
+// PIC 的 GOT 槽地址：auipc + addi，带 R_RM_GOT_PCREL（值 = GOT 槽地址 - P）。
+// 第一条 AUIPC 置 flags=1，让 RMMCCodeEmitter::getUImm18 选
+// fixup_rm_got_pcrel_addr（区别普通 PC 相对地址的 R_RM_PCREL_ADDR）。
+void RMAsmPrinter::emitGotMaterialization(const MachineInstr *MI) {
+  const MachineOperand &MO = MI->getOperand(1);
+  const MCSymbol *Sym = nullptr;
+  switch (MO.getType()) {
+  case MachineOperand::MO_GlobalAddress:
+    Sym = getSymbol(MO.getGlobal());
+    break;
+  case MachineOperand::MO_ExternalSymbol:
+    Sym = GetExternalSymbolSymbol(MO.getSymbolName());
+    break;
+  default:
+    llvm_unreachable("unsupported GOT_CG operand");
+  }
+
+  MCRegister Rd = MI->getOperand(0).getReg();
+  const MCExpr *Expr = MCSymbolRefExpr::create(Sym, OutContext);
+
+  MCInst A;
+  A.setOpcode(RM::AUIPC);
+  A.addOperand(MCOperand::createReg(Rd));
+  A.addOperand(MCOperand::createExpr(Expr));
+  A.setFlags(1); // GOT 标记
+  EmitToStreamer(*OutStreamer, A);
+
+  MCInst B;
+  B.setOpcode(RM::ADDI);
+  B.addOperand(MCOperand::createReg(Rd));
+  B.addOperand(MCOperand::createReg(Rd));
+  B.addOperand(MCOperand::createImm(0));
+  EmitToStreamer(*OutStreamer, B);
+}
+
 void RMAsmPrinter::emitInstruction(const MachineInstr *MI) {
   if (MI->getOpcode() == RM::LA_CG) {
     emitAddressMaterialization(MI);
+    return;
+  }
+  if (MI->getOpcode() == RM::GOT_CG) {
+    emitGotMaterialization(MI);
     return;
   }
   if (MI->getOpcode() == RM::TLS_LE_CG) {

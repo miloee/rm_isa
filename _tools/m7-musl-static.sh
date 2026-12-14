@@ -49,7 +49,7 @@ if [ "$REBUILD" = 1 ] || [ ! -f "$MUSL/lib/libc.a" ]; then
   ( cd "$MUSL" && make distclean >/dev/null 2>&1; \
     CC="$RM_BIN/clang --target=rm" AR="$RM_BIN/llvm-ar" RANLIB="$RM_BIN/llvm-ar s" \
     CFLAGS="-O2 -fno-strict-aliasing -w" \
-    ./configure --target=rm --prefix=/usr --disable-shared --enable-static \
+    ./configure --target=rm --prefix=/usr --enable-shared --enable-static \
                 --disable-debug --disable-warnings --disable-wrapper > /tmp/m7-cfg.log 2>&1 \
     && make -j"$JOBS" > /tmp/m7-make.log 2>&1 ) \
     && ok "musl 构建完成" || { bad "musl 构建失败"; tail -10 /tmp/m7-make.log; }

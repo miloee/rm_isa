@@ -55,18 +55,21 @@ ELF_BLOCK = (
     "#define R_RM_GLOB_DAT          10\n"
     "#define R_RM_JUMP_SLOT         11\n"
     "#define R_RM_IRELATIVE         12\n"
+    "#define R_RM_TLS_TPREL         13\n"
+    "#define R_RM_TLS_DTPMOD64      14\n"
+    "#define R_RM_TLS_DTPREL64      15\n"
+    "#define R_RM_GOT_PCREL         16\n"
     "\n"
 )
 elf_h = src / "include" / "elf.h"
 es = elf_h.read_text(encoding="utf-8")
-if "R_RM_RELATIVE" in es:
-    print("include/elf.h already has R_RM_*")
-else:
-    anchor = "#define R_BPF_NONE\t\t0"
-    if anchor not in es:
-        raise SystemExit("ERROR: include/elf.h anchor not found")
-    elf_h.write_text(es.replace(anchor, ELF_BLOCK + anchor, 1), encoding="utf-8")
-    print("patched include/elf.h: R_RM_*")
+import re as _re
+es = _re.sub(r"#define R_RM_[A-Z0-9_]+\s+\d+\n", "", es)
+anchor = "#define R_BPF_NONE\t\t0"
+if anchor not in es:
+    raise SystemExit("ERROR: include/elf.h anchor not found")
+elf_h.write_text(es.replace(anchor, ELF_BLOCK + anchor, 1), encoding="utf-8")
+print("patched include/elf.h: R_RM_* (0..16)")
 
 # 4) 无 tp 时的主线程 pthread 结构体（Makefile 的 ARCH_GLOBS 会自动收 src/thread/rm/*.c）
 thr = src / "src" / "thread" / "rm"
@@ -80,6 +83,19 @@ shutil.copyfile(here / "musl" / "src-thread-rm-set-thread-area.s",
                 thr / "__set_thread_area.s")
 print("installed src/thread/rm/__set_thread_area.s")
 
+# 6) 各目录的 arch 汇编/C（setjmp、syscall_cp、clone、signal、vfork、ldso、complex）
+#    共享库链接会拉入全部对象，这些 arch 文件必须齐；缺一个就 undefined。
+src_root = src / "src"
+arch_src_root = here / "musl" / "arch-rm-src"
+for sub in sorted(arch_src_root.iterdir()):
+    if not sub.is_dir():
+        continue
+    dst = src_root / sub.name / "rm"
+    dst.mkdir(parents=True, exist_ok=True)
+    for f in sorted(sub.iterdir()):
+        shutil.copyfile(f, dst / f.name)
+        print(f"installed src/{sub.name}/rm/{f.name}")
+
 # 5) configure: 加 rm -> ARCH=rm 映射
 cfg = src / "configure"
 s = cfg.read_text(encoding="utf-8")
@@ -92,5 +108,17 @@ if "ARCH=rm" not in s:
     print("patched configure: rm*) ARCH=rm")
 else:
     print("configure already patched")
+
+# 7) bits/syscall.h.in：去掉 riscv 专属的 syscall（riscv_flush_icache 等），
+#    否则 src/linux/cache.c 会引用 __vdsosym，而 RM 没有 VDSO。
+syscall_in = arch_rm / "bits" / "syscall.h.in"
+sc = syscall_in.read_text(encoding="utf-8")
+if "riscv" in sc:
+    sc = "\n".join(l for l in sc.splitlines()
+                   if "riscv" not in l.lower() and "__NR_sysriscv" not in l) + "\n"
+    syscall_in.write_text(sc, encoding="utf-8")
+    print("cleaned arch/rm/bits/syscall.h.in (removed riscv-only syscalls)")
+else:
+    print("arch/rm/bits/syscall.h.in already clean")
 
 print("== musl RM port installed ==")

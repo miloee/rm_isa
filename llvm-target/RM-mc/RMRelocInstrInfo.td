@@ -44,5 +44,12 @@ def TLS_LE_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
   let hasSideEffects = 0;
 }
 
+// PIC 的 GOT 槽地址物化，AsmPrinter 展开成 auipc+addi（R_RM_GOT_PCREL）。
+// 结果 = GOT 槽的地址；调用方再 ld 取出符号地址。
+def GOT_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
+  let Size = 8;
+  let hasSideEffects = 0;
+}
+
 // Assembler pseudo, expanded by RMAsmParser::emitLa.
 def LA : RM_AsmPseudo<(outs GPR:$rd), (ins imm32:$addr), "la $rd, $addr">;

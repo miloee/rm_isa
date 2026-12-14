@@ -63,6 +63,8 @@ echo '--- M7: musl 静态库端到端'
 run 'M7 musl static' bash _tools/m7-musl-static.sh
 echo '--- M8: TLS lowering'
 run 'M8 TLS' bash _tools/m8-tls.sh
+echo '--- M9: 动态链接'
+run 'M9 dynamic' bash _tools/m9-dynamic.sh
 
 elapsed=$(( $(date +%s) - start_all ))
 echo '===================================='

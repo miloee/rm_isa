@@ -53,6 +53,10 @@ enum Fixups {
   // that getUImm18() picks this fixup kind.
   fixup_rm_tls_tprel,
 
+  // PIC: auipc + addi that materialises the GOT-slot address (R_RM_GOT_PCREL),
+  // value = GOT(sym) - P.  Same 2-instruction patch as fixup_rm_pcrel_addr.
+  fixup_rm_got_pcrel_addr,
+
   fixup_rm_invalid, // sentinel, not a real fixup
   NumTargetFixupKinds = fixup_rm_invalid - FirstTargetFixupKind
 };

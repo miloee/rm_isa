@@ -160,15 +160,47 @@ typedef struct {
 > 取 64 位后与 32 位目标（如 arm）一致，静态 musl 可以完全自洽地链接。
 > 对应地 `arch/rm/bits/float.h` 的 `LDBL_*` 取 double 的值。
 
+## 8.2 动态链接与 TLS
+
+### PIC / GOT / PLT
+
+| 场景 | 代码序列 | 重定位 |
+|---|---|---|
+| 非 PIC 或 DSO-local 全局地址 | `auipc rd, sym; addi rd, rd, lo` | `R_RM_PCREL_ADDR` |
+| PIC 且可抢占的全局地址 | `auipc rd, sym; addi rd, rd, lo; ld rd, 0(rd)` | `R_RM_GOT_PCREL`（GOT 槽地址） |
+| 可抢占函数调用 | `jal r16, plt_stub` | `R_RM_PCREL_21` → 链接器视可抢占性生成 PLT 项 |
+| PLT 项（16 字节） | `auipc r7,hi; addi r7,r7,lo; ld r7,0(r7); jalr r0,r7,0` | GOT.PLT 槽由 `R_RM_JUMP_SLOT` 填 |
+
+- GOT 槽里放符号地址：可抢占符号用 `R_RM_GLOB_DAT`，本地符号用
+  `R_RM_RELATIVE`（由 lld 直接算好）。
+- 只有 r7（caller-saved）在 PLT 项里当临时寄存器；r16 = ra，r18 = sp。
+- 动态链接器就是 musl 的 `libc.so`（`-e _dlstart`）：musl 的 ldso 不做懒绑定，
+  加载时一次性解析全部 PLT 重定位，所以没有 PLT 头（`pltHeaderSize = 0`）。
+
+### TLS
+
+| 项 | 规定 |
+|---|---|
+| 线程指针 | `tp = r17`（不变量；不分配、不保存） |
+| 布局 | **ELF TLS Variant 2**：TLS 块在 `tp` **下方**（与 musl 的 `!TLS_ABOVE_TP` 一致） |
+| local-exec / initial-exec | `lu12i rd,hi; addi rd,rd,lo1; addi rd,rd,lo2; add rd,rd,tp`，重定位 `R_RM_TLS_TPREL`（值 = 符号的 TP 相对偏移，可为负） |
+| global-dynamic | 未实现（需要 `__tls_get_addr` 与 `R_RM_TLS_DTPMOD64`/`DTPREL64`） |
+
+> 静态链接下 initial-exec 与 local-exec 等价（不经 GOT）；动态库里的 IE 需要
+> GOT 槽，等 dynamic TLS 一起补。
+
 ## 9. 待办
 
 1. `e_flags` 写入 ABI 版本（等内核侧需求）。
-2. TLS lowering + `R_RM_TLS_*` 重定位 + musl 的 tp 初始化。
+2. 动态 TLS（global-dynamic / `__tls_get_addr`）与动态库的 initial-exec。
 3. 信号帧结构与 `rt_sigreturn`（等 musl 的 `bits/signal.h`）。
-4. 完整动态链接（GOT/PLT、ldso）。
+4. `dlopen` 后的 `dlsym` 符号查找（`dlopen` 可用，`dlsym` 报 "Symbol not found"）。
 
 ## 10. 变更记录
 
 - 2026-12-14：`long double` 从 128 位改为 64 位；明确不支持严格浮点
   （`HasStrictFP = false`）。这样 musl 的 printf/malloc 等不依赖软浮点 f128，
   静态 musl 可以完整构建并运行。
+- 2026-12-14：TLS lowering（`R_RM_TLS_TPREL`、`RMISD::TLS_ADDR`）；动态链接
+  （PIC GOT / PLT、`R_RM_GOT_PCREL`、`R_RM_GLOB_DAT`/`JUMP_SLOT`、musl ldso
+  移植、rmsim 的 PT_INTERP / 文件映射 `mmap` / `MAP_FIXED`）。

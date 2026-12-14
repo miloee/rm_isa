@@ -57,3 +57,7 @@ ELF_RELOC(R_RM_IRELATIVE, 12) // *(B + A) = (B + A)()    （ifunc 解析）
 ELF_RELOC(R_RM_TLS_TPREL,   13) // TP-relative offset (local-exec)
 ELF_RELOC(R_RM_TLS_DTPMOD64, 14) // module index (dynamic TLS)
 ELF_RELOC(R_RM_TLS_DTPREL64, 15) // module-relative offset (dynamic TLS)
+
+// GOT 槽地址（PC 相对 2 指令 auipc+addi）：V = GOT(sym) + A - P。
+// PIC 下对可抢占符号的全局地址走 "auipc+addi 得 GOT 槽地址，再 ld 取指针"。
+ELF_RELOC(R_RM_GOT_PCREL,  16)

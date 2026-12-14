@@ -31,6 +31,12 @@ def RMAddr : SDNode<"RMISD::ADDR", SDT_RMAddr>;
 def SDT_RMTlsAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
 def RMTlsAddr : SDNode<"RMISD::TLS_ADDR", SDT_RMTlsAddr>;
 
+// GOT 槽地址物化（PIC）：操作数 = 目标全局符号，结果 = GOT 槽的地址。
+// ISel 变成 GOT_CG 伪指令，AsmPrinter 展开为 auipc+addi（R_RM_GOT_PCREL），
+// 随后由 ISel 生成的 load 从槽里取出真正的符号地址。
+def SDT_RMGotAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
+def RMGotAddr : SDNode<"RMISD::GOT_ADDR", SDT_RMGotAddr>;
+
 // 直接调用：操作数 = 调用目标地址；结果 = chain, glue
 def SDT_RMCall : SDTypeProfile<0, 1, [SDTCisPtrTy<0>]>;
 def RMCall : SDNode<"RMISD::CALL", SDT_RMCall,
