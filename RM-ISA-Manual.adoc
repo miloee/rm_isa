@@ -1,7 +1,7 @@
 = RM 指令集手册 · 标量卷
 :doctype: book
-:revnumber: 0.1
-:revdate: 2026-11-30
+:revnumber: 1.3.1
+:revdate: 2026-12-14
 :author: RM Authors
 :toc: left
 :toclevels: 3
@@ -9,1599 +9,1555 @@
 :attribute-missing: warn
 :lang: zh-CN
 
-[WARNING]
+[NOTE]
 ====
-**本文档已过时（v0.1，2026-11-30）。**
+本手册对应 **编码规范 v1.3.1**：**300 条** 32 位标量指令，**4 位主操作码**（class 在 bits[3:1]）。
 
-它描述的是旧编码方案（416 条指令、**7 位主操作码**、major 0x58/0x68 等）。
-现行实现遵循 **编码规范 v1.3.1**（300 条、**4 位主操作码**、class 在 bits[3:1]），
-两者**编码完全不同**，按本文档核对二进制会得出错误结论。
+* 编码向量：`RM-Test-Vectors-v13.csv`（`_tools/check-encodings-v13.py` 校验 300/300）
+* 本手册由 `_tools/gen-isa-manual.py` 从编码向量生成，编码/字段/示例与实现一致
+* 编码规则与预留空间：`docs/RM-编码规范-v1.md`
+* 控制流（branch / JAL / JALR）的 ARM 体例详解：`docs/RM-ISA-控制流-ARM体例.md`
+* 本手册**替代** v0.1（2026-11-30，7 位主操作码、416 条）的旧编码手册
 
-权威来源：
-
-* `docs/RM-编码规范-v1.md` —— 编码规范 v1.3.1（权威）
-* `RM-Test-Vectors-v13.csv` —— 可执行的编码向量（`_tools/check-encodings-v13.py` 校验）
-* `docs/RM-ISA-控制流-ARM体例.md` —— 控制流指令的 ARM 体例规范（含 decode/operation 伪代码）
-
-本文档的章节结构仍可参考，但**所有编码、位域、主操作码数字不得采信**。
+> 本手册的编码字段取自向量表（实现）；附录 A 列出与 `docs/RM-编码规范-v1.md`
+> 文字表格不一致的地方（以本手册/向量表为准）。
 ====
+
 [preface]
 == 前言
 
-RM（RISC-V MILO，取作者名）是一套从零设计的 64 位指令集，面向 Linux。核心设计取向是*减少跳转*：
+RM（RISC-V MILO）是一套从零设计的 64 位指令集，面向 Linux。核心设计取向是**减少跳转**：
 短小的条件逻辑用条件选择（csel）与条件移动（cmov）完成，而不是产生分支。
 
-本卷只规定标量指令。向量与矩阵指令的编码空间已在逃逸区预留（主操作码 0x78–0x7F，
-共 2^60 种编码），其字段划分与语义由后续规范定义，本卷不做假设。
+本卷只规定**标量**指令。向量与矩阵指令的编码空间已在 class 7 与 64 位空间预留，本卷不做假设。
 
 === 范围
 
-本卷规定：编程模型、指令编码、整数与位操作、条件执行、分支跳转、访存与同步、
-常量构造、系统接口、浮点标量、ABI、编码空间规划、完整编码表（独立文件）。
-不规定：特权级与 MMU（阶段二）、向量与矩阵指令的具体设计（本卷只预留编码空间）、调试规范。
+本卷规定：编程模型、指令编码、class 0–6 共 300 条标量指令、伪指令/别名、ABI 摘要、
+编码空间预留。不规定：特权级与 MMU（M/S 模式、中断、异常向量）、向量与矩阵指令、
+调试规范。
 
 === 规范性用语
 
-shall / shall not / should / should not / may 按 RFC 2119 解释。
+shall / shall not / should / should not / may 按 RFC 2119 解释。伪代码中的
+`UNDEFINED` 表示译码到未分配编码时的行为（实现相关，通常为非法指令陷入）。
 
 == 文档约定
 
 === 位记法
 
-字段写作 instruction[hi:lo]，bit 31 为最高位。标量指令 32 位定长；
-向量指令 64 位，由两个连续的 32 位字组成。0x 表示十六进制。
+字段写作 `d[hi:lo]`（`d` 为 32 位指令字，bit 31 为最高位）。0x 表示十六进制。
+`X[n][hi:lo]` 表示寄存器 n 的第 hi..lo 位。
 
 === 寄存器记法
 
-通用寄存器 r0–r63；条件寄存器 c0–c15 即 r0–r15；浮点寄存器 f0–f63。
-ABI 名称（ra、sp、fp、a0、t0、s0）只用于示例与调用约定。
+通用寄存器 `r0`–`r63`（6 位编码）；条件寄存器 `c0`–`c15` 即 `r0`–`r15` 的 **bit 0**。
+汇编里的 ABI 名（ra、sp、tp、a0…a7、s0…s11）只是别名，映射见 §11。
 
-== 1. 引言
+=== 伪代码记号
 
-=== 1.1 目标
+| 记号 | 含义 |
+|---|---|
+| `X[n]` | 通用寄存器 n 的 64 位值 |
+| `X[n][0]` | 位 0（条件寄存器的真值） |
+| `SInt(x)` / `UInt(x)` | 把 64 位值解释为有符号 / 无符号 |
+| `SInt32(x)` / `SInt64(x)` | 取低 32 位 / 64 位并解释为有符号 |
+| `SExt(x)` / `SExtN(x)` / `SExt32(x)` | 符号扩展到 64 位（N 位 / 32 位 / 字段宽度） |
+| `ZExtN(x)` | 零扩展到 64 位 |
+| `MEMn[addr]` | 访问 addr 处的 n 字节（小端） |
+| `PC` | 当前指令地址；顺序执行时 `PC = PC + 4` |
+| `DivS64` / `RemS64` 等 | 有符号/无符号除法与取余（除零与溢出规则见各指令） |
+| `UNDEFINED` | 未分配编码 |
 
-. 64 位地址空间，可运行 Linux 用户态与内核态。
-. 64 个通用寄存器，降低函数调用保存开销。
-. 32 位定长标量指令，译码简单。
-. 无隐式状态：没有 flags、没有 NZCV、没有条件码寄存器。
-. 尽量用条件执行替代分支：csel / cmov / 条件寄存器。
-. 仅小端。
-. 向量与矩阵使用 64 位指令字，编码空间与标量隔离。
+=== 指令字约定
 
-=== 1.2 设计原则
+* 每条指令 **32 位定长**（4 字节对齐）。
+* 若未显式写 `PC = …`，指令执行后 `PC = PC + 4`。
+* 未列出的位域组合为 `UNDEFINED`。
 
-. *无隐式状态*：所有输入都在指令字内可见。
-. *严格单目的*：任何指令最多写一个通用寄存器（例外见 1.5 节）。
-. *比较写通用寄存器*：结果是普通 64 位值，可参与运算、可自由调度。
-. *条件寄存器就是通用寄存器*：c0–c15 是 r0–r15 的约定子集，不是特殊状态。
-. *分支直接比较寄存器*：不需要前置比较指令。
-. *无延迟槽*。
-. *主操作码在最低位*：取指后即可判定类别。
+== 1. 编程模型
 
-=== 1.3 约束例外
+=== 1.1 通用寄存器
 
-全 ISA 只有三处放宽“2 源 1 目”：
+64 个 64 位通用寄存器 `r0`–`r63`，6 位编码。**整数与全部标量浮点共用同一组寄存器**
+（统一寄存器文件，ADR-001）：f16 / f32 / f64 / bf16 / e4m3 / e5m2 / ue5m3 的值都放在
+GPR 的低位，没有独立的 FP 寄存器文件。
 
-[%autowidth,options="header"]
-|===
-| 指令 | 放宽 | 理由
-| csel / cmov | 读 3 个寄存器（rs1、rs2、条件寄存器） | 条件执行的核心，替代分支
-| ldp | 写 2 个寄存器（rd、rd+1） | prologue/epilogue 成对保存
-| stp | 读 3 个寄存器（rd、rd+1、基址） | 同上
-|===
+[IMPORTANT]
+====
+**没有硬连零寄存器。** `r0` 是普通通用寄存器，不是零寄存器。
 
-=== 1.4 与五家 ISA 的对比
+* 需要常量 0 时，编译器/汇编器按 ABI 约定使用 **r63**（软件零寄存器）：
+  进程入口把 r63 清零，之后由代码约定**只读**；ISA 本身不强制 r63 恒为 0。
+* `JAL` / `JALR` 的 `rd = 0` 是**编码规则**「不写目的寄存器 / 不链接」，
+  与「r0 恒为 0」无关：`rd = 0` 时不修改 r0。
+====
 
-[%autowidth,options="header"]
-|===
-| 维度 | x86-64 | ARM A64 | MIPS64 | POWER | RISC-V RV64 | RM
-| 指令长度 | 1–15 字节 | 32 定长 | 32 定长 | 32 定长 | 32 定长（+C） | 32 标量 + 预留 64 位
-| 通用寄存器 | 16（APX 32） | 31 | 32 | 31 | 32 | *64*
-| 恒零寄存器 | 无 | xzr | r0 | 无 | x0 | 无
-| 操作数 | 2 地址 | 3 地址 | 3 地址 | 3 地址 | 3 地址 | 3 地址
-| 隐式状态 | EFLAGS | NZCV | HI/LO | CR 字段 | 无 | *无*
-| 条件执行 | CMOVcc | CSEL/CSINC/CSINV/CSNEG | MOVZ/MOVN | isel | Zicond | csel/cmov/cseli
-| 分支条件 | EFLAGS | NZCV | 直接比较 | CR | 直接比较 | *直接比较*
-| 延迟槽 | 无 | 无 | 有（r6 废除） | 无 | 无 | 无
-| 成对访存 | 无 | LDP/STP | 无 | lmw/stmw | 无 | ldp/stp
-| 索引寻址 | 有 | 有 | 无 | 有 | 无 | 有
-| 原子 | LOCK | LSE | LL/SC | lwarx/stwcx | AMO/LR-SC | AMO + CAS + 浮点原子
-| 内存序 | TSO | 弱序 | 弱序 | 弱序 | RVWMO | *弱序*
-| 浮点格式 | f16/32/64+ | f16/bf16/32/64 | f32/64 | f32/64 | f32/64+f16/bf16 | *7 种*（含 3 种 fp8）
-| 向量指令宽度 | 变长（VEX/EVEX） | 32 | 32 | 32 | 32 | *预留 64 位*（未定义）
-|===
+=== 1.2 条件寄存器
 
-=== 1.5 为什么能减少跳转
+条件寄存器 `c0`–`c15` 就是 `r0`–`r15` 的 **bit 0**。`csel` / `cmov` / `cseli` 读 `X[cr][0]`；
+值为 1 表示条件成立（选 `rs1`）。
 
-典型标量代码中条件分支约占动态指令的 15–22%，且相当一部分是“短小条件块”：
+=== 1.3 数据宽度与扩展
 
-[%autowidth,options="header"]
-|===
-| 源码模式 | 分支实现 | RM 条件执行实现 | 指令数
-| x = c ? a : b | 分支 + 两条移动 | slt c0；csel rd, a, b, c0 | 2（无分支）
-| min / max | 分支 | slt + csel | 2（无分支）
-| abs(x) | 分支 | slt + csel | 2（无分支）
-| if (a<b && c<d) | 2–3 个分支 | slt、slt、and、bnez | 1 个分支
-| if (a<b \|\| c<d) | 2–3 个分支 | slt、slt、or、bnez | 1 个分支
-| 循环内条件累加 | 每次迭代一个分支 | slt + csel（向量化前） | 0 个分支
-|===
+* 整数运算为 64 位；带 `w` 后缀的形式（`addw`、`sllw`、`mulw`、`divw`…）对低 32 位运算，
+  结果**符号扩展**到 64 位。
+* 浮点格式：`s`=f32、`d`=f64、`h`=f16、`bf`=bf16、`e4m3`、`e5m2`、`ue5m3`（8 位格式）。
+* `long double` 与 `double` 同为 64 位（RM 没有原生 f128）。
 
-编译器 if-conversion 的收益取决于两个条件：目标是“无分支选择”而不是“条件跳转”，
-以及条件值可以在寄存器里自由流动。RM 的 16 个条件寄存器同时满足这两点：
-比较结果写 GPR，可以跨越任意指令距离使用，不像单 NZCV 那样受“中间不能插入写标志指令”的限制。
+=== 1.4 字节序与对齐
 
-此外，无延迟槽、±16 KB 条件分支与 ±64 MB 调用范围把“汇编器跳板”的出现概率降到极低，
-这也是减少跳转代价的一部分。
+* 小端序（little-endian）。
+* `ld` / `sd` / `ldp` / `stp` 要求 8 字节对齐；`lw`/`sw` 4 字节；`lh`/`sh` 2 字节。
+* 非对齐访问的行为由实现定义（编译器不生成非对齐访存）。
 
-=== 1.6 实测：真实代码的分支密度
+=== 1.5 特权级
 
-为了验证“跳转减少”这个主张是否有实际空间，用 riscv64-linux-gnu-gcc -O2 编译了两组真实 C 代码
-（libfdt 错误检查密集、zlib 压缩计算密集），统计静态指令中的分支比例：
+本卷只规定 **U 模式可见**的指令与语义。M/S 模式、中断、异常向量、MMU/TLB 不在本卷范围
+（特权架构未实现；`ecall` 在本卷中只规定其编码，不规定陷入语义）。
 
-[%autowidth,options="header"]
-|===
-| 样本 | 文件 | 静态指令 | 条件分支 | 无条件跳转 | 调用/返回 | 分支类合计
-| libfdt | 9 | 7,411 | 594（8.0%） | 219（3.0%） | 342（4.6%） | 15.6%
-| zlib | 15 | 15,998 | 1,753（11.0%） | 616（3.9%） | 437（2.7%） | 17.5%
-| *合计* | 24 | *23,409* | *2,347（10.0%）* | 835（3.6%） | 779（3.3%） | *16.9%*
-|===
+=== 1.6 执行模型
 
-条件分支的目标距离分布：
+* 单线程顺序执行；`PC` 指向当前指令，顺序取下一条并 `PC += 4`。
+* 分支/跳转改变 `PC`（见 class 5、6）。
+* 没有标志寄存器：比较结果写入通用寄存器（0/1），条件选择读条件寄存器。
+
+== 2. 指令编码
+
+=== 2.1 编码空间
+
+| 项 | 规定 |
+|---|---|
+| 指令长度 | 32 位定长，4 字节对齐（不使用 16 位压缩） |
+| bit 0 | **长度位**：0 = 32 位标量；1 = 64 位扩展（预留） |
+| class | **bits[3:1]**（8 类） |
+| payload | bits[31:4]（28 位） |
+| 寄存器 | 6 位（r0–r63） |
+
+=== 2.2 类表
 
 [%autowidth,options="header"]
 |===
-| 距离 | ≤8 B | ≤16 B | ≤32 B | ≤64 B | ≤128 B | >128 B
-| 条数 | 101 | 148 | 259 | 329 | 425 | 1,085
-| 占条件分支 | 4.3% | 6.3% | 11.0% | 14.0% | 18.1% | 46.2%
+| class | 名称 | payload 28 位布局 | 指令数
+| 0 | R3 整数 | rd6, rs1 6, rs2 6, funct8, flags2 | 96
+| 1 | R3 浮点 | rd6, rs1 6, rs2 6, funct8, flags2(=fmt) | 146
+| 2 | ALU/CSEL | rd6, rs1 6, subop1 + 15 位 | 13
+| 3 | LOAD/STORE | rd6, rs1 6, funct4, imm12（按宽度缩放） | 13
+| 4 | SYSTEM | rd6, subop1 + 21 位 | 16
+| 5 | BRANCH | rs1 6, rs2 6, funct4, off12 | 14
+| 6 | JAL/JALR | rd6, subop1 + 21 位 | 2
+| 7 | 预留 | — | 0
 |===
 
-解读：
+=== 2.3 立即数与偏移范围
 
-* 条件分支约占静态指令的 10%，属于文献所述 15–22% 动态占比的合理静态对照。
-* 目标在 ±32 字节内（约 8 条指令的 if/else 块）的条件分支占 *21.6%*——这是 csel/cmov 的主要捕获对象。
-* RISC-V 编译器没有 csel，这些短分支只能保留成分支；RM 提供 csel/cmov 后，
-  保守估计可消除一到两成的条件分支，折合静态指令的 2–4%。
-* 其余长距离分支多是循环回边与错误处理，本来就不适合无分支化，属于分支预测器的领域。
+| 项 | 范围 | 说明 |
+|---|---|---|
+| BRANCH `off12` | ±8 KB | `off12 × 4` |
+| JAL `off21` | ±4 MB | `off21 × 4` |
+| JALR `imm15` | ±16 KB | 字节 |
+| LOAD/STORE `imm12` | lb ±2 KB、lh ±4 KB、lw/ld ±8 KB、ldp/stp ±16 KB | 按访问宽度缩放 |
+| I-ALU `imm11` | ±1 KB | 11 位有符号 |
+| CSR `csr12` | 4096 个 CSR | 12 位 |
+| `lu12i` | ±512 MB | `SExt(imm18) << 12` |
+| `auipc` | ±256 MB | `SExt(imm18) << 11` |
+| `cseli` `imm7` | 7 位 | 符号扩展 |
+| `csel/cmov` `cr4` | c0–c15 | 条件寄存器 |
 
-NOTE: 这是静态计数，未按执行频率加权；动态占比通常更高（循环体里的分支被执行多次），
-因此实际收益可能高于上述静态比例。样本为 24 个真实源文件，编译选项 -O2。
+=== 2.4 未分配编码
 
-== 2. 编程模型
+以下情况为 `UNDEFINED`：class 7；各 class 的保留 group / funct / subop；
+`bit0 = 1`（64 位扩展区）。各章列出当前已分配的 group / funct 取值，未列出的即为未分配。
 
-=== 2.1 通用寄存器
+== 3. class 0：R3 整数（96 条）
 
-[%autowidth,options="header"]
-|===
-| 寄存器 | 宽度 | 说明
-| r0–r63 | 64 | 通用寄存器；无恒零寄存器
-| c0–c15 | 64 | r0–r15 的别名（条件寄存器约定）
-| pc | 64 | 程序计数器，4 字节对齐
-|===
+=== 3.1 编码
 
-RM 不设恒零寄存器，换取 64 个全部可用的通用寄存器。需要零值时用一条立即数指令构造，
-与零比较使用 beqz / bnez / bltz 等专用分支。
+```
+ 31    27 26    21 20    15 14      7 6  5 4  3   1 0
++--------+--------+--------+---------+----+----+-----+---+
+|   rd   |  rs1   |  rs2   | funct8  |f2  |    class| 0 |
++--------+--------+--------+---------+----+----+-----+---+
+ 31    26 25    20 19    14 13      6 5  4 3   1 0
 
-=== 2.2 条件寄存器
+rd     : bits[31:26]
+rs1    : bits[25:20]
+rs2    : bits[19:14]
+funct8 : bits[13:6] = group3[7:5] | op5[4:0]
+flags2 : bits[5:4]（整数类保留，必须为 0）
+class  : bits[3:1] = 0
+```
 
-r0–r15 同时作为条件寄存器 c0–c15。这是*软件约定*，不是硬件状态：
+=== 3.2 Decode
 
-. 它们与其它寄存器完全等价，任何指令都能读写。
-. csel / cmov 带一个 4 位字段，指定读取 c0–c15 中的哪一个。
-. 条件判定：被读寄存器的*最低位为 1 视为真*。
+```
+integer d = UInt(word);
+if d[0] != 0 then UNDEFINED;                 // 64 位扩展区
+if d[3:1] != 0 then UNDEFINED;               // 不是 class 0
+integer rd  = d[31:26];
+integer rs1 = d[25:20];
+integer rs2 = d[19:14];
+integer funct8 = d[13:6];
+integer group = funct8[7:5];
+integer op    = funct8[4:0];
+if d[5:4] != 0 then UNDEFINED;               // flags2 保留
+```
 
-16 个条件寄存器带来调度自由度：编译器可以同时挂起 16 组比较结果，
-不会因为后续比较覆盖标志而被迫调整顺序。条件寄存器数量属于 ABI 实验项（见第 15 章）。
+=== 3.3 指令表
 
-=== 2.3 字节序
+说明：索引访存的汇编顺序是 `l?x rd, rs1, rs2`（地址 = rs1 + rs2）；
+**索引存储与 AMO/CAS 的值操作数在 rd**：`s?x rd, rs1, rs2` 把 `X[rd]` 存到 `X[rs1]+X[rs2]`；
+`amo* rd, rs2, (rs1)` 中 rd = 旧值（结果）、rs2 = 新值、rs1 = 地址。
 
-仅支持小端。多字节数据的低位字节在低地址。
-
-=== 2.4 数据宽度与扩展
-
-* 支持 8、16、32、64 位。
-* 加载按宽度取值并按指令符号性扩展到 64 位。
-* 带 w 后缀的运算指令对 32 位结果做*符号扩展*，与 C 的 int 语义一致。
-* 没有部分寄存器写：写寄存器的指令总是写满 64 位。
-
-=== 2.5 内存与对齐
-
-* 字节寻址，64 位地址空间。
-* 加载/存储支持字节、半字、字、双字。
-* 普通访存允许非对齐；实现可以硬件完成，也可以抛出精确异常后由软件仿真。
-* 原子操作与成对访存要求自然对齐（成对为 8 字节）。
-* 取指必须 4 字节对齐；64 位指令占两个连续的 4 字节字，跳转目标是第一个字。
-
-=== 2.6 特权级
-
-本卷只规定用户态与机器态可见行为。特权级、中断、异常向量、MMU 与 TLB 维护属于阶段二。
-
-=== 2.7 执行模型
-
-RM 的机器状态只有四样：64 个通用寄存器、64 个浮点寄存器加 fcsr、程序计数器、内存。
-除此之外没有条件码、没有隐藏的暂存器、没有乘除专用寄存器。
-
-每条指令的语义都属于下面三种形态之一，讲清形态就讲清了指令：
-
-[%autowidth,options="header"]
-|===
-| 形态 | 语义模板 | 例子
-| 寄存器运算 | r[rd] = f(r[rs1], r[rs2], imm) | add、slt、slli、csel、fadd
-| 访存 | addr = r[rs1] + imm；读或写 mem；可写 r[rd] | ld、sd、ldp、amo、cas
-| 控制流 | 判断条件；更新 pc；可写链接寄存器 | beq、bnez、b、bl、jirl、jr
-|===
-
-三条推论：
-
-. *没有隐式输入*：指令只读指令字里写明的寄存器。所以任意两条指令之间不需要为“标志”让路。
-. *没有隐式输出*：写寄存器就是写寄存器，不存在“顺带更新某位”的情况。
-. *可重排*：编译器与硬件只看数据依赖，不看程序顺序（访存顺序由 acquire/release/fence 显式约束）。
-
-异常按发生位置分四类：取指、译码（非法指令）、执行（对齐、除零不陷阱）、访存（地址异常）。
-本卷只要求异常是*精确*的：出错指令之前的效果保留，之后的不生效；细节见阶段二。
-
-内存序是弱序：普通加载与存储之间没有顺序保证；需要顺序时用 acquire 加载、release 存储、
-AMO 的 aq/rl 位或 fence 显式建立。
-
-== 3. 指令编码
-
-=== 3.1 标量 32 位与向量 64 位
-
-标量指令 32 位定长，最低 7 位是主操作码：
-
-[source]
-----
- 31                    7 6        0
-+----------------------+----------+
-|   格式相关字段（25 位）| major(7) |
-+----------------------+----------+
-----
-
-主操作码 0x78–0x7F 是*逃逸区*：取到这些值时，当前 32 位字是 64 位指令的前半部分，
-译码器继续取下一个 32 位字。该区域预留给向量与矩阵指令，本卷只保证预留不被标量占用。
-
-[source]
-----
- word0: [ 25 位 payload ][ major 0x78-0x7F ]
- word1: [ 32 位 payload ]
- 每个逃逸主操作码提供 2^57 种编码
-----
-
-=== 3.2 九种格式
+==== 整数 ALU（group 0）
 
 [%autowidth,options="header"]
 |===
-| 格式 | bit 31:26 | bit 25:20 | bit 19:14 | bit 13:8 | bit 7 | bit 6:0
-| R | rd | rs1 | rs2 | funct[6:0]（占 13:7） | — | major
-| I | rd | rs1 | imm12（占 19:8） | — | funct | major
-| U | rd | imm19（占 25:7） | — | — | — | major
-| MZ | rd | imm16（占 25:10） | sh（占 9:8） | — | funct | major
-| B2 | rs1 | rs2 | off13（占 19:7） | — | — | major
-| B1 | rs | off19（占 25:7） | — | — | — | major
-| J | off25（占 31:7） | — | — | — | — | major
-| BT | rs | bit（占 25:20） | off13（占 19:7） | — | — | major
-| P | rd | base | imm13（占 19:7） | — | — | major
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `add` | g0 / op 0x00 | `0x20928000` | `add r8, r9, r10` | X[d] = X[s1] + X[s2];
+| `sub` | g0 / op 0x01 | `0x20928040` | `sub r8, r9, r10` | X[d] = X[s1] - X[s2];
+| `and` | g0 / op 0x0A | `0x20928280` | `and r8, r9, r10` | X[d] = X[s1] & X[s2];
+| `or` | g0 / op 0x0B | `0x209282C0` | `or r8, r9, r10` | X[d] = X[s1] \| X[s2];
+| `xor` | g0 / op 0x0C | `0x20928300` | `xor r8, r9, r10` | X[d] = X[s1] ^ X[s2];
+| `nor` | g0 / op 0x0D | `0x20928340` | `nor r8, r9, r10` | X[d] = ~(X[s1] \| X[s2]);
+| `sll` | g0 / op 0x07 | `0x209281C0` | `sll r8, r9, r10` | X[d] = X[s1] << (X[s2] & 63);
+| `srl` | g0 / op 0x08 | `0x20928200` | `srl r8, r9, r10` | X[d] = X[s1] >> (X[s2] & 63);
+| `sra` | g0 / op 0x09 | `0x20928240` | `sra r8, r9, r10` | X[d] = SInt(X[s1]) >> (X[s2] & 63);
+| `slt` | g0 / op 0x0E | `0x20928380` | `slt r8, r9, r10` | X[d] = (SInt(X[s1]) < SInt(X[s2])) ? 1 : 0;
+| `sltu` | g0 / op 0x0F | `0x209283C0` | `sltu r8, r9, r10` | X[d] = (X[s1] < X[s2]) ? 1 : 0;
+| `mul` | g0 / op 0x02 | `0x20928080` | `mul r8, r9, r10` | X[d] = (X[s1] * X[s2])[63:0];
+| `mulh` | g0 / op 0x1A | `0x20928680` | `mulh r8, r9, r10` | X[d] = (SInt(X[s1]) * SInt(X[s2]))[127:64];
+| `mulhu` | g0 / op 0x1C | `0x20928700` | `mulhu r8, r9, r10` | X[d] = (X[s1] * X[s2])[127:64];
+| `mulhsu` | g0 / op 0x1B | `0x209286C0` | `mulhsu r8, r9, r10` | X[d] = (SInt(X[s1]) * X[s2])[127:64];
+| `div` | g0 / op 0x03 | `0x209280C0` | `div r8, r9, r10` | X[d] = DivS64(X[s1], X[s2]);      // 除零 → -1；溢出 → INT64_MIN
 |===
 
-* *R*：三寄存器加 7 位功能码；移位与位测试立即数把立即数放在 rs2 字段。
-* *I*：rd 为目的或数据源，rs1 为基址，imm12 为 12 位有符号立即数；funct 一位用于 acquire/release。
-* *U*：19 位立即数，用于 lu12i/auipc。
-* *MZ*：16 位立即数加 2 位移位，用于 movz/movk。
-* *B2*：两寄存器比较分支；jirl 也用此布局。
-* *B1*：单寄存器分支与 jr。
-* *J*：25 位偏移的无条件跳转与调用。
-* *BT*：位测试分支，bit 为 0–63 的位号。
-* *P*：成对访存，rd 与 rd+1 连续且 rd 必须为偶数；imm13 按 8 缩放。
-
-=== 3.3 分区
+==== 一元 / 无符号除余（group 2）
 
 [%autowidth,options="header"]
 |===
-| 区 | 主操作码 | 数量 | 用途 | 已用 | 空闲
-| R 区 | 0x00–0x2D | 46 | R 与 P 格式：整数、位操作、条件、索引访存、原子、成对访存、系统、浮点 | 26 | 20
-| I 区 | 0x2E–0x57 | 42 | I 格式：立即数算术、标量访存、CSR、浮点访存 | 36 | 6
-| 固定区 | 0x58–0x77 | 32 | B2、B1、J、BT、U、MZ：分支、跳转、位测试、常量 | 26 | 6
-| 逃逸区 | 0x78–0x7F | 8 | 64 位向量/矩阵指令前缀 | 0 | 8
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `divu` | g2 / op 0x07 | `0x209291C0` | `divu r8, r9, r10` | X[d] = DivU64(X[s1], X[s2]);      // 除零 → 0xFFFF…FFFF
 |===
 
-NOTE: 分区只是分配策略，不是硬解码约束。译码由 128 项格式表驱动，某区用尽时可从相邻空闲段借用（见 13.6 节）。
-
-
-=== 3.4 主操作码全表
+==== 整数 ALU（group 0）
 
 [%autowidth,options="header"]
 |===
-| 主操作码 | 分配
-| 0x00 | ALU3：32 条整数算术（add/sub/and/or/…/div/rem/32 位子字/移位立即数）
-| 0x01 | BITM：29 条位操作（clz/ctz/cpop/rev/min/max/…/bext/立即数形式）
-| 0x02 | UNARY：7 条单目（mv/neg/not/sltz/sgtz/seqz/snez）
-| 0x03 | CSEL：条件选择与条件移动（funct = cr\|inv\|op）
-| 0x04 | SYS：8 条系统指令（ecall/ebreak/wfi/fence/fence.i/pause/rdcycle/rdtime）
-| 0x05 | LOADX：7 条索引加载
-| 0x06 | STOREX：4 条索引存储
-| 0x07 | AMO：原子读改写（整数 9 种 × 2 宽度 × 4 序，浮点 2 种 × 2 格式 × 4 序）
-| 0x08 | CAS：比较交换（.w/.d，含 aq/rl）
-| 0x09 | LDP：成对加载（P 格式）
-| 0x0A | STP：成对存储（P 格式）
-| 0x0B–0x11 | 浮点算术 7 种格式：f32、f64、f16、bf16、e4m3、e5m2、ue5m3
-| 0x12–0x15 | 浮点 FMA 4 种格式：f32、f64、f16、bf16
-| 0x16 | 浮点比较（格式码编在 funct）
-| 0x17 | 浮点↔浮点转换
-| 0x18 | 整数↔浮点转换
-| 0x19 | 浮点搬移、分类、立即数
-| 0x1A–0x2D | *保留（20 个，供标量 R 格式扩展）*
-| 0x2E–0x34 | 立即数算术 7 条：addi、andi、ori、xori、slti、sltiu、addiw
-| 0x35–0x3B | 标量加载 7 条：lb、lbu、lh、lhu、lw、lwu、ld
-| 0x3C–0x3F | 标量存储 4 条：sb、sh、sw、sd
-| 0x40–0x45 | CSR 6 条：csrrw、csrrs、csrrc、csrrwi、csrrsi、csrrci
-| 0x46–0x49 | 浮点加载 4 条：flb8、flh、flw、fld
-| 0x4A–0x4D | 浮点存储 4 条：fsb8、fsh、fsw、fsd
-| 0x4E–0x51 | 浮点控制 4 条：frcsr、fscsr、frrm、frflags
-| 0x52–0x57 | *保留（6 个）*
-| 0x58–0x61 | B2 两寄存器分支 10 条：beq、bne、blt、bge、bltu、bgeu、bgt、ble、bgtu、bleu
-| 0x62–0x67 | B1 单寄存器分支 6 条：beqz、bnez、bltz、bgez、blez、bgtz
-| 0x68–0x6B | 跳转：b、bl、jirl、jr
-| 0x6C–0x6D | 位测试分支：tbz、tbnz
-| 0x6E–0x6F | 常量高位：lu12i、auipc
-| 0x70–0x71 | 常量块：movz、movk
-| 0x72–0x77 | *保留（6 个，供固定格式扩展）*
-| 0x78–0x7F | *64 位向量/矩阵逃逸（8 个前缀）*
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `rem` | g0 / op 0x04 | `0x20928100` | `rem r8, r9, r10` | X[d] = RemS64(X[s1], X[s2]);      // 除零 → X[s1]；溢出 → 0
 |===
 
-=== 3.5 立即数范围
+==== 一元 / 无符号除余（group 2）
 
 [%autowidth,options="header"]
 |===
-| 字段 | 位数 | 符号 | 范围 | 用于
-| imm12 | 12 | 有符号 | -2048 … 2047 | 立即数算术、加载/存储偏移
-| imm12 | 12 | 无符号 | 0 … 4095 | CSR 编号
-| imm13 | 13 | 有符号 | -4096 … 4095（×8） | 成对访存，±32 KB
-| imm16 | 16 | 无符号 | 0 … 65535 | movz / movk
-| imm19 | 19 | 无符号 | 0 … 524287（×2^12） | lu12i / auipc，±1 GB
-| off13 | 13 | 有符号 | -4096 … 4095（×4） | 条件分支、jirl、tbz，±16 KB
-| off19 | 19 | 有符号 | -262144 … 262143（×4） | 单寄存器分支、jr，±1 MB
-| off25 | 25 | 有符号 | -16777216 … 16777215（×4） | b、bl，±64 MB
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `remu` | g2 / op 0x08 | `0x20929200` | `remu r8, r9, r10` | X[d] = RemU64(X[s1], X[s2]);      // 除零 → X[s1]
 |===
 
-=== 3.6 逃逸区：64 位指令的编码空间（预留）
-
-逃逸区有 8 个主操作码（0x78–0x7F），每个对应一条 64 位指令：两个连续的 32 位字，
-第一个字的低 7 位是逃逸主操作码。
-
-容量：每个前缀 2^57 种编码，8 个前缀合计 2^60 ≈ 1.15 × 10^18。
-
-本卷只规定*预留*这件事：
-
-. 标量指令不得占用 0x78–0x7F；
-. 64 位指令的第一个字必须在 4 字节对齐地址上，且低 7 位落在 0x78–0x7F；
-. 分支与跳转的目标必须指向第一个字；
-. 只实现标量的核可以把 0x78–0x7F 一律按非法指令处理。
-
-具体的字段划分、操作码分配与语义由向量/矩阵规范另行定义，本卷不做任何假设。
-
-=== 3.7 编码示例
+==== 整数 ALU（group 0）
 
 [%autowidth,options="header"]
 |===
-| 汇编 | 格式 | 编码
-| add r8, r9, r10 | R | 0x20928000
-| csel r8, r9, r10, c1 | R | 0x20928403
-| ld r8, 16(r9) | I | 0x20901035
-| sd r10, 16(r9) | I | 0x2890103f
-| ldp r44, 0(sp) | P | 0xb1000009
-| stp r44, 16(sp) | P | 0xb100010a
-| beq r8, r9, +16 | B2 | 0x20900258
-| bnez r8, +16 | B1 | 0x20000263
-| b +0x100 | J | 0x00002068
-| jr ra, 0 | B1 | 0x4000006b
-| tbz r8, 5, +16 | BT | 0x2050026c
-| lu12i r8, 0x12345 | U | 0x2091a2ee
-| movz r8, 0xbeef, lsl16 | MZ | 0x22fbbd70
-| fadd.d f8, f9, f10 | R | 0x2092800c
-| fcvt.w.d r8, f9 | R | 0x20903118
-| amoadd.d r8, r9, (r10) | R | 0x20a24007
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `addw` | g0 / op 0x10 | `0x20928400` | `addw r8, r9, r10` | X[d] = SExt32(X[s1] + X[s2]);
+| `subw` | g0 / op 0x11 | `0x20928440` | `subw r8, r9, r10` | X[d] = SExt32(X[s1] - X[s2]);
+| `sllw` | g0 / op 0x12 | `0x20928480` | `sllw r8, r9, r10` | X[d] = SExt32(X[s1] << (X[s2] & 31));
+| `srlw` | g0 / op 0x13 | `0x209284C0` | `srlw r8, r9, r10` | X[d] = SExt32((X[s1] & 0xFFFFFFFF) >> (X[s2] & 31));
+| `sraw` | g0 / op 0x14 | `0x20928500` | `sraw r8, r9, r10` | X[d] = SExt32(SInt32(X[s1]) >> (X[s2] & 31));
+| `mulw` | g0 / op 0x15 | `0x20928540` | `mulw r8, r9, r10` | X[d] = SExt32(X[s1] * X[s2]);
+| `divw` | g0 / op 0x16 | `0x20928580` | `divw r8, r9, r10` | X[d] = SExt32(DivS32(X[s1], X[s2]));
+| `divuw` | g0 / op 0x17 | `0x209285C0` | `divuw r8, r9, r10` | X[d] = SExt32(DivU32(X[s1], X[s2]));
+| `remw` | g0 / op 0x18 | `0x20928600` | `remw r8, r9, r10` | X[d] = SExt32(RemS32(X[s1], X[s2]));
+| `remuw` | g0 / op 0x19 | `0x20928640` | `remuw r8, r9, r10` | X[d] = SExt32(RemU32(X[s1], X[s2]));
 |===
 
-=== 3.8 语义书写约定
-
-本手册用下面的记号描述指令语义，规则本身很短：
+==== 位操作（group 1）
 
 [%autowidth,options="header"]
 |===
-| 记号 | 含义
-| r[n] | 通用寄存器 n 的 64 位内容
-| f[n] | 浮点寄存器 n 的位模式
-| rd / rs1 / rs2 | 指令字段指定的寄存器编号
-| imm | 指令里的立即数，按格式规定做符号或零扩展
-| memN[a] | 从地址 a 起读 N 位（8/16/32/64），小端
-| sx(x, n) / zx(x, n) | 把 x 按 n 位符号扩展 / 零扩展到 64 位
-| pc | 程序计数器
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `clz` | g1 / op 0x00 | `0x20900800` | `clz r8, r9` | X[d] = (X[s1] == 0) ? 64 : CLZ64(X[s1]);
+| `ctz` | g1 / op 0x01 | `0x20900840` | `ctz r8, r9` | X[d] = (X[s1] == 0) ? 64 : CTZ64(X[s1]);
+| `cpop` | g1 / op 0x02 | `0x20900880` | `cpop r8, r9` | X[d] = POPCNT64(X[s1]);
+| `rev8` | g1 / op 0x03 | `0x209008C0` | `rev8 r8, r9` | X[d] = BSWAP64(X[s1]);              // 8 字节逆序
+| `rev16` | g1 / op 0x04 | `0x20900900` | `rev16 r8, r9` | X[d] = {X[s1][15:0], X[s1][31:16], X[s1][47:32], X[s1][63:48]};  // 4 个 16 位半字逆序
+| `rol` | g1 / op 0x05 | `0x20928940` | `rol r8, r9, r10` | X[d] = ROL64(X[s1], X[s2] & 63);
+| `ror` | g1 / op 0x06 | `0x20928980` | `ror r8, r9, r10` | X[d] = ROR64(X[s1], X[s2] & 63);
+| `andn` | g1 / op 0x07 | `0x209289C0` | `andn r8, r9, r10` | X[d] = X[s1] & ~X[s2];
+| `orn` | g1 / op 0x08 | `0x20928A00` | `orn r8, r9, r10` | X[d] = X[s1] \| ~X[s2];
+| `xnor` | g1 / op 0x09 | `0x20928A40` | `xnor r8, r9, r10` | X[d] = ~(X[s1] ^ X[s2]);
 |===
 
-五条通用规则，覆盖所有指令：
-
-. *运算都是模 2^64*：加减乘溢出直接截断，不产生异常。
-. *移位量取低 6 位*（32 位运算取低 5 位）。
-. *带 w 后缀的运算结果按 32 位符号扩展*；其它结果写满 64 位。
-. *比较类指令写 0 或 1*，可以直接存进条件寄存器 c0–c15。
-. *条件指令读最低位*：r[cr] & 1 为 1 表示真。
-
-按这个约定，常见指令可以一行写完：
-
-[source]
-----
-add   r[rd] = r[rs1] + r[rs2]
-slt   r[rd] = (r[rs1] < r[rs2]) ? 1 : 0        // 有符号
-slli  r[rd] = r[rs1] << (imm & 63)
-addw  r[rd] = sx((r[rs1] + r[rs2]) & 0xffffffff, 32)
-div   r[rd] = (r[rs2] == 0) ? -1 : r[rs1] / r[rs2]   // 不陷阱
-csel  r[rd] = ((r[cr] ^ inv) & 1) ? r[rs1] : r[rs2]
-ld    r[rd] = mem64[r[rs1] + sx(imm12, 12)]
-sd    mem64[r[rs1] + sx(imm12, 12)] = r[rs2]
-beq   pc = (r[rs1] == r[rs2]) ? pc + sx(off13, 13) * 4 : pc + 4
-bl    r[ra] = pc + 4 ; pc = pc + sx(off25, 25) * 4
-----
-
-浮点按 IEEE 754 的运算定义，差别只有两条：舍入模式来自指令里的 rm 字段（或 fcsr.frm），
-比较结果写通用寄存器而不是标志。
-
-=== 3.9 64 位指令的取指与跳转约束
-
-64 位指令占两个连续的 32 位字，规则如下：
-
-. 起始地址只需 *4 字节对齐*，与标量指令相同；实现必须能跨 8 字节边界取指。
-. 分支与跳转的目标必须指向*第一个字*。落在第二个字上的目标属于编程错误，行为未定义；
-  编译器与链接器负责保证，汇编器对落在字中间的标签给出警告。
-. 只实现标量的核可以只检查主操作码：0x78–0x7F 一律按非法指令处理，其余按 32 位标量译码。
-. 可选简化：实现可以把“64 位指令必须 8 字节对齐”作为约束，从而用地址低位直接校验；
-  这属于实现选择，不影响指令集语义。
-
-== 4. 整数运算
-
-=== 4.1 三寄存器算术逻辑（major 0x00）
+==== 整数 ALU（group 0）
 
 [%autowidth,options="header"]
 |===
-| 助记符 | funct | 语义 | 示例编码
-| add | 0x0 | rd = rs1 + rs2 | 0x20928000
-| sub | 0x1 | rd = rs1 - rs2 | 0x20928080
-| and | 0x2 | rd = rs1 & rs2 | 0x20928100
-| or | 0x3 | rd = rs1 \| rs2 | 0x20928180
-| xor | 0x4 | rd = rs1 ^ rs2 | 0x20928200
-| nor | 0x5 | rd = ~(rs1 \| rs2) | 0x20928280
-| sll | 0x6 | rd = rs1 << (rs2 & 63) | 0x20928300
-| srl | 0x7 | rd = rs1 >> (rs2 & 63) | 0x20928380
-| sra | 0x8 | 算术右移 | 0x20928400
-| slt | 0x9 | 有符号 rs1 < rs2 ? 1 : 0 | 0x20928480
-| sltu | 0xa | 无符号 rs1 < rs2 ? 1 : 0 | 0x20928500
-| mul | 0xb | 乘积低 64 位 | 0x20928580
-| mulh | 0xc | 有符号乘积高 64 位 | 0x20928600
-| mulhu | 0xd | 无符号乘积高 64 位 | 0x20928680
-| mulhsu | 0xe | 混合乘积高 64 位 | 0x20928700
-| div | 0xf | 有符号商 | 0x20928780
-| divu | 0x10 | 无符号商 | 0x20928800
-| rem | 0x11 | 有符号余数 | 0x20928880
-| remu | 0x12 | 无符号余数 | 0x20928900
-| addw | 0x13 | 符号扩展(32 位和) | 0x20928980
-| subw | 0x14 | 符号扩展(32 位差) | 0x20928a00
-| sllw | 0x15 | 32 位左移，符号扩展 | 0x20928a80
-| srlw | 0x16 | 32 位右移，符号扩展 | 0x20928b00
-| sraw | 0x17 | 32 位算术右移 | 0x20928b80
-| mulw | 0x18 | 32 位乘积 | 0x20928c00
-| divw | 0x19 | 32 位商 | 0x20928c80
-| divuw | 0x1a | 32 位无符号商 | 0x20928d00
-| remw | 0x1b | 32 位余数 | 0x20928d80
-| remuw | 0x1c | 32 位无符号余数 | 0x20928e00
-| slli | 0x1d | rd = rs1 << shamt | 0x20928e80
-| srli | 0x1e | rd = rs1 >> shamt | 0x20928f00
-| srai | 0x1f | 算术右移 shamt | 0x20928f80
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `min` | g0 / op 0x05 | `0x20928140` | `min r8, r9, r10` | X[d] = (SInt(X[s1]) < SInt(X[s2])) ? X[s1] : X[s2];
+| `max` | g0 / op 0x06 | `0x20928180` | `max r8, r9, r10` | X[d] = (SInt(X[s1]) > SInt(X[s2])) ? X[s1] : X[s2];
+| `minu` | g0 / op 0x1D | `0x20928740` | `minu r8, r9, r10` | X[d] = (X[s1] < X[s2]) ? X[s1] : X[s2];
+| `maxu` | g0 / op 0x1E | `0x20928780` | `maxu r8, r9, r10` | X[d] = (X[s1] > X[s2]) ? X[s1] : X[s2];
 |===
 
-NOTE: slli / srli / srai 的移位量放在 rs2 字段，取低 6 位。乘除高位用 mulh/mulhu/mulhsu 三条独立指令，
-不需要寄存器对。除零不陷阱：商为全 1、余数为被除数。
-
-=== 4.2 立即数算术（major 0x2E–0x34）
+==== 位操作（group 1）
 
 [%autowidth,options="header"]
 |===
-| 助记符 | funct | 语义 | 示例编码
-| addi | 0x0 | 加立即数 | 0x209ff82e
-| andi | 0x0 | 与立即数 | 0x209ff82f
-| ori | 0x0 | 或立即数 | 0x209ff830
-| xori | 0x0 | 异或立即数 | 0x209ff831
-| slti | 0x0 | 有符号比较立即数 | 0x209ff832
-| sltiu | 0x0 | 无符号比较立即数 | 0x209ff833
-| addiw | 0x0 | 32 位加立即数 | 0x209ff834
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `sext.b` | g1 / op 0x0A | `0x20900A80` | `sext.b r8, r9` | X[d] = SExt8(X[s1]);
+| `sext.h` | g1 / op 0x0B | `0x20900AC0` | `sext.h r8, r9` | X[d] = SExt16(X[s1]);
+| `zext.b` | g1 / op 0x0C | `0x20900B00` | `zext.b r8, r9` | X[d] = X[s1] & 0xFF;
+| `zext.h` | g1 / op 0x0D | `0x20900B40` | `zext.h r8, r9` | X[d] = X[s1] & 0xFFFF;
+| `orc.b` | g1 / op 0x0E | `0x20900B80` | `orc.b r8, r9` | X[d] = 按字节: (X[s1][8i+7:8i] != 0) ? 0xFF : 0x00;
+| `pack` | g1 / op 0x0F | `0x20928BC0` | `pack r8, r9, r10` | X[d] = (X[s1][15:0] << 16) \| X[s2][15:0];
+| `packh` | g1 / op 0x10 | `0x20928C00` | `packh r8, r9, r10` | X[d] = (X[s1][7:0] << 8) \| X[s2][7:0];
+| `bset` | g1 / op 0x15 | `0x20928D40` | `bset r8, r9, r10` | X[d] = X[s1] \|  (1 << (X[s2] & 63));
+| `bclr` | g1 / op 0x11 | `0x20928C40` | `bclr r8, r9, r10` | X[d] = X[s1] & ~(1 << (X[s2] & 63));
+| `binv` | g1 / op 0x13 | `0x20928CC0` | `binv r8, r9, r10` | X[d] = X[s1] ^  (1 << (X[s2] & 63));
+| `bext` | g1 / op 0x17 | `0x20928DC0` | `bext r8, r9, r10` | X[d] = (X[s1] >> (X[s2] & 63)) & 1;
+| `bseti` | g1 / op 0x16 | `0x20910D80` | `bseti r8, r9, 4` | X[d] = X[s1] \|  (1 << imm6);         // imm6 = rs2 字段
+| `bclri` | g1 / op 0x12 | `0x20910C80` | `bclri r8, r9, 4` | X[d] = X[s1] & ~(1 << imm6);
+| `binvi` | g1 / op 0x14 | `0x20910D00` | `binvi r8, r9, 4` | X[d] = X[s1] ^  (1 << imm6);
+| `bexti` | g1 / op 0x18 | `0x20910E00` | `bexti r8, r9, 4` | X[d] = (X[s1] >> imm6) & 1;
 |===
 
-=== 4.3 单目运算（major 0x02）
-
-[%autowidth,options="header"]
-|===
-| 助记符 | funct | 语义 | 示例编码
-| mv | 0x0 | rd = rs1 | 0x20928002
-| neg | 0x1 | rd = -rs1 | 0x20928082
-| not | 0x2 | rd = ~rs1 | 0x20928102
-| sltz | 0x3 | rs1 < 0 | 0x20928182
-| sgtz | 0x4 | rs1 > 0 | 0x20928202
-| seqz | 0x5 | rs1 == 0 | 0x20928282
-| snez | 0x6 | rs1 != 0 | 0x20928302
-|===
-
-RM 没有恒零寄存器，因此把与零比较、取负、取反做成独立指令，比用 slt/addi 拼接省一条。
-
-== 5. 位操作（major 0x01）
+==== 一元 / 无符号除余（group 2）
 
 [%autowidth,options="header"]
 |===
-| 助记符 | funct | 语义 | 示例编码
-| clz | 0x0 | 前导零 | 0x20928001
-| ctz | 0x1 | 尾随零 | 0x20928081
-| cpop | 0x2 | 置位数 | 0x20928101
-| rev8 | 0x3 | 字节序翻转 | 0x20928181
-| rev16 | 0x4 | 16 位内字节翻转 | 0x20928201
-| rol | 0x5 | 循环左移 | 0x20928281
-| ror | 0x6 | 循环右移 | 0x20928301
-| andn | 0x7 | rs1 & ~rs2 | 0x20928381
-| orn | 0x8 | rs1 \| ~rs2 | 0x20928401
-| xnor | 0x9 | ~(rs1 ^ rs2) | 0x20928481
-| min | 0xa | 有符号取小 | 0x20928501
-| max | 0xb | 有符号取大 | 0x20928581
-| minu | 0xc | 无符号取小 | 0x20928601
-| maxu | 0xd | 无符号取大 | 0x20928681
-| sext.b | 0xe | 符号扩展低 8 位 | 0x20928701
-| sext.h | 0xf | 符号扩展低 16 位 | 0x20928781
-| zext.b | 0x10 | 零扩展低 8 位 | 0x20928801
-| zext.h | 0x11 | 零扩展低 16 位 | 0x20928881
-| orc.b | 0x12 | 字节非零归约 | 0x20928901
-| pack | 0x13 | 低半字打包 | 0x20928981
-| packh | 0x14 | 高低半字打包 | 0x20928a01
-| bset | 0x15 | 置位 | 0x20928a81
-| bclr | 0x16 | 清位 | 0x20928b01
-| binv | 0x17 | 翻转位 | 0x20928b81
-| bext | 0x18 | 取位 | 0x20928c01
-| bseti | 0x19 | 置位（立即数） | 0x20928c81
-| bclri | 0x1a | 清位（立即数） | 0x20928d01
-| binvi | 0x1b | 翻转位（立即数） | 0x20928d81
-| bexti | 0x1c | 取位（立即数） | 0x20928e01
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `mv` | g2 / op 0x00 | `0x20901000` | `mv r8, r9` | X[d] = X[s1];
+| `neg` | g2 / op 0x01 | `0x20901040` | `neg r8, r9` | X[d] = -X[s1];
+| `not` | g2 / op 0x02 | `0x20901080` | `not r8, r9` | X[d] = ~X[s1];
+| `sltz` | g2 / op 0x03 | `0x209010C0` | `sltz r8, r9` | X[d] = (SInt(X[s1]) < 0) ? 1 : 0;
+| `sgtz` | g2 / op 0x04 | `0x20901100` | `sgtz r8, r9` | X[d] = (SInt(X[s1]) > 0) ? 1 : 0;
+| `seqz` | g2 / op 0x05 | `0x20901140` | `seqz r8, r9` | X[d] = (X[s1] == 0) ? 1 : 0;
+| `snez` | g2 / op 0x06 | `0x20901180` | `snez r8, r9` | X[d] = (X[s1] != 0) ? 1 : 0;
 |===
 
-这组指令覆盖 Linux 内核的 bitmap/find_first_bit/hweight、libc 的 strlen/strcmp/memchr，以及密码学常用操作。
-
-== 6. 条件执行
-
-=== 6.1 机制
-
-条件执行由两部分组成：比较写通用寄存器，条件选择/移动从 c0–c15 读取条件。
-没有隐式状态，比较与消费者之间可以插入任意指令。
-
-=== 6.2 csel 与 cmov（major 0x03）
-
-[source]
-----
-csel  rd, rs1, rs2, cr     // rd = (c[cr] ^ inv) ? rs1 : rs2
-cmov  rd, rs1, cr          // 条件为真时 rd = rs1，否则不变
-funct[6:0] = cr[6:3] | inv[2] | op[1:0]
-----
+==== 索引访存（group 3）
 
 [%autowidth,options="header"]
 |===
-| 字段 | 位 | 含义
-| cr | 6:3 | 条件寄存器编号 0–15，直接对应 r0–r15
-| inv | 2 | 1 表示条件取反
-| op | 1:0 | 0 = csel，1 = cmov，2–3 保留
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `lbx` | g3 / op 0x00 | `0x20929800` | `lbx r8, r9, r10` | X[d] = SExt8(MEM8[X[s1] + X[s2]]);
+| `lbux` | g3 / op 0x01 | `0x20929840` | `lbux r8, r9, r10` | X[d] = ZExt8(MEM8[X[s1] + X[s2]]);
+| `lhx` | g3 / op 0x02 | `0x20929880` | `lhx r8, r9, r10` | X[d] = SExt16(MEM16[X[s1] + X[s2]]);
+| `lhux` | g3 / op 0x03 | `0x209298C0` | `lhux r8, r9, r10` | X[d] = ZExt16(MEM16[X[s1] + X[s2]]);
+| `lwx` | g3 / op 0x04 | `0x20929900` | `lwx r8, r9, r10` | X[d] = SExt32(MEM32[X[s1] + X[s2]]);
+| `lwux` | g3 / op 0x05 | `0x20929940` | `lwux r8, r9, r10` | X[d] = ZExt32(MEM32[X[s1] + X[s2]]);
+| `ldx` | g3 / op 0x06 | `0x20929980` | `ldx r8, r9, r10` | X[d] = MEM64[X[s1] + X[s2]];
+| `sbx` | g3 / op 0x07 | `0x289219C0` | `sbx r10, r9, r8` | MEM8[X[s1] + X[s2]]  = X[d][7:0];
+| `shx` | g3 / op 0x08 | `0x28921A00` | `shx r10, r9, r8` | MEM16[X[s1] + X[s2]] = X[d][15:0];
+| `swx` | g3 / op 0x09 | `0x28921A40` | `swx r10, r9, r8` | MEM32[X[s1] + X[s2]] = X[d][31:0];
+| `sdx` | g3 / op 0x0A | `0x28921A80` | `sdx r10, r9, r8` | MEM64[X[s1] + X[s2]] = X[d];
 |===
 
-16 个条件寄存器 × 2 取反 × 2 操作 = 64 个编码，op 的另外两个值（2–3）保留。
-csel 读三个通用寄存器，是全 ISA 唯一的三读指令。
-
-NOTE: ARM 的 CSINC/CSNEG（选择 + 加一 / 取负）只节省指令、不减少分支，
-与本 ISA"节省分支及其代价"的目标不一致，因此暂不加入；op=2–3 保留给将来有实测需求时使用。
-
-同理，CCMP（条件比较）也暂不加入。它在 ARM 这类以标志位为条件的 ISA 上确实能把
-`a<0 && b<0` 的两条短路分支合成一条；但 RM 的条件存在普通寄存器里，
-`slt c1；slt c2；and c3,c1,c2` 已经能把任意多个条件合成一次分支，
-CCMP 在这里只剩"少一条指令"的作用，不改变分支数。
-
-
-
-=== 6.3 cseli：带立即数的条件选择（major 0x52）
-
-[source]
-----
-cseli rd, rs1, imm8, cr    // rd = c[cr] ? rs1 : sx(imm8, 8)
-imm12 字段 = cr[11:8] | imm8[7:0]（有符号，-128 … 127）
-----
-
-动机是补上"没有硬连线零寄存器"的短板：`x = c ? v : 0` 这种写法在 C 里很多，
-没有 cseli 时要先 `lu12i` 造一个零再 csel，两条指令；有 cseli 后一条。
-更大的常数（超出 8 位）仍由 movz / lu12i 先物化，再走 csel。
-
-=== 6.4 跳转消除的典型模式
+==== AMO / CAS（group 4）
 
 [%autowidth,options="header"]
 |===
-| 源码 | 汇编 | 分支数
-| x = c ? a : b | slt c0, …；csel rd, a, b, c0 | 0
-| min(a,b) / max(a,b) | slt c0；csel rd, a, b, c0 | 0
-| abs(x) | slt c0, x, zero；csel rd, x, -x, c0 | 0
-| if (a<b && c<d) | slt c0；slt c1；and c0, c0, c1；bnez c0, L | 1
-| if (a<b \|\| c<d) | slt c0；slt c1；or c0, c0, c1；bnez c0, L | 1
-| if (x >= 0) y = x; else y = -x; | slt c0；csel y, x, -x, c0 | 0
-| x = c ? a : 0 | slt c0；cseli rd, a, 0, c0 | 0
+| 助记符 | group/op | 示例编码 | 汇编示例 | 操作
+| `amoadd.d` | g4 / op 0x00 | `0x20A26000` | `amoadd.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = old + X[s2]; X[d] = old;
+| `amoadd.w` | g4 / op 0x01 | `0x20A26040` | `amoadd.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = old + X[s2][31:0]; X[d] = SExt32(old);
+| `amoswap.d` | g4 / op 0x02 | `0x20A26080` | `amoswap.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = X[s2]; X[d] = old;
+| `amoswap.w` | g4 / op 0x03 | `0x20A260C0` | `amoswap.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = X[s2][31:0]; X[d] = SExt32(old);
+| `amoand.d` | g4 / op 0x04 | `0x20A26100` | `amoand.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = old & X[s2]; X[d] = old;
+| `amoand.w` | g4 / op 0x05 | `0x20A26140` | `amoand.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = old & X[s2][31:0]; X[d] = SExt32(old);
+| `amoor.d` | g4 / op 0x06 | `0x20A26180` | `amoor.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = old \| X[s2]; X[d] = old;
+| `amoor.w` | g4 / op 0x07 | `0x20A261C0` | `amoor.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = old \| X[s2][31:0]; X[d] = SExt32(old);
+| `amoxor.d` | g4 / op 0x08 | `0x20A26200` | `amoxor.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = old ^ X[s2]; X[d] = old;
+| `amoxor.w` | g4 / op 0x09 | `0x20A26240` | `amoxor.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = old ^ X[s2][31:0]; X[d] = SExt32(old);
+| `amomin.d` | g4 / op 0x0A | `0x20A26280` | `amomin.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = (SInt(old) < SInt(X[s2])) ? old : X[s2]; X[d] = old;
+| `amomin.w` | g4 / op 0x0B | `0x20A262C0` | `amomin.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = (SInt32(old) < SInt32(X[s2])) ? old : X[s2][31:0]; X[d] = SExt32(old);
+| `amomax.d` | g4 / op 0x0C | `0x20A26300` | `amomax.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = (SInt(old) > SInt(X[s2])) ? old : X[s2]; X[d] = old;
+| `amomax.w` | g4 / op 0x0D | `0x20A26340` | `amomax.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = (SInt32(old) > SInt32(X[s2])) ? old : X[s2][31:0]; X[d] = SExt32(old);
+| `amominu.d` | g4 / op 0x0E | `0x20A26380` | `amominu.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = (old < X[s2]) ? old : X[s2]; X[d] = old;
+| `amominu.w` | g4 / op 0x0F | `0x20A263C0` | `amominu.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = (old < X[s2][31:0]) ? old : X[s2][31:0]; X[d] = SExt32(old);
+| `amomaxu.d` | g4 / op 0x10 | `0x20A26400` | `amomaxu.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = (old > X[s2]) ? old : X[s2]; X[d] = old;
+| `amomaxu.w` | g4 / op 0x11 | `0x20A26440` | `amomaxu.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = (old > X[s2][31:0]) ? old : X[s2][31:0]; X[d] = SExt32(old);
+| `cas.d` | g4 / op 0x12 | `0x20A26480` | `cas.d r8, r9, (r10)` | old = MEM64[X[s1]]; if old == X[d] then MEM64[X[s1]] = X[s2]; X[d] = old;
+| `cas.w` | g4 / op 0x13 | `0x20A264C0` | `cas.w r8, r9, (r10)` | old = MEM32[X[s1]]; if old == X[d][31:0] then MEM32[X[s1]] = X[s2][31:0]; X[d] = SExt32(old);
 |===
 
-对比：同样的代码在只看 NZCV 的 ISA 上，一条比较只能被紧邻的条件指令使用；
-在只看条件码的 ISA 上，&&/|| 需要 CCMP 之类的技巧。RM 用普通 and/or 组合条件寄存器即可。
+flags2 保留（当前必须为 0）；预留 group 5–7 及未列出的 op 为 `UNDEFINED`。
 
-NOTE: *布尔条件算术化是编译器的硬性要求*。条件寄存器就是普通通用寄存器，所以
-`&&` 用 and、`||` 用 or、取反用 xori 0,1 组合，多个条件可以合并成一次分支。
-这是本 ISA 在 csel 之外第二个减少分支的手段，不需要任何新指令。
+== 4. class 1：R3 浮点（146 条）
 
-== 7. 分支与跳转
+=== 4.1 编码
 
-=== 7.1 条件分支（B2，major 0x58–0x61）
+```
+ 31    27 26    21 20    15 14      7 6  5 4  3   1 0
++--------+--------+--------+---------+----+----+-----+---+
+|   rd   |  rs1   |  rs2   | funct8  |fmt |    class| 0 |
++--------+--------+--------+---------+----+----+-----+---+
+ 31    26 25    20 19    14 13      6 5  4 3   1 0
 
-[%autowidth,options="header"]
-|===
-| 助记符 | funct | 语义 | 示例编码
-| beq | — | 相等，直接比较两寄存器，±16KB | 0x20900258
-| bne | — | 不等，直接比较两寄存器，±16KB | 0x20900259
-| blt | — | 有符号小于，直接比较两寄存器，±16KB | 0x2090025a
-| bge | — | 有符号大于等于，直接比较两寄存器，±16KB | 0x2090025b
-| bltu | — | 无符号小于，直接比较两寄存器，±16KB | 0x2090025c
-| bgeu | — | 无符号大于等于，直接比较两寄存器，±16KB | 0x2090025d
-| bgt | — | 有符号大于，直接比较两寄存器，±16KB | 0x2090025e
-| ble | — | 有符号小于等于，直接比较两寄存器，±16KB | 0x2090025f
-| bgtu | — | 无符号大于，直接比较两寄存器，±16KB | 0x20900260
-| bleu | — | 无符号小于等于，直接比较两寄存器，±16KB | 0x20900261
-| beqz | — | 等于零，±1MB | 0x20000262
-| bnez | — | 不等于零，±1MB | 0x20000263
-| bltz | — | 小于零，±1MB | 0x20000264
-| bgez | — | 大于等于零，±1MB | 0x20000265
-| blez | — | 小于等于零，±1MB | 0x20000266
-| bgtz | — | 大于零，±1MB | 0x20000267
-|===
+funct8 : bits[13:6] = group2[7:6] | op6[5:0]
+fmt    : bits[5:4]（flags2 的浮点含义）
+class  : bits[3:1] = 1
+```
 
-=== 7.2 单寄存器分支与跳转（B1 / J）
+浮点格式编号 `fmt`：0 = s(f32)、1 = d(f64)、2 = h(f16)、3 = bf(bf16)。
 
-[%autowidth,options="header"]
-|===
-| 助记符 | major | 格式 | 语义 | 范围
-| beqz / bnez / bltz / bgez / blez / bgtz | 0x62–0x67 | B1 | 与零比较后跳转 | ±1 MB
-| b | 0x68 | J | 无条件跳转 | ±64 MB
-| bl | 0x69 | J | 调用，隐式 ra | ±64 MB
-| jirl | 0x6A | B2 | 间接调用/跳转，显式 rd | ±16 KB
-| jr | 0x6B | B1 | 间接跳转，无链接（返回用 jr ra, 0） | ±1 MB
-| ret | 0x72 | B1 | 专用返回：PC = ra（r16） | —
-|===
+=== 4.2 Decode
 
-=== 7.3 位测试分支（BT，major 0x6C–0x6D）
+```
+integer d = UInt(word);
+if d[0] != 0 or d[3:1] != 1 then UNDEFINED;
+integer rd  = d[31:26];
+integer rs1 = d[25:20];
+integer rs2 = d[19:14];
+integer funct8 = d[13:6];
+integer group = funct8[7:6];
+integer op    = funct8[5:0];
+integer fmt   = d[5:4];
+```
 
-[%autowidth,options="header"]
-|===
-| 助记符 | funct | 语义 | 示例编码
-| tbz | — | 第 bit 位为 0 则跳转 | 0x2050026c
-| tbnz | — | 第 bit 位为 1 则跳转 | 0x2050026d
-|===
+=== 4.3 指令表
 
-用于内核页标志、锁状态、对齐检查等单比特判断，一条顶两条（andi + bnez）。
+统一寄存器文件：浮点操作数和结果都用 GPR（`X[d]`），格式由 `fmt` 与助记符后缀决定。
 
-NOTE: ret 是"jr ra, 0"的专用编码。单独给一个主操作码的理由是让返回地址栈（RAS）的识别不必
-依赖译码特殊情形，也让编译器的结尾指令序列固定下来。语义与 jr ra, 0 完全等价。
-
-== 8. 访存与同步
-
-=== 8.1 标量加载与存储（I 格式，major 0x35–0x3F）
+==== 浮点算术（group 0）
 
 [%autowidth,options="header"]
 |===
-| 助记符 | funct | 语义 | 示例编码
-| lb | 0x0 | 符号扩展字节，地址 = rs1 + imm12 | 0x20901035
-| lbu | 0x0 | 零扩展字节，地址 = rs1 + imm12 | 0x20901036
-| lh | 0x0 | 符号扩展半字，地址 = rs1 + imm12 | 0x20901037
-| lhu | 0x0 | 零扩展半字，地址 = rs1 + imm12 | 0x20901038
-| lw | 0x0 | 符号扩展字，地址 = rs1 + imm12 | 0x20901039
-| lwu | 0x0 | 零扩展字，地址 = rs1 + imm12 | 0x2090103a
-| ld | 0x0 | 双字，地址 = rs1 + imm12 | 0x2090103b
-| sb | 0x0 | 存储字节 | 0x2890103c
-| sh | 0x0 | 存储半字 | 0x2890103d
-| sw | 0x0 | 存储字 | 0x2890103e
-| sd | 0x0 | 存储双字 | 0x2890103f
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fadd.s` | g0 / op 0x00 / fmt 0 | `0x20928002` | `fadd.s f8, f9, f10` | X[d] = ADD_s(X[s1], X[s2]);
+| `fsub.s` | g0 / op 0x01 / fmt 0 | `0x20928042` | `fsub.s f8, f9, f10` | X[d] = SUB_s(X[s1], X[s2]);
+| `fmul.s` | g0 / op 0x02 / fmt 0 | `0x20928082` | `fmul.s f8, f9, f10` | X[d] = MUL_s(X[s1], X[s2]);
+| `fdiv.s` | g0 / op 0x03 / fmt 0 | `0x209280C2` | `fdiv.s f8, f9, f10` | X[d] = DIV_s(X[s1], X[s2]);
+| `fmin.s` | g0 / op 0x05 / fmt 0 | `0x20928142` | `fmin.s f8, f9, f10` | X[d] = FMIN_s(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fmax.s` | g0 / op 0x06 / fmt 0 | `0x20928182` | `fmax.s f8, f9, f10` | X[d] = FMAX_s(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fsgnj.s` | g0 / op 0x10 / fmt 0 | `0x20928402` | `fsgnj.s f8, f9, f10` | X[d] = FSGNJ_s(X[s1], X[s2]);   // 符号取自 rs2
+| `fsgnjn.s` | g0 / op 0x11 / fmt 0 | `0x20928442` | `fsgnjn.s f8, f9, f10` | X[d] = FSGNJN_s(X[s1], X[s2]);   // 符号取 rs2 的反
+| `fsgnjx.s` | g0 / op 0x12 / fmt 0 | `0x20928482` | `fsgnjx.s f8, f9, f10` | X[d] = FSGNJX_s(X[s1], X[s2]);   // 符号取两者异或
+| `fsqrt.s` | g0 / op 0x13 / fmt 0 | `0x209004C2` | `fsqrt.s f8, f9` | X[d] = FSQRT_s(X[s1]);
+| `fadd.d` | g0 / op 0x00 / fmt 1 | `0x20928012` | `fadd.d f8, f9, f10` | X[d] = ADD_d(X[s1], X[s2]);
+| `fsub.d` | g0 / op 0x01 / fmt 1 | `0x20928052` | `fsub.d f8, f9, f10` | X[d] = SUB_d(X[s1], X[s2]);
+| `fmul.d` | g0 / op 0x02 / fmt 1 | `0x20928092` | `fmul.d f8, f9, f10` | X[d] = MUL_d(X[s1], X[s2]);
+| `fdiv.d` | g0 / op 0x03 / fmt 1 | `0x209280D2` | `fdiv.d f8, f9, f10` | X[d] = DIV_d(X[s1], X[s2]);
+| `fmin.d` | g0 / op 0x05 / fmt 1 | `0x20928152` | `fmin.d f8, f9, f10` | X[d] = FMIN_d(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fmax.d` | g0 / op 0x06 / fmt 1 | `0x20928192` | `fmax.d f8, f9, f10` | X[d] = FMAX_d(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fsgnj.d` | g0 / op 0x10 / fmt 1 | `0x20928412` | `fsgnj.d f8, f9, f10` | X[d] = FSGNJ_d(X[s1], X[s2]);   // 符号取自 rs2
+| `fsgnjn.d` | g0 / op 0x11 / fmt 1 | `0x20928452` | `fsgnjn.d f8, f9, f10` | X[d] = FSGNJN_d(X[s1], X[s2]);   // 符号取 rs2 的反
+| `fsgnjx.d` | g0 / op 0x12 / fmt 1 | `0x20928492` | `fsgnjx.d f8, f9, f10` | X[d] = FSGNJX_d(X[s1], X[s2]);   // 符号取两者异或
+| `fsqrt.d` | g0 / op 0x13 / fmt 1 | `0x209004D2` | `fsqrt.d f8, f9` | X[d] = FSQRT_d(X[s1]);
+| `fadd.h` | g0 / op 0x00 / fmt 2 | `0x20928022` | `fadd.h f8, f9, f10` | X[d] = ADD_h(X[s1], X[s2]);
+| `fsub.h` | g0 / op 0x01 / fmt 2 | `0x20928062` | `fsub.h f8, f9, f10` | X[d] = SUB_h(X[s1], X[s2]);
+| `fmul.h` | g0 / op 0x02 / fmt 2 | `0x209280A2` | `fmul.h f8, f9, f10` | X[d] = MUL_h(X[s1], X[s2]);
+| `fdiv.h` | g0 / op 0x03 / fmt 2 | `0x209280E2` | `fdiv.h f8, f9, f10` | X[d] = DIV_h(X[s1], X[s2]);
+| `fmin.h` | g0 / op 0x05 / fmt 2 | `0x20928162` | `fmin.h f8, f9, f10` | X[d] = FMIN_h(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fmax.h` | g0 / op 0x06 / fmt 2 | `0x209281A2` | `fmax.h f8, f9, f10` | X[d] = FMAX_h(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fsgnj.h` | g0 / op 0x10 / fmt 2 | `0x20928422` | `fsgnj.h f8, f9, f10` | X[d] = FSGNJ_h(X[s1], X[s2]);   // 符号取自 rs2
+| `fsgnjn.h` | g0 / op 0x11 / fmt 2 | `0x20928462` | `fsgnjn.h f8, f9, f10` | X[d] = FSGNJN_h(X[s1], X[s2]);   // 符号取 rs2 的反
+| `fsgnjx.h` | g0 / op 0x12 / fmt 2 | `0x209284A2` | `fsgnjx.h f8, f9, f10` | X[d] = FSGNJX_h(X[s1], X[s2]);   // 符号取两者异或
+| `fsqrt.h` | g0 / op 0x13 / fmt 2 | `0x209004E2` | `fsqrt.h f8, f9` | X[d] = FSQRT_h(X[s1]);
+| `fadd.bf` | g0 / op 0x00 / fmt 3 | `0x20928032` | `fadd.bf f8, f9, f10` | X[d] = ADD_bf(X[s1], X[s2]);
+| `fsub.bf` | g0 / op 0x01 / fmt 3 | `0x20928072` | `fsub.bf f8, f9, f10` | X[d] = SUB_bf(X[s1], X[s2]);
+| `fmul.bf` | g0 / op 0x02 / fmt 3 | `0x209280B2` | `fmul.bf f8, f9, f10` | X[d] = MUL_bf(X[s1], X[s2]);
+| `fdiv.bf` | g0 / op 0x03 / fmt 3 | `0x209280F2` | `fdiv.bf f8, f9, f10` | X[d] = DIV_bf(X[s1], X[s2]);
+| `fmin.bf` | g0 / op 0x05 / fmt 3 | `0x20928172` | `fmin.bf f8, f9, f10` | X[d] = FMIN_bf(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fmax.bf` | g0 / op 0x06 / fmt 3 | `0x209281B2` | `fmax.bf f8, f9, f10` | X[d] = FMAX_bf(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fsgnj.bf` | g0 / op 0x10 / fmt 3 | `0x20928432` | `fsgnj.bf f8, f9, f10` | X[d] = FSGNJ_bf(X[s1], X[s2]);   // 符号取自 rs2
+| `fsgnjn.bf` | g0 / op 0x11 / fmt 3 | `0x20928472` | `fsgnjn.bf f8, f9, f10` | X[d] = FSGNJN_bf(X[s1], X[s2]);   // 符号取 rs2 的反
+| `fsgnjx.bf` | g0 / op 0x12 / fmt 3 | `0x209284B2` | `fsgnjx.bf f8, f9, f10` | X[d] = FSGNJX_bf(X[s1], X[s2]);   // 符号取两者异或
+| `fsqrt.bf` | g0 / op 0x13 / fmt 3 | `0x209004F2` | `fsqrt.bf f8, f9` | X[d] = FSQRT_bf(X[s1]);
 |===
 
-
-有效地址 = rs1 + 符号扩展(imm12)，±2048 字节。funct = 1 时：加载为 acquire，存储为 release。
-
-=== 8.2 索引寻址（major 0x05–0x06）
-
-[%autowidth,options="header"]
-|===
-| 助记符 | funct | 语义 | 示例编码
-| lbx | 0x0 | 符号扩展字节，地址 = rs1 + rs2×(访问宽度) | 0x20928005
-| lbux | 0x1 | 零扩展字节，地址 = rs1 + rs2×(访问宽度) | 0x20928085
-| lhx | 0x2 | 半字，地址 = rs1 + rs2×(访问宽度) | 0x20928105
-| lhux | 0x3 | 零扩展半字，地址 = rs1 + rs2×(访问宽度) | 0x20928185
-| lwx | 0x4 | 字，地址 = rs1 + rs2×(访问宽度) | 0x20928205
-| lwux | 0x5 | 零扩展字，地址 = rs1 + rs2×(访问宽度) | 0x20928285
-| ldx | 0x6 | 双字，地址 = rs1 + rs2×(访问宽度) | 0x20928305
-| sbx | 0x0 | 字节 | 0x20928006
-| shx | 0x1 | 半字 | 0x20928086
-| swx | 0x2 | 字 | 0x20928106
-| sdx | 0x3 | 双字 | 0x20928186
-|===
-
-
-索引按访问宽度缩放：lbx/lbx 不加缩放，lhx 的 rs2 乘 2，lwx 乘 4，ldx 乘 8。
-这是四家里 RISC-V 缺失、ARM64/x86 有的寻址方式，数组访问一条成形。
-
-=== 8.3 成对访存（P 格式，major 0x09–0x0A）
-
-[%autowidth,options="header"]
-|===
-| 助记符 | funct | 语义 | 示例编码
-| ldp | — | rd = mem[base+imm]，rd+1 = mem[base+imm+8]；rd 必须偶数 | 0xb1000009
-| stp | — | mem[base+imm] = rd，mem[base+imm+8] = rd+1 | 0xb100000a
-|===
-
-
-rd 与 rd+1 连续，rd 必须为偶数（32 组可能的配对）。imm13 按 8 缩放，范围 ±32 KB。
-ABI 把 ra 与 fp 放在 r16/r17，s0–s15 放在 r44–r59（偶数起点），prologue/epilogue 天然成对。
-
-[source]
-----
-prologue:  addi sp, sp, -48
-           stp  r16, 0(sp)      // 保存 ra, fp
-           stp  r44, 16(sp)     // 保存 s0, s1
-           stp  r46, 32(sp)     // 保存 s2, s3
-epilogue:  ldp  r16, 0(sp)
-           ldp  r44, 16(sp)
-           ldp  r46, 32(sp)
-           addi sp, sp, 48
-           jr   ra, 0
-----
-
-=== 8.4 原子操作（major 0x07）与比较交换（major 0x08）
-
-原子读改写：rd = 旧值，rs2 为数据，rs1 为地址。funct = aq[6] | rl[5] | op[4:1] | w[0]。
+==== FMA（group 1）
 
 [%autowidth,options="header"]
 |===
-| op | 整数（w 选择宽度） | 浮点（w 选择格式）
-| 0 | amoadd.d / amoadd.w | —
-| 1 | amoswap.d / amoswap.w | —
-| 2 | amoand.d / amoand.w | —
-| 3 | amoor.d / amoor.w | —
-| 4 | amoxor.d / amoxor.w | —
-| 5 | amomin.d / amomin.w | —
-| 6 | amomax.d / amomax.w | —
-| 7 | amominu.d / amominu.w | —
-| 8 | amomaxu.d / amomaxu.w | —
-| 9 | — | famoadd.s / famoadd.d
-| 10 | — | famoswap.s / famoswap.d
-| 11–15 | 保留 | 保留
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fmadd.s` | g1 / op 0x00 / fmt 0 | `0x20929002` | `fmadd.s f8, f9, f10` | X[d] = X[d] + X[s1] * X[s2];     // rd = 累加数，也是结果
+| `fmsub.s` | g1 / op 0x01 / fmt 0 | `0x20929042` | `fmsub.s f8, f9, f10` | X[d] = X[d] - X[s1] * X[s2];
+| `fnmadd.s` | g1 / op 0x02 / fmt 0 | `0x20929082` | `fnmadd.s f8, f9, f10` | X[d] = -(X[d] + X[s1] * X[s2]);
+| `fnmsub.s` | g1 / op 0x03 / fmt 0 | `0x209290C2` | `fnmsub.s f8, f9, f10` | X[d] = -(X[d] - X[s1] * X[s2]);
+| `fmadd.d` | g1 / op 0x00 / fmt 1 | `0x20929012` | `fmadd.d f8, f9, f10` | X[d] = X[d] + X[s1] * X[s2];     // rd = 累加数，也是结果
+| `fmsub.d` | g1 / op 0x01 / fmt 1 | `0x20929052` | `fmsub.d f8, f9, f10` | X[d] = X[d] - X[s1] * X[s2];
+| `fnmadd.d` | g1 / op 0x02 / fmt 1 | `0x20929092` | `fnmadd.d f8, f9, f10` | X[d] = -(X[d] + X[s1] * X[s2]);
+| `fnmsub.d` | g1 / op 0x03 / fmt 1 | `0x209290D2` | `fnmsub.d f8, f9, f10` | X[d] = -(X[d] - X[s1] * X[s2]);
+| `fmadd.h` | g1 / op 0x00 / fmt 2 | `0x20929022` | `fmadd.h f8, f9, f10` | X[d] = X[d] + X[s1] * X[s2];     // rd = 累加数，也是结果
+| `fmsub.h` | g1 / op 0x01 / fmt 2 | `0x20929062` | `fmsub.h f8, f9, f10` | X[d] = X[d] - X[s1] * X[s2];
+| `fnmadd.h` | g1 / op 0x02 / fmt 2 | `0x209290A2` | `fnmadd.h f8, f9, f10` | X[d] = -(X[d] + X[s1] * X[s2]);
+| `fnmsub.h` | g1 / op 0x03 / fmt 2 | `0x209290E2` | `fnmsub.h f8, f9, f10` | X[d] = -(X[d] - X[s1] * X[s2]);
+| `fmadd.bf` | g1 / op 0x00 / fmt 3 | `0x20929032` | `fmadd.bf f8, f9, f10` | X[d] = X[d] + X[s1] * X[s2];     // rd = 累加数，也是结果
+| `fmsub.bf` | g1 / op 0x01 / fmt 3 | `0x20929072` | `fmsub.bf f8, f9, f10` | X[d] = X[d] - X[s1] * X[s2];
+| `fnmadd.bf` | g1 / op 0x02 / fmt 3 | `0x209290B2` | `fnmadd.bf f8, f9, f10` | X[d] = -(X[d] + X[s1] * X[s2]);
+| `fnmsub.bf` | g1 / op 0x03 / fmt 3 | `0x209290F2` | `fnmsub.bf f8, f9, f10` | X[d] = -(X[d] - X[s1] * X[s2]);
 |===
 
-NOTE: 整数用 w 位选 64 位（w=0）或 32 位（w=1）；浮点用 w 位选单精度（w=0）或双精度（w=1）。
-浮点原子加 f 前缀（famoadd / famoswap），避免与整数的 .d 后缀重名。
-| op | 整数指令 | 浮点指令
-| 0 | amoadd | amoadd.s / amoadd.d
-| 1 | amoswap | amoswap.s / amoswap.d
-| 2 | amoand | —
-| 3 | amoor | —
-| 4 | amoxor | —
-| 5 | amomin | —
-| 6 | amomax | —
-| 7 | amominu | —
-| 8 | amomaxu | —
-|===
-
-cas.w / cas.d：rd 同时是输入（期望值）与输出（旧值），只有两个寄存器源，与 RISC-V Zacas 语义一致。
-
-=== 8.5 内存模型（弱序）
-
-RM 采用弱内存序：普通加载与存储之间不保证顺序。需要顺序时使用：
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 机制 | 编码 | 语义
-| 加载 acquire | I 格式 funct = 1 | 后续访问不会被提到它前面
-| 存储 release | I 格式 funct = 1 | 之前的访问不会被推到它后面
-| AMO / CAS 的 aq | funct 最高位 | 具备 acquire 语义
-| AMO / CAS 的 rl | funct 次高位 | 具备 release 语义
-| fence | SYS funct 0x03，rs1 = pred、rs2 = succ（各 2 位：R、W） | 显式屏障
-| fence.i | SYS funct 0x04 | 指令流同步（JIT、模块加载）
-| pause | SYS funct 0x05 | 自旋提示
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `feq.s` | g2 / op 0x00 / fmt 0 | `0x2092A002` | `feq.s r8, f9, f10` | X[d] = (EQ_s(X[s1], X[s2])) ? 1 : 0;
+| `flt.s` | g2 / op 0x01 / fmt 0 | `0x2092A042` | `flt.s r8, f9, f10` | X[d] = (LT_s(X[s1], X[s2])) ? 1 : 0;
+| `fle.s` | g2 / op 0x02 / fmt 0 | `0x2092A082` | `fle.s r8, f9, f10` | X[d] = (LE_s(X[s1], X[s2])) ? 1 : 0;
+| `feq.d` | g2 / op 0x00 / fmt 1 | `0x2092A012` | `feq.d r8, f9, f10` | X[d] = (EQ_d(X[s1], X[s2])) ? 1 : 0;
+| `flt.d` | g2 / op 0x01 / fmt 1 | `0x2092A052` | `flt.d r8, f9, f10` | X[d] = (LT_d(X[s1], X[s2])) ? 1 : 0;
+| `fle.d` | g2 / op 0x02 / fmt 1 | `0x2092A092` | `fle.d r8, f9, f10` | X[d] = (LE_d(X[s1], X[s2])) ? 1 : 0;
+| `feq.h` | g2 / op 0x00 / fmt 2 | `0x2092A022` | `feq.h r8, f9, f10` | X[d] = (EQ_h(X[s1], X[s2])) ? 1 : 0;
+| `flt.h` | g2 / op 0x01 / fmt 2 | `0x2092A062` | `flt.h r8, f9, f10` | X[d] = (LT_h(X[s1], X[s2])) ? 1 : 0;
+| `fle.h` | g2 / op 0x02 / fmt 2 | `0x2092A0A2` | `fle.h r8, f9, f10` | X[d] = (LE_h(X[s1], X[s2])) ? 1 : 0;
+| `feq.bf` | g2 / op 0x00 / fmt 3 | `0x2092A032` | `feq.bf r8, f9, f10` | X[d] = (EQ_bf(X[s1], X[s2])) ? 1 : 0;
+| `flt.bf` | g2 / op 0x01 / fmt 3 | `0x2092A072` | `flt.bf r8, f9, f10` | X[d] = (LT_bf(X[s1], X[s2])) ? 1 : 0;
+| `fle.bf` | g2 / op 0x02 / fmt 3 | `0x2092A0B2` | `fle.bf r8, f9, f10` | X[d] = (LE_bf(X[s1], X[s2])) ? 1 : 0;
 |===
 
-== 9. 常量构造（major 0x6E–0x71）
-
-[%autowidth,options="header"]
-|===
-| 助记符 | funct | 语义 | 示例编码
-| lu12i | — | rd = 符号扩展(imm19×2^12) | 0x2091a2ee
-| auipc | — | rd = PC + 符号扩展(imm19×2^12) | 0x2000086f
-| movz | 0x0 | rd = imm16 << (sh×16) | 0x22fbbd70
-| movk | 0x0 | rd 的 16 位块 = imm16 | 0x2048d371
-|===
-
-
-[source]
-----
-// 64 位常量 0x1234_5678_9abc_def0
-movz  r8, 0xdef0
-movk  r8, 0x9abc, lsl16
-movk  r8, 0x5678, lsl32
-movk  r8, 0x1234, lsl48
-
-// PIC：取全局地址
-auipc r9, 0
-addi  r9, r9, offset_lo
-ld    r8, 0(r9)
-----
-
-== 10. 系统接口
-
-=== 10.1 系统指令（major 0x04）
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 助记符 | funct | 语义 | 示例编码
-| ecall | 0x0 | 系统调用 | 0x20928004
-| ebreak | 0x1 | 断点 | 0x20928084
-| wfi | 0x2 | 等待中断 | 0x20928104
-| fence | 0x3 | 内存屏障 | 0x20928184
-| fence.i | 0x4 | 指令流同步 | 0x20928204
-| pause | 0x5 | 自旋提示 | 0x20928284
-| rdcycle | 0x6 | 读周期计数 | 0x20928304
-| rdtime | 0x7 | 读时间计数 | 0x20928384
-| csrrw | 0x0 | CSR 访问 | 0x20910040
-| csrrs | 0x0 | CSR 访问 | 0x20910041
-| csrrc | 0x0 | CSR 访问 | 0x20910042
-| csrrwi | 0x0 | CSR 访问 | 0x20910043
-| csrrsi | 0x0 | CSR 访问 | 0x20910044
-| csrrci | 0x0 | CSR 访问 | 0x20910045
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.d.s` | g3 / op 0x00 / fmt 0 | `0x20903002` | `fcvt.d.s f8, f9` | X[d] = FCVT_f32_f64(X[s1]);
+| `fcvt.h.s` | g3 / op 0x01 / fmt 0 | `0x20903042` | `fcvt.h.s f8, f9` | X[d] = FCVT_f32_f16(X[s1]);
+| `fcvt.bf.s` | g3 / op 0x02 / fmt 0 | `0x20903082` | `fcvt.bf.s f8, f9` | X[d] = FCVT_f32_bf16(X[s1]);
+| `fcvt.e4m3.s` | g3 / op 0x03 / fmt 0 | `0x209030C2` | `fcvt.e4m3.s f8, f9` | X[d] = FCVT_f32_e4m3(X[s1]);
+| `fcvt.e5m2.s` | g3 / op 0x04 / fmt 0 | `0x20903102` | `fcvt.e5m2.s f8, f9` | X[d] = FCVT_f32_e5m2(X[s1]);
+| `fcvt.ue5m3.s` | g3 / op 0x05 / fmt 0 | `0x20903142` | `fcvt.ue5m3.s f8, f9` | X[d] = FCVT_f32_ue5m3(X[s1]);
+| `fcvt.s.d` | g3 / op 0x06 / fmt 0 | `0x20903182` | `fcvt.s.d f8, f9` | X[d] = FCVT_f64_f32(X[s1]);
+| `fcvt.h.d` | g3 / op 0x07 / fmt 0 | `0x209031C2` | `fcvt.h.d f8, f9` | X[d] = FCVT_f64_f16(X[s1]);
+| `fcvt.bf.d` | g3 / op 0x08 / fmt 0 | `0x20903202` | `fcvt.bf.d f8, f9` | X[d] = FCVT_f64_bf16(X[s1]);
+| `fcvt.e4m3.d` | g3 / op 0x09 / fmt 0 | `0x20903242` | `fcvt.e4m3.d f8, f9` | X[d] = FCVT_f64_e4m3(X[s1]);
+| `fcvt.e5m2.d` | g3 / op 0x0A / fmt 0 | `0x20903282` | `fcvt.e5m2.d f8, f9` | X[d] = FCVT_f64_e5m2(X[s1]);
+| `fcvt.ue5m3.d` | g3 / op 0x0B / fmt 0 | `0x209032C2` | `fcvt.ue5m3.d f8, f9` | X[d] = FCVT_f64_ue5m3(X[s1]);
+| `fcvt.s.h` | g3 / op 0x0C / fmt 0 | `0x20903302` | `fcvt.s.h f8, f9` | X[d] = FCVT_f16_f32(X[s1]);
+| `fcvt.d.h` | g3 / op 0x0D / fmt 0 | `0x20903342` | `fcvt.d.h f8, f9` | X[d] = FCVT_f16_f64(X[s1]);
+| `fcvt.bf.h` | g3 / op 0x0E / fmt 0 | `0x20903382` | `fcvt.bf.h f8, f9` | X[d] = FCVT_f16_bf16(X[s1]);
+| `fcvt.e4m3.h` | g3 / op 0x0F / fmt 0 | `0x209033C2` | `fcvt.e4m3.h f8, f9` | X[d] = FCVT_f16_e4m3(X[s1]);
+| `fcvt.e5m2.h` | g3 / op 0x10 / fmt 0 | `0x20903402` | `fcvt.e5m2.h f8, f9` | X[d] = FCVT_f16_e5m2(X[s1]);
+| `fcvt.ue5m3.h` | g3 / op 0x11 / fmt 0 | `0x20903442` | `fcvt.ue5m3.h f8, f9` | X[d] = FCVT_f16_ue5m3(X[s1]);
+| `fcvt.s.bf` | g3 / op 0x12 / fmt 0 | `0x20903482` | `fcvt.s.bf f8, f9` | X[d] = FCVT_bf16_f32(X[s1]);
+| `fcvt.d.bf` | g3 / op 0x13 / fmt 0 | `0x209034C2` | `fcvt.d.bf f8, f9` | X[d] = FCVT_bf16_f64(X[s1]);
+| `fcvt.h.bf` | g3 / op 0x14 / fmt 0 | `0x20903502` | `fcvt.h.bf f8, f9` | X[d] = FCVT_bf16_f16(X[s1]);
+| `fcvt.e4m3.bf` | g3 / op 0x15 / fmt 0 | `0x20903542` | `fcvt.e4m3.bf f8, f9` | X[d] = FCVT_bf16_e4m3(X[s1]);
+| `fcvt.e5m2.bf` | g3 / op 0x16 / fmt 0 | `0x20903582` | `fcvt.e5m2.bf f8, f9` | X[d] = FCVT_bf16_e5m2(X[s1]);
+| `fcvt.ue5m3.bf` | g3 / op 0x17 / fmt 0 | `0x209035C2` | `fcvt.ue5m3.bf f8, f9` | X[d] = FCVT_bf16_ue5m3(X[s1]);
+| `fcvt.s.e4m3` | g3 / op 0x18 / fmt 0 | `0x20903602` | `fcvt.s.e4m3 f8, f9` | X[d] = FCVT_e4m3_f32(X[s1]);
+| `fcvt.d.e4m3` | g3 / op 0x19 / fmt 0 | `0x20903642` | `fcvt.d.e4m3 f8, f9` | X[d] = FCVT_e4m3_f64(X[s1]);
+| `fcvt.h.e4m3` | g3 / op 0x1A / fmt 0 | `0x20903682` | `fcvt.h.e4m3 f8, f9` | X[d] = FCVT_e4m3_f16(X[s1]);
+| `fcvt.bf.e4m3` | g3 / op 0x1B / fmt 0 | `0x209036C2` | `fcvt.bf.e4m3 f8, f9` | X[d] = FCVT_e4m3_bf16(X[s1]);
+| `fcvt.e5m2.e4m3` | g3 / op 0x1C / fmt 0 | `0x20903702` | `fcvt.e5m2.e4m3 f8, f9` | X[d] = FCVT_e4m3_e5m2(X[s1]);
+| `fcvt.ue5m3.e4m3` | g3 / op 0x1D / fmt 0 | `0x20903742` | `fcvt.ue5m3.e4m3 f8, f9` | X[d] = FCVT_e4m3_ue5m3(X[s1]);
+| `fcvt.s.e5m2` | g3 / op 0x1E / fmt 0 | `0x20903782` | `fcvt.s.e5m2 f8, f9` | X[d] = FCVT_e5m2_f32(X[s1]);
+| `fcvt.d.e5m2` | g3 / op 0x1F / fmt 0 | `0x209037C2` | `fcvt.d.e5m2 f8, f9` | X[d] = FCVT_e5m2_f64(X[s1]);
+| `fcvt.h.e5m2` | g3 / op 0x20 / fmt 0 | `0x20903802` | `fcvt.h.e5m2 f8, f9` | X[d] = FCVT_e5m2_f16(X[s1]);
+| `fcvt.bf.e5m2` | g3 / op 0x21 / fmt 0 | `0x20903842` | `fcvt.bf.e5m2 f8, f9` | X[d] = FCVT_e5m2_bf16(X[s1]);
+| `fcvt.e4m3.e5m2` | g3 / op 0x22 / fmt 0 | `0x20903882` | `fcvt.e4m3.e5m2 f8, f9` | X[d] = FCVT_e5m2_e4m3(X[s1]);
+| `fcvt.ue5m3.e5m2` | g3 / op 0x23 / fmt 0 | `0x209038C2` | `fcvt.ue5m3.e5m2 f8, f9` | X[d] = FCVT_e5m2_ue5m3(X[s1]);
+| `fcvt.s.ue5m3` | g3 / op 0x24 / fmt 0 | `0x20903902` | `fcvt.s.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_f32(X[s1]);
+| `fcvt.d.ue5m3` | g3 / op 0x25 / fmt 0 | `0x20903942` | `fcvt.d.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_f64(X[s1]);
+| `fcvt.h.ue5m3` | g3 / op 0x26 / fmt 0 | `0x20903982` | `fcvt.h.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_f16(X[s1]);
+| `fcvt.bf.ue5m3` | g3 / op 0x27 / fmt 0 | `0x209039C2` | `fcvt.bf.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_bf16(X[s1]);
+| `fcvt.e4m3.ue5m3` | g3 / op 0x28 / fmt 0 | `0x20903A02` | `fcvt.e4m3.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_e4m3(X[s1]);
+| `fcvt.e5m2.ue5m3` | g3 / op 0x29 / fmt 0 | `0x20903A42` | `fcvt.e5m2.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_e5m2(X[s1]);
+| `fcvt.s.w` | g3 / op 0x30 / fmt 0 | `0x20903C02` | `fcvt.s.w f8, r9` | X[d] = FCVT_int32_f32(X[s1]);
 |===
 
-
-=== 10.2 CSR（major 0x40–0x45）
-
-[%autowidth,options="header"]
-|===
-| 助记符 | funct | 语义 | 示例编码
-| ecall | 0x0 | 系统调用 | 0x20928004
-| ebreak | 0x1 | 断点 | 0x20928084
-| wfi | 0x2 | 等待中断 | 0x20928104
-| fence | 0x3 | 内存屏障 | 0x20928184
-| fence.i | 0x4 | 指令流同步 | 0x20928204
-| pause | 0x5 | 自旋提示 | 0x20928284
-| rdcycle | 0x6 | 读周期计数 | 0x20928304
-| rdtime | 0x7 | 读时间计数 | 0x20928384
-| csrrw | 0x0 | CSR 访问 | 0x20910040
-| csrrs | 0x0 | CSR 访问 | 0x20910041
-| csrrc | 0x0 | CSR 访问 | 0x20910042
-| csrrwi | 0x0 | CSR 访问 | 0x20910043
-| csrrsi | 0x0 | CSR 访问 | 0x20910044
-| csrrci | 0x0 | CSR 访问 | 0x20910045
-|===
-
-
-NOTE: 上表已含系统指令；CSR 六条分别是 csrrw、csrrs、csrrc、csrrwi、csrrsi、csrrci。
-
-major 0x04 的 funct 8–15 保留给特权指令，具体定义属阶段二。
-
-rdtime 与 rdcycle 必须能从用户态读取（受授权位控制），否则 VDSO 取时间会退化为系统调用。
-
-=== 10.3 CSR 最小集合
-
-阶段二之前只要求实现下面这几个 CSR；编号沿用惯例，完整表在阶段二定义。
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 编号 | 名称 | 读/写 | 用途
-| 0x003 | fcsr | 读写 | 浮点舍入模式与异常标志
-| 0xC00 | cycle | 只读 | 周期计数（用户态可读）
-| 0xC01 | time | 只读 | 恒定频率时间（VDSO 依赖）
-| 0xC02 | instret | 只读 | 退休指令计数
-| 0xF11–0xF14 | mvendorid / marchid / mimpid / mhartid | 只读 | 机器标识与 hart 编号
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.w.s` | g2 / op 0x08 / fmt 0 | `0x20902202` | `fcvt.w.s r8, f9` | X[d] = FCVT_f32_int32(X[s1]);   // 向零取整、饱和
 |===
 
-阶段二再加入 mstatus、mepc、mcause、mtvec、satp 等特权 CSR。rdcycle / rdtime / rdinstret 
-三条指令等价于读上表的前三项，避免用户态为了取时间陷入内核。
-
-== 11. 浮点标量
-
-=== 11.1 支持的格式
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 格式码 | 格式 | 位宽 | 构成 | 说明
-| 0 | f8 e4m3 | 8 | 符号 1、指数 4、尾数 3 | OCP FP8，无 Inf
-| 1 | f8 e5m2 | 8 | 符号 1、指数 5、尾数 2 | OCP FP8，有 Inf
-| 2 | f8 ue5m3 | 8 | 指数 5、尾数 3（无符号） | 缩放因子格式
-| 3 | f16 | 16 | 符号 1、指数 5、尾数 10 | IEEE 754 半精度
-| 4 | bf16 | 16 | 符号 1、指数 8、尾数 7 | 截断的 f32 指数范围
-| 5 | f32 | 32 | 符号 1、指数 8、尾数 23 | IEEE 754 单精度
-| 6 | f64 | 64 | 符号 1、指数 11、尾数 52 | IEEE 754 双精度
-| 7 | 保留 | — | — | 未来的 fp4 / tf32 / 9 位 E5M3
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.s.wu` | g3 / op 0x31 / fmt 0 | `0x20903C42` | `fcvt.s.wu f8, r9` | X[d] = FCVT_uint32_f32(X[s1]);
 |===
 
-浮点寄存器共 *64 个*（f0–f63）：与通用寄存器一样，浮点指令的寄存器字段是 6 位，
-所以 64 个浮点寄存器在编码上不额外占用任何空间，也不需要新增指令。
-
-NOTE: 8 位的 E5M3 只能是无符号形式（5 指数 + 3 尾数已用满 8 位，没有符号位的位置）。
-若要带符号的 9 位 E5M3，它使用格式码 7，存储走 16 位加载路径。
-ue5m3 只有正数，整数转 ue5m3 遇到负值时*饱和*到最小正值。
-
-=== 11.2 算术指令
-
-每个格式一个主操作码（因为 funct 要同时放运算码与舍入模式）：
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 格式 | major
-| f32 | 0x0B
-| f64 | 0x0C
-| f16 | 0x0D
-| bf16 | 0x0E
-| e4m3 | 0x0F
-| e5m2 | 0x10
-| ue5m3 | 0x11
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.wu.s` | g2 / op 0x09 / fmt 0 | `0x20902242` | `fcvt.wu.s r8, f9` | X[d] = FCVT_f32_uint32(X[s1]);   // 向零取整、饱和
 |===
 
-funct = rm[6:4] | op[3:0]：
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| op | 运算 | 语义
-| 0x0 | fadd | fd = fs1 + fs2
-| 0x1 | fsub | fd = fs1 - fs2
-| 0x2 | fmul | fd = fs1 × fs2
-| 0x3 | fdiv | fd = fs1 / fs2
-| 0x4 | fmin | 取小
-| 0x5 | fmax | 取大
-| 0x6 | fsgnj | 符号注入
-| 0x7 | fsgnjn | 符号注入取反
-| 0x8 | fsgnjx | 符号注入异或
-| 0x9 | fsqrt | 平方根（单目）
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.s.l` | g3 / op 0x32 / fmt 0 | `0x20903C82` | `fcvt.s.l f8, r9` | X[d] = FCVT_int64_f32(X[s1]);
 |===
+
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| rm | 舍入模式
-| 0 | RNE（就近到偶数，默认）
-| 1 | RTZ（向零）
-| 2 | RDN（向负无穷）
-| 3 | RUP（向正无穷）
-| 4 | RMM（就近，远离零）
-| 5 | 动态：取自 fcsr.frm
-| 6–7 | 保留
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.l.s` | g2 / op 0x0A / fmt 0 | `0x20902282` | `fcvt.l.s r8, f9` | X[d] = FCVT_f32_int64(X[s1]);   // 向零取整、饱和
 |===
 
-=== 11.3 融合乘加（两地址）
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 格式 | major | 运算（funct op）
-| f32 | 0x12 | 0 fma / 1 fms / 2 fnma / 3 fnms
-| f64 | 0x13 | 同上
-| f16 | 0x14 | 同上
-| bf16 | 0x15 | 同上
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.s.lu` | g3 / op 0x33 / fmt 0 | `0x20903CC2` | `fcvt.s.lu f8, r9` | X[d] = FCVT_uint64_f32(X[s1]);
 |===
 
-[source]
-----
-fma.d fd, fs1, fs2    // fd = fd + fs1 × fs2
-fms.d fd, fs1, fs2    // fd = fd - fs1 × fs2
-fnma.d fd, fs1, fs2   // fd = -(fd + fs1 × fs2)
-fnms.d fd, fs1, fs2   // fd = -(fd - fs1 × fs2)
-----
-
-两地址形式满足 2 源 1 目的约束；累加链（点积、矩阵乘）天然复用 rd。舍入取自 fcsr（动态）。
-
-=== 11.4 比较
-
-major 0x16，funct = fmt[6:4] | op[3:0]，结果写通用寄存器 0/1，可直接送 c0–c15：
-
-[autowidth,options="header"]
-|===
-| op | 指令 | 语义
-| 0 | feq | 相等
-| 1 | flt | 有序小于
-| 2 | fle | 有序小于等于
-| 3 | fne | 不等（无序或不等）
-| 4 | fgt | 大于
-| 5 | fge | 大于等于
-|===
-
-[source]
-----
-flt.d  c0, fs1, fs2     // c0 = (fs1 < fs2)
-csel   rd, a, b, c0     // 用浮点比较结果做无分支选择
-bnez   c0, L            // 或用它分支
-----
-
-=== 11.5 转换
-
-浮点↔浮点（major 0x17）：funct = src[6:4] | dst[3:1] | variant[0]，42 条。
-整数↔浮点（major 0x18）：funct = fmt[6:4] | itype[3:2] | dir[1] | sat[0]，56 条。
-舍入用指令里的 rm 字段，不额外占操作码。
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 方向 | 指令 | 说明
-| 整数→浮点 | fcvt.<fp>.<int> | int 为 w / wu / l / lu，fp 为 7 种格式
-| 浮点→整数 | fcvt.<int>.<fp> | 越界返回饱和值，NaN 返回最大值，不产生异常
-| 浮点↔浮点 | fcvt.<dst>.<src> | 含 fp8、f16、bf16 与 f32/f64 互转
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.lu.s` | g2 / op 0x0B / fmt 0 | `0x209022C2` | `fcvt.lu.s r8, f9` | X[d] = FCVT_f32_uint64(X[s1]);   // 向零取整、饱和
 |===
 
-=== 11.6 搬移、分类、立即数（major 0x19）
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 助记符 | 语义
-| fmv.x.w / fmv.w.x | f32 位模式与 GPR 低 32 位互搬
-| fmv.x.d / fmv.d.x | f64 位模式与 GPR 互搬
-| fmv.x.h / fmv.h.x | f16 位模式与 GPR 互搬
-| fclass.s/.d/.h/.bf16 | 分类掩码（NaN、无穷、零、次正规、正规）
-| fli | 装入常用浮点常量
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.d.w` | g3 / op 0x34 / fmt 0 | `0x20903D02` | `fcvt.d.w f8, r9` | X[d] = FCVT_int32_f64(X[s1]);
 |===
 
-=== 11.7 浮点访存（major 0x46–0x4D）
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 指令 | 宽度 | 说明
-| flb8 / fsb8 | 8 | fp8（e4m3、e5m2、ue5m3）
-| flh / fsh | 16 | f16 或 bf16
-| flw / fsw | 32 | f32
-| fld / fsd | 64 | f64
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.w.d` | g2 / op 0x0C / fmt 0 | `0x20902302` | `fcvt.w.d r8, f9` | X[d] = FCVT_f64_int32(X[s1]);   // 向零取整、饱和
 |===
 
-=== 11.8 控制状态（major 0x4E–0x51）
-
-fcsr 字段：frm（bit 2:0，动态舍入模式）、NV/DZ/OF/UF/NX（bit 7:3，异常标志）。
-frrm/frflags 读写舍入模式与异常标志。
-
-== 12. ABI 寄存器约定
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 寄存器 | ABI 名 | 用途 | 保存方 | 配对
-| r0–r15 | c0–c15 | 条件寄存器 | 调用者 | —
-| r16 | ra | 返回地址 | 调用者 | 与 r17 成对保存
-| r17 | fp | 帧指针 | 被调用者 | 同上
-| r18 | sp | 栈指针（16 字节对齐） | 被调用者 | —
-| r19 | gp | 全局指针 | 被调用者 | —
-| r20 | tp | 线程指针（TLS） | 被调用者 | —
-| r21–r28 | a0–a7 | 参数与返回值 | 调用者 | —
-| r29–r43 | t0–t14 | 临时 | 调用者 | —
-| r44–r59 | s0–s15 | 被调用者保存 | 被调用者 | 8 对：(44,45)…(58,59)
-| r60–r62 | t15–t17 | 临时 | 调用者 | —
-| r63 | — | 保留 | — | —
-| f0–f15 | fa0–fa7、ft0–ft7 | 浮点参数与临时 | 调用者 | —
-| f16–f31 | fs0–fs11、ft8–ft11 | 浮点保存与临时 | 混合 | —
-| f32–f63 | ft12–ft43 | 浮点临时（扩展池） | 调用者 | —
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.d.wu` | g3 / op 0x35 / fmt 0 | `0x20903D42` | `fcvt.d.wu f8, r9` | X[d] = FCVT_uint32_f64(X[s1]);
 |===
 
-栈帧 16 字节对齐；成对访存要求 rd 为偶数，ABI 的保存区起点全部为偶数，配合编译器按对分配。
-
-== 13. 编码空间规划与扩展路线
-
-=== 13.1 五家标量指令的覆盖扫描
-
-对 x86-64、ARM A64、MIPS64、POWER、RISC-V 的标量指令逐类核对，结论如下。
-符号：✓ 已有；○ 部分或需要扩展；— 无
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 类别 | x86-64 | ARM A64 | MIPS64 | POWER | RISC-V | RM
-| 整数加减 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓
-| 移位与循环移位 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓
-| 乘除 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓
-| 高位乘积 | 隐含 RDX:RAX | ✓ | HI/LO | ✓ | ✓ | ✓ 独立指令
-| 32 位子字运算 | ✓ | ✓ | ○ | ✓ | ✓ | ✓ 符号扩展
-| clz/ctz/popcount | ✓ | ○ 无 ctz/popcnt | ○ CLZ/CLO | ✓ | ✓ | ✓
-| 字节序与位翻转 | ✓ | ✓ | ✓ | ✓ | ✓ | ○ rev8/rev16（rbit 留扩展）
-| 位域插入/提取 | ✓ BMI | ✓ BFI/BFX | — | — | ○ Zbs 单比特 | ○ 单比特已有，多位域留扩展
-| CRC | ○ PCLMUL | ✓ CRC32 | — | — | ✓ Zbc | ○ 留扩展
-| 加密（AES/SHA/SM） | ✓ | ✓ | — | ✓ | ✓ Zk | ○ 留扩展
-| 条件选择 | CMOVcc | CSEL 族 | MOVZ/MOVN | isel | ○ Zicond | ✓ csel/cmov
-| 条件移动 | ✓ | 别名 | ✓ | ✓ | — | ✓
-| 条件寄存器数量 | 1 EFLAGS | 1 NZCV | 8 FCC（浮点） | 8 CR | 无 | 16
-| 位测试分支 | BT+Jcc | TBZ/TBNZ | — | ✓ | — | ✓
-| 两寄存器比较分支 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ 10 条
-| 单寄存器零比较分支 | ✓ | CBZ/CBNZ | ✓ | ✓ | ○ beq rs,x0 | ✓ 6 条
-| 间接跳转/返回 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ jirl/jr
-| 成对访存 | — | ✓ LDP/STP | — | ✓ lmw/stmw | — | ✓ ldp/stp
-| 索引寻址 | ✓ | ✓ | — | ✓ | — | ✓ ldx 族
-| 非对齐访存 | ✓ | ✓ | ○ | ✓ | ✓ | ✓
-| 原子读改写 | ✓ | ✓ LSE | LL/SC | ✓ | ✓ AMO | ✓
-| CAS | ✓ | ✓ | LL/SC 组合 | ✓ | ○ Zacas | ✓ 两寄存器源
-| 浮点原子 | — | — | — | — | ✓ | ✓
-| 弱内存序 | — TSO | ✓ | ✓ | ✓ | ✓ | ✓
-| 浮点格式 | 多 | 4 | 2 | 2 | 2 + f16/bf16 | 7（含 3 种 fp8）
-| FMA | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ 两地址
-| 浮点比较写 GPR | — | — | — | — | ✓ | ✓
-| CSR / 系统调用 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓
-| 安全扩展（PAC/MTE/CFI） | ○ CET | ✓ | — | — | ○ CFI | ○ 留扩展
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.wu.d` | g2 / op 0x0D / fmt 0 | `0x20902342` | `fcvt.wu.d r8, f9` | X[d] = FCVT_f64_uint32(X[s1]);   // 向零取整、饱和
 |===
 
-=== 13.2 余量
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 区 | 主操作码 | 已用 | 空闲 | 空闲可容纳
-| R 区 | 0x00–0x2D（46） | 26 | *20* | 20 个新指令族（每族最多 128 条）
-| I 区 | 0x2E–0x57（42） | 36 | *6* | 6 条新 I 指令
-| 固定区 | 0x58–0x77（32） | 26 | *6* | 6 条新固定格式指令
-| 逃逸区 | 0x78–0x7F（8） | 0 | *8* | 8 个 64 位向量前缀（2^60 种编码）
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.d.l` | g3 / op 0x36 / fmt 0 | `0x20903D82` | `fcvt.d.l f8, r9` | X[d] = FCVT_int64_f64(X[s1]);
 |===
 
-=== 13.3 扩展候选清单
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 扩展 | 代表指令 | 编码需求 | 优先级
-| 位域插入/提取 | bfi / bfx | 1 个 R 主操作码 | 高
-| CRC32/CRC32C | crc32b / crc32h / crc32w | 1 个 R 主操作码 | 高
-| 字节并行运算（SWAR） | uadd8 / 字节比较掩码 | 2 个 R 主操作码 | 中（字符串加速）
-| 字符串加速 | cpy / set（MOPS 式） | 2 个固定区主操作码 | 中
-| 比较立即数分支 | beqi / blti | 4–6 个固定区主操作码 | 中
-| Zba 地址生成 | sh1add / sh2add / sh3add | 1 个 R 主操作码 | 中
-| 无进位乘 | clmul / clmulh | 1 个 R 主操作码 | 中（CRC/GCM）
-| AES / SHA 轮 | aes32esi / sha256sum0 | 3–4 个 R 主操作码 | 中
-| 预取 | prefetch | 1 个 I 主操作码 | 低
-| cache 块清零 | cbo.zero | 1 个 I 主操作码 | 中（内核零页）
-| 128 位 CAS | cas16 | 1 个 R 主操作码 | 低
-| 浮点倒数估计 | frecpe / frsqrte | 1 个 R 主操作码 | 低
-| 取整 | frintn / frintz | 1 个 R 主操作码 | 低
-| 推测屏障 | csdb / ssbb | 1 个 R 主操作码 | 中（安全）
-| BTI / PAC / MTE | 指针认证、内存标记 | 4 个 R 主操作码 | 低（阶段三）
-| 位矩阵乘 | bmatxor / bmator | 1 个 R 主操作码 | 低
-| SM3 / SM4 | 国密 | 2 个 R 主操作码 | 低
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.l.d` | g2 / op 0x0E / fmt 0 | `0x20902382` | `fcvt.l.d r8, f9` | X[d] = FCVT_f64_int64(X[s1]);   // 向零取整、饱和
 |===
 
-合计需要约 24 个主操作码，标量可分配的空闲是 30 个（R 20 + I 5 + 固定 5），
-逃逸区 8 个独立于标量（预留给向量/矩阵）。加完全部扩展后仍余 14 个（含逃逸）。
-
-=== 13.4 为什么预留 64 位指令空间
-
-RISC-V 的向量指令只有 32 位，类型信息只能放进控制寄存器（vtype 与 vsetvli），
-代价是：同一循环内不能混用不同类型；每次切换要额外指令；类型成为全局状态。
-
-RM 预留 64 位指令字：payload 共 57 位（word0 的 25 位 + word1 的 32 位），
-足以把类型、长度、掩码等字段直接放进指令本身。
-
-本卷只保证这块空间不被标量占用，以及 64 位指令的取指与跳转边界（3.9 节）。
-字段怎么划分由向量/矩阵规范决定。
-
-=== 13.5 空间保障与均衡预算
-
-标量编码空间共 128 个主操作码，已用 90 个（70%），*空闲 38 个（30%）*。
-把扩展按优先级分成三档，逐区对账：
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 区 | 总数 | 已用 | 空闲 | P0 承诺 | P1 计划 | 加完 P0+P1 剩余
-| R 区 | 46 | 26 | 20 | 7（位域、CRC、SWAR、Zba、clmul、AES） | 6（SHA、128 位 CAS、浮点倒数、取整、推测屏障） | *7*
-| I 区 | 42 | 37 | 5 | 2（预取、cache 块清零） | 0 | *3* |
-| 固定区 | 32 | 27 | 5 | 2（CPY/SET） | 0 | *3* |
-| 逃逸区 | 8 | 0 | 8 | 8（向量/矩阵前缀） | 0 | 独立于标量（2^60 种编码）
-| *合计* | *128* | *90* | *38* | 11 | 6 | *13 个主操作码 + 逃逸 8 个* |
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.d.lu` | g3 / op 0x37 / fmt 0 | `0x20903DC2` | `fcvt.d.lu f8, r9` | X[d] = FCVT_uint64_f64(X[s1]);
 |===
 
-P2（低优先级，有剩余就用）：SM3/SM4、位矩阵乘、比较立即数分支、BTI/PAC/MTE。
-最后一类建议放进逃逸前缀（安全扩展不属于标量算术），不占标量主操作码。
-
-NOTE: 比较立即数分支是唯一可能吃满固定区的扩展（4–6 个主操作码）。
-对比五家时已确认它们都没有这条指令，因此定为 P2；若真要做，可从相邻的 I 区空闲段借用。
-
-=== 13.6 借用规则（防止任何一区先撞墙）
-
-译码由 *128 项格式表* 驱动（每项 3 位，共 384 位），而不是硬编码的区间比较，
-因此“分区”只是分配策略，不是硬约束。规则如下：
-
-. 某区提前用尽时，从*相邻*空闲段借用主操作码，格式仍按表登记。
-. 借用只涉及少数指令重新编号，编码表由脚本重新生成，一致性由冲突检查保证。
-. 逃逸区（0x78–0x7F）永远不借出：向量与矩阵的编码空间完全独立。
-. 标量扩展不得占用逃逸区，否则会破坏“64 位指令前缀”的唯一性。
-
-=== 13.7 最坏情况检验
-
-假设 13.3 的*全部*扩展（含 P2，共约 24 个主操作码）都实现：
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 项 | 数量
-| 空闲主操作码 | 38
-| 全部扩展所需 | 约 24
-| 剩余 | *约 14*
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.lu.d` | g2 / op 0x0F / fmt 0 | `0x209023C2` | `fcvt.lu.d r8, f9` | X[d] = FCVT_f64_uint64(X[s1]);   // 向零取整、饱和
 |===
 
-结论：即使把所有候选扩展一次做完，仍余约 14 个主操作码（约 11% 的编码空间），
-且向量的 2^60 编码空间不受任何影响。
-
-=== 13.8 扩展落位表（证明预算可执行）
-
-把 13.3 的扩展逐项落到具体主操作码，验证 13.5 的预算不是纸面数字：
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 优先级 | 扩展 | 建议主操作码 | 格式 | 剩余空闲
-| P0 | 位域插入/提取 bfi/bfx | 0x1A | R | 0x1B–0x2D
-| P0 | CRC32/CRC32C | 0x1B | R | —
-| P0 | SWAR 字节并行运算（2 组） | 0x1C–0x1D | R | —
-| P0 | Zba 地址生成 | 0x1E | R | —
-| P0 | clmul/clmulh | 0x1F | R | —
-| P0 | AES 轮函数 | 0x20 | R | —
-| P0 | 预取 prefetch | 0x52 | I | 0x53–0x57
-| P0 | cache 块清零 cbo.zero | 0x53 | I | —
-| P0 | CPY/SET 字符串加速 | 0x72–0x73 | 固定 | 0x74–0x77
-| P1 | SHA-256 轮（2 组） | 0x21–0x22 | R | 0x23–0x2D
-| P1 | 128 位 CAS | 0x23 | R | —
-| P1 | 浮点倒数估计 frecpe/frsqrte | 0x24 | R | —
-| P1 | 取整 frintn/frintz | 0x25 | R | —
-| P1 | 推测屏障 csdb/ssbb | 0x26 | R | —
-| P2 | SM3/SM4 | 0x27–0x28 | R | 0x29–0x2D
-| P2 | 位矩阵乘 bmatxor/bmator | 0x29 | R | —
-| P2 | 比较立即数分支（4–6 条） | 0x74–0x77 | 固定 | 0 剩余
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.h.w` | g3 / op 0x38 / fmt 0 | `0x20903E02` | `fcvt.h.w f8, r9` | X[d] = FCVT_int32_f16(X[s1]);
 |===
 
-落位后的用量：
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 场景 | R 区 | I 区 | 固定区 | 逃逸区 |
-| 现状 | 26/46 | 37/42 | 27/32 | 0/8（8 个前缀全部预留） |
-| 加完 P0 | 33/46 | 39/42 | 29/32 | 0/8 |
-| 加完 P0+P1 | 39/46 | 39/42 | 29/32 | 0/8 |
-| 加完 P0+P1+P2 | 42/46 | 39/42 | 32/32 | 0/8 |
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.w.h` | g2 / op 0x10 / fmt 0 | `0x20902402` | `fcvt.w.h r8, f9` | X[d] = FCVT_f16_int32(X[s1]);   // 向零取整、饱和
 |===
 
-结论：
-
-* 做完 P0+P1 后，R 区还空 7 个、I 区空 3 个、固定区空 3 个——*三区都有余量*。
-* 只有把 P2 的“比较立即数分支”也做完，固定区才会恰好用满；它本来就是可选项。
-* 8 个逃逸前缀始终不被标量占用，留给向量/矩阵规范。
-
-== 14. 指令统计
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 类别 | 条数 | 主操作码
-| 整数算术 | 32 | 0x0
-| 位操作 | 29 | 0x1
-| 单目运算 | 7 | 0x2
-| 条件执行 | 3 | 0x3、0x52
-| 系统指令 | 14 | 0x4–0x45
-| 索引访存 | 11 | 0x5、0x6
-| 原子操作 | 24 | 0x7、0x8
-| 成对访存 | 2 | 0x9、0xa
-| 浮点算术 | 70 | 0xb–0x11
-| 浮点 FMA | 16 | 0x12、0x13、0x14、0x15
-| 浮点比较 | 42 | 0x16
-| 浮点转换 | 98 | 0x17、0x18
-| 浮点搬移 | 11 | 0x19
-| 立即数算术 | 7 | 0x2e–0x34
-| 标量访存 | 11 | 0x35–0x3f
-| 浮点访存 | 8 | 0x46–0x4d
-| 浮点控制 | 4 | 0x4e、0x4f、0x50、0x51
-| 条件分支 | 16 | 0x58–0x67
-| 跳转 | 5 | 0x68–0x6b、0x72
-| 位测试分支 | 2 | 0x6c、0x6d
-| 常量构造 | 4 | 0x6e、0x6f、0x70、0x71
-| *合计* | *416* | *90 个已用 / 128*
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.h.wu` | g3 / op 0x39 / fmt 0 | `0x20903E42` | `fcvt.h.wu f8, r9` | X[d] = FCVT_uint32_f16(X[s1]);
 |===
 
-NOTE: 条件选择家族 csel/cmov 共占 64 种编码（16 个条件寄存器 × 2 种取反 × 2 种操作），
-op 的另外两个值（2–3）保留；cseli 另占 major 0x52。统计表按 2 条助记符计。
-
-
-== 15. 待定事项
-
-. 条件寄存器实际使用数量（编码支持 16 个，ABI 实验后确定）。
-. 浮点寄存器的 ABI 分配比例（已确定总共 64 个；f32–f63 暂按调用者保存，可按实测调整）。
-. fp8 标量算术是否实现（当前保留编码，只要求转换与比较）。
-. 原子内存序的 aq/rl 组合语义细化（当前按标准 acquire/release）。
-. 非对齐访问策略（硬件完成或陷阱仿真，二选一）。
-. 索引访存的缩放是否可配置（当前按访问宽度固定）。
-. 名称：RM 为占位名。
-
-== 附录 A：完整编码表
-
-全部 416 条指令的助记符、格式、主操作码、功能码与示例编码见独立文件 *RM-Encoding-Table.adoc*。
-该文件由编码脚本从同一指令数据库生成，与本手册的格式定义逐位一致，并已通过编码冲突检查。
-
-== 附录 B：编码一致性检查
-
-生成脚本执行了以下检查：
-
-. 同一 (格式, 主操作码, 功能码) 不重复分配——结果：无冲突。
-. 同一主操作码只对应一种格式——结果：无冲突。
-. 所有字段值落在位宽范围内——结果：通过。
-
-示例：add r8, r9, r10 编码为 0x20928000，反解得到 major = 0x00、funct = 0x00、rd = 8、rs1 = 9、rs2 = 10。
-
-== 附录 C：语义速查
-
-每类指令的语义都可以写成一行。表中 f 表示该类别的具体运算，
-sx / zx 为符号 / 零扩展，memN 为 N 位小端访存，pc 为程序计数器。
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 类别 | 语义模板
-| 整数算术 | r[rd] = f(r[rs1], r[rs2])，模 2^64；w 后缀再 sx32
-| 立即数算术 | r[rd] = f(r[rs1], sx(imm12))
-| 单目运算 | r[rd] = f(r[rs1])
-| 位操作 | r[rd] = f(r[rs1], r[rs2] 或 shamt)
-| 条件执行 | r[rd] = (r[cr] & 1) ? r[rs1] : (rs2 或 r[rd])
-| 标量加载 | r[rd] = sx 或 zx(memN[r[rs1] + sx(imm12)], N)
-| 标量存储 | memN[r[rs1] + sx(imm12)] = r[rs2]
-| 索引访存 | addr = r[rs1] + r[rs2] × 访问宽度
-| 成对加载 | r[rd] = mem64[b+imm]；r[rd+1] = mem64[b+imm+8]（rd 偶数）
-| 成对存储 | mem64[b+imm] = r[rd]；mem64[b+imm+8] = r[rd+1]
-| 原子读改写 | old = mem；mem = f(old, r[rs2])；r[rd] = old（aq/rl 约束顺序）
-| 比较交换 | old = mem；if (old == r[rd]) mem = r[rs2]；r[rd] = old
-| 条件分支 | pc = cond ? pc + sx(off)*4 : pc + 4
-| 跳转 | pc = 目标；bl / jirl 先写链接寄存器
-| 位测试分支 | pc = ((r[rs] >> bit) & 1) == 取反 ? pc + sx(off)*4 : pc + 4
-| 常量构造 | r[rd] = imm 或 PC + imm
-| CSR | r[rd] = csr；csr = f(csr, r[rs1])
-| 系统指令 | 陷入、屏障、等待、计数器读取，不写通用寄存器（除 rdcycle/rdtime）
-| 浮点算术 | f[fd] = f(f[fs1], f[fs2])，按 rm 舍入，遵循 IEEE 754
-| 浮点 FMA | f[fd] = f[fd] ± f[fs1] × f[fs2]
-| 浮点比较 | r[rd] = 0 或 1
-| 浮点转换 | 按 IEEE 754 转换，越界饱和、NaN 返回最大值
-| 浮点访存 | f[fd] = memN[基址] 或 memN[基址] = f[fs2]
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.wu.h` | g2 / op 0x11 / fmt 0 | `0x20902442` | `fcvt.wu.h r8, f9` | X[d] = FCVT_f16_uint32(X[s1]);   // 向零取整、饱和
 |===
 
-反过来，任何一条指令只要回答三个问题就能讲清语义：
-读哪些寄存器、写哪个寄存器、是否访问内存或改变 pc。
-
-== 附录 D：编码密度
-
-先看*主操作码余额*（这才是扩展空间的真实单位），再看已分配主操作码内部的槽位填充率：
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 区 | 主操作码总数 | 已分配 | *空闲* |
-| R 区 | 46 | 26 | 20 |
-| I 区 | 42 | 37 | 5 |
-| 固定区 | 32 | 27 | 5 |
-| 逃逸区 | 8 | 0 | 8（预留） |
-| *合计* | *128* | *90* | *38* |
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.h.l` | g3 / op 0x3A / fmt 0 | `0x20903E82` | `fcvt.h.l f8, r9` | X[d] = FCVT_int64_f16(X[s1]);
 |===
 
-下表统计的是*已分配主操作码内部的槽位填充率*，不是空间余额：
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 格式 | 已分配主操作码 | 每条容量 | 已放指令 | 槽位容量 | 槽位填充率
-| R（funct 7 位） | 24 | 128 | 350 | 3072 | 11%
-| I（funct 1 位） | 37 | 2 | 37 | 74 | 50%
-| P 成对访存 | 2 | 1 | 2 | 2 | 100%
-| B2 分支 | 11 | 1 | 11 | 11 | 100%
-| B1 分支 | 8 | 1 | 8 | 8 | 100%
-| J 跳转 | 2 | 1 | 2 | 2 | 100%
-| BT 位测试 | 2 | 1 | 2 | 2 | 100%
-| U 常量 | 2 | 1 | 2 | 2 | 100%
-| MZ 常量 | 2 | 1 | 2 | 2 | 100%
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.l.h` | g2 / op 0x12 / fmt 0 | `0x20902482` | `fcvt.l.h r8, f9` | X[d] = FCVT_f16_int64(X[s1]);   // 向零取整、饱和
 |===
 
-读法：
-
-* *100% 不是“满了”。* 固定格式（分支、跳转、常量、成对访存）没有 funct 位，
-  一个主操作码只能放一条指令，所以“已放指令 / 槽位容量”必然是 100%。
-  它只说明“已分配的主操作码都物尽其用”，不说明没有扩展空间——固定区还有 5 个空闲主操作码。
-* *R 格式 11% 是正常的*：一个主操作码能装 128 条指令，24 个 R 主操作码共 3072 槽，
-  目前只放了 350 条。R 区的空间实际上非常宽裕。
-* *两处口径别混*：本表看“已分配主操作码用得满不满”，13.5 节看“还剩几个主操作码”。
-  扩展能力由后者决定，所以预算按*主操作码个数*算。
-
-密度低于 25% 的主操作码（20 个，都是 R 格式，可继续在 funct 里加指令）：
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 主操作码 | 类别 | 已用/容量 | 利用率
-| 0x1 | 位操作 | 29/128 | 23%
-| 0x2 | 单目运算 | 7/128 | 5%
-| 0x3 | 条件执行 | 2/128 | 2%
-| 0x4 | 系统指令 | 8/128 | 6%
-| 0x5 | 索引访存 | 7/128 | 5%
-| 0x6 | 索引访存 | 4/128 | 3%
-| 0x7 | 原子操作 | 22/128 | 17%
-| 0x8 | 原子操作 | 2/128 | 2%
-| 0xb | 浮点算术 | 10/128 | 8%
-| 0xc | 浮点算术 | 10/128 | 8%
-| 0xd | 浮点算术 | 10/128 | 8%
-| 0xe | 浮点算术 | 10/128 | 8%
-| 0xf | 浮点算术 | 10/128 | 8%
-| 0x10 | 浮点算术 | 10/128 | 8%
-| 0x11 | 浮点算术 | 10/128 | 8%
-| 0x12 | 浮点 FMA | 4/128 | 3%
-| 0x13 | 浮点 FMA | 4/128 | 3%
-| 0x14 | 浮点 FMA | 4/128 | 3%
-| 0x15 | 浮点 FMA | 4/128 | 3%
-| 0x19 | 浮点搬移 | 11/128 | 9%
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.h.lu` | g3 / op 0x3B / fmt 0 | `0x20903EC2` | `fcvt.h.lu f8, r9` | X[d] = FCVT_uint64_f16(X[s1]);
 |===
 
-结论：R 区还有约 2700 个 funct 槽位空着，但真正要精打细算的是*主操作码余额*：
-R 区 20、I 区 6、固定区 6。固定格式的“100%”只是说明每个已分配主操作码都只有一条指令，
-扩展时要新占一个主操作码，而不是往当前主操作码里塞。
-
-=== D.2 编码适用范围（百分比口径）
-
-用百分比回答一个问题：这套编码*能覆盖什么、还剩多少*。
-
-==== 主操作码总账
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 口径 | 数量 | 占 128 个主操作码
-| 标量可用 | 120 | *93.75%*
-| 逃逸区预留（向量/矩阵等 64 位指令） | 8 | 6.25%
-| 已用 | 90 | *70.31%*
-| 空闲 | 38 | *29.69%*
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.lu.h` | g2 / op 0x13 / fmt 0 | `0x209024C2` | `fcvt.lu.h r8, f9` | X[d] = FCVT_f16_uint64(X[s1]);   // 向零取整、饱和
 |===
 
-==== 按区
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 区 | 已用/总数 | 占全部主操作码 | 区内使用率 | 区内余量
-| R 区 | 26/46 | 20.31% | 56.52% | 43.48%
-| I 区 | 37/42 | 28.91% | 88.10% | 11.90%
-| 固定区 | 27/32 | 21.09% | 84.38% | 15.63%
-| 逃逸区 | 0/8 | 0% | 0% | 100%（预留）
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.bf.w` | g3 / op 0x3C / fmt 0 | `0x20903F02` | `fcvt.bf.w f8, r9` | X[d] = FCVT_int32_bf16(X[s1]);
 |===
 
-==== 指令条数与槽位
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 格式 | 指令数 | 指令占比 | 主操作码 | 槽位容量 | 槽位利用率
-| R | 350 | *84.13%* | 24 | 3072 | 11.39%
-| I | 37 | 8.89% | 37 | 74 | 50.00%
-| 固定格式（P/B2/B1/J/BT/U/MZ） | 29 | 6.97% | 29 | 29 | 100.00%
-| *合计* | *416* | *100%* | *90* | *3175* | *13.10%*
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.w.bf` | g2 / op 0x14 / fmt 0 | `0x20902502` | `fcvt.w.bf r8, f9` | X[d] = FCVT_bf16_int32(X[s1]);   // 向零取整、饱和
 |===
 
-==== 扩展之后
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 阶段 | 已用/128 | 占全部主操作码 | 剩余
-| 现状 | 90 | 70.31% | 38
-| 加完 P0 | 101 | 78.91% | 27
-| 加完 P0+P1 | 107 | 83.59% | 21
-| 全部（含 P2） | 114 | 89.06% | 14
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.bf.wu` | g3 / op 0x3D / fmt 0 | `0x20903F42` | `fcvt.bf.wu f8, r9` | X[d] = FCVT_uint32_bf16(X[s1]);
 |===
 
-==== 怎么读这些百分比
-
-* *R 格式用 18.75% 的主操作码承载 84.13% 的指令*——一个主操作码 128 条指令，
-  R 区 24 个主操作码共 3072 槽，目前只用掉 11.39%。
-* *固定格式用 22.66% 的主操作码只承载 6.97% 的指令*——分支、跳转、常量最“贵”，
-  每条占一个主操作码，固定区余量（15.63%）要精打细算。
-* *总槽位利用率 13.10% 不代表空间紧张*：标量空间的真实单位是主操作码（已用 70.31%）。
-* *逃逸区 6.25% 的主操作码提供 2^60 种编码*，是标量槽位总数（3175）的约 3.6×10^14 倍。
-* *扩展到底还剩多少*：全部扩展做完占 89.06%，即还剩 14 个主操作码（10.94%）。
-
-== 附录 E：最小原型验证
-
-为了证明这套编码可以真正汇编并执行，实现了一个最小原型（RM-Tools/iss.cjs）：
-约 300 行，含两遍汇编器（支持标签、伪指令 csel/cmov）与 64 位寄存器 + 64 KB 内存的解释器。
-
-回归测试（RM-Tools/tests.cjs）八项全部通过：
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 程序 | 指令数 | 执行步数 | 验证结果
-| factorial(10)（循环 + mul + beqz + b） | 9 | 46 | mem[0] = 3628800 ✓
-| min / max / abs（slt + csel + cmov + neg） | 16 | 16 | 3 / 7 / 5 ✓
-| 函数调用（bl / jr） | 8 | 8 | mem[32] = 15 ✓
-| strlen（lbu / beqz / add） | 20 | 43 | mem[40] = 5，字符串 "hello" ✓
-| 原子加（amoadd.d） | 8 | 8 | 旧值 0、内存 5 ✓
-| CAS 加锁（cas.d） | 11 | 11 | 旧值 0、锁变 1 ✓
-| 成对保存（stp / ldp，imm13×8） | 11 | 11 | 0x11 / 0x22 往返 ✓
-| 浮点（fadd / fmul / fcvt / feq / flt / fmv） | 21 | 22 | 5、6、0、1、0、1、5.0 位模式 ✓
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.wu.bf` | g2 / op 0x15 / fmt 0 | `0x20902542` | `fcvt.wu.bf r8, f9` | X[d] = FCVT_bf16_uint32(X[s1]);   // 向零取整、饱和
 |===
 
-原型覆盖的编码：R、I、B1、B2、J、U、MZ 七种格式与主操作码 0x00、0x01、0x02、0x03、0x04、0x2E–0x3F、0x58–0x6F。
-汇编器输出可直接与 RM-Test-Vectors.csv 比对，作为编码一致性的第二重校验。
-
-这一步同时验证了两件设计主张：
-
-. *条件执行确实能消除分支*：min/max/abs 三个函数分别用一条 csel/cmov 完成，没有产生任何分支；
-. *编码可以自洽执行*：汇编 → 编码 → 反解 → 执行 → 校验，全链路没有歧义。
-
-=== E.2 编码表交叉校验
-
-汇编器额外实现了一条“查表回退”路径：遇到内置表之外的助记符时，直接按 RM-Encoding-Table 导出的
-isa_table.json 编码。这样可以把 416 条测试向量逐条汇编、与表里的期望编码比对：
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 检查 | 结果
-| 测试向量条数 | 416
-| 汇编结果与期望编码一致 | *416 / 416*
-| 不一致 | 0
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.bf.l` | g3 / op 0x3E / fmt 0 | `0x20903F82` | `fcvt.bf.l f8, r9` | X[d] = FCVT_int64_bf16(X[s1]);
 |===
 
-=== E.3 交叉校验修掉的不一致
-
-这轮交叉校验不是走形式——它抓出了六处真实的不一致，全部已修正：
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 问题 | 性质 | 修正
-| csel/cmov 的示例编码把 cr 编成了 0 | 数据源错误 | funct = cr[6:3]\|inv[2]\|op[1:0]，示例取 c1、c2
-| 系统指令（ecall/fence 等）的 rs1/rs2 非零 | 示例编码错误 | 这些指令的寄存器字段固定为 0
-| CAS 的 w 位放错位置 | 规范与实现不一致 | w 位在 funct[4]，cas.w = 0x10
-| 单目指令的 rs2 字段非零 | 示例编码错误 | clz/ctz/cpop/mv 等的 rs2 固定为 0
-| 索引存储的数据寄存器位置 | 示例与语义不符 | rd 存数据源，rs1 基址，rs2 索引
-| 浮点转换的 rs2 字段非零 | 示例编码错误 | fcvt 为两操作数，rs2 = 0
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.l.bf` | g2 / op 0x16 / fmt 0 | `0x20902582` | `fcvt.l.bf r8, f9` | X[d] = FCVT_bf16_int64(X[s1]);   // 向零取整、饱和
 |===
 
-这说明“指令表 + 汇编器 + 模拟器”三者互为校验是必要的：单看任何一方都发现不了这类偏移。
-
-=== E.4 编码一致性检查
-
-用脚本对编码表、汇编器与手册做交叉核对：
+==== 转换与分类（group 3）
 
 [%autowidth,options="header"]
 |===
-| 检查项 | 结果
-| 标量指令是否落入向量逃逸区 0x78–0x7F | 无（最大主操作码 0x71）✓
-| 主操作码是否超出 7 位 | 无 ✓
-| 系统指令 funct 分配（0x04） | 标量 0–7、特权 8–9、无冲突 ✓
-| 原型专用 exit（funct 0x0A）是否写进架构 | 否，仅原型内置 ✓
-| 编码表与汇编器是否一致 | 416 / 416 ✓
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.bf.lu` | g3 / op 0x3F / fmt 0 | `0x20903FC2` | `fcvt.bf.lu f8, r9` | X[d] = FCVT_uint64_bf16(X[s1]);
 |===
 
-顺带修掉一处格式码不一致：浮点比较/转换的 funct 里，格式码必须按规范用
-0 = e4m3、1 = e5m2、2 = ue5m3、3 = f16、4 = bf16、5 = f32、6 = f64，
-而早期脚本误用了数组下标（f32=0…），已全部修正并重新生成编码表。
-
-== 附录 Z：统一寄存器模型（ADR-001，2026-12-03 采纳）
-
-本附录是规范性的，优先级高于正文中与之冲突的旧描述。
-
-=== Z.1 寄存器
-
-* RM 只有一组 64 个架构寄存器 r0–r63，每寄存器 64 位，**无类型**。
-* f0–f63 不是独立寄存器，而是 r0–r63 的语法别名（汇编器可写 fN，编码与 rN 相同）。
-* 整数、标量浮点（全部 7 种格式）都使用这 64 个寄存器；宽向量使用独立的向量寄存器组，不属于本附录范围。
-
-=== Z.2 写语义
-
-* 任何指令写寄存器时，未写到的更高位一律清零（在当前寄存器宽度范围内）。
-* 禁止"部分写保留高位"的指令语义。
-* 架构寄存器复位值为 0。
-
-=== Z.3 窄浮点格式的规范表示
+==== 比较 / 浮点→整数（group 2）
 
 [%autowidth,options="header"]
 |===
-| 格式 | 寄存器内的表示
-
-| f64 | 完整 64 位 IEEE-754 位模式
-| f32 | 低 32 位为 IEEE-754 位模式，高 32 位为 0
-| f16 / bf16 | 低 16 位，高 48 位为 0
-| fp8（e4m3/e5m3/ue5m3） | 低 8 位，高 56 位为 0
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fcvt.lu.bf` | g2 / op 0x17 / fmt 0 | `0x209025C2` | `fcvt.lu.bf r8, f9` | X[d] = FCVT_bf16_uint64(X[s1]);   // 向零取整、饱和
 |===
 
-=== Z.4 fcsr
+==== 转换与分类（group 3）
 
-* 舍入模式与浮点异常标志仍由独立的 fcsr 状态保存（frcsr/fscsr/frrm/frflags）。
-* fcsr 不随寄存器统一而消失，是操作系统必须 lazy save 的独立状态。
+[%autowidth,options="header"]
+|===
+| 助记符 | group/op/fmt | 示例编码 | 汇编示例 | 操作
+| `fclass.s` | g3 / op 0x2A / fmt 0 | `0x20903A82` | `fclass.s  r8, f9` | X[d] = FCLASS_s(X[s1]);   // 10 位分类掩码
+| `fclass.d` | g3 / op 0x2B / fmt 0 | `0x20903AC2` | `fclass.d  r8, f9` | X[d] = FCLASS_d(X[s1]);   // 10 位分类掩码
+| `fclass.h` | g3 / op 0x2C / fmt 0 | `0x20903B02` | `fclass.h  r8, f9` | X[d] = FCLASS_h(X[s1]);   // 10 位分类掩码
+| `fclass.bf` | g3 / op 0x2D / fmt 0 | `0x20903B42` | `fclass.bf  r8, f9` | X[d] = FCLASS_bf(X[s1]);   // 10 位分类掩码
+|===
 
-=== Z.5 ABI
+=== 4.4 转换与分类
 
-* 只有一套调用约定：参数、返回值、callee-saved 列表均只有一份；无浮点专用保存区。
-* 线程上下文中的标量状态为 64 × 8 字节。
+* `fcvt.<dst>.<src>`：`<dst>` 与 `<src>` 可以是 fp 格式（s/d/h/bf/e4m3/e5m2/ue5m3）或整数（w/wu/l/lu）。
+  * fp↔fp：group 3，`op = 6×src + dst'`（src ≠ dst）。
+  * 整数→fp：group 3，`op = 48 + 4×fmt + kind`（kind：w=0, wu=1, l=2, lu=3）。
+  * fp→整数：group 2，`op = 8 + 4×fmt + kind`；向零取整，越界饱和。
+* `fclass.<fmt>`：group 3，`op = 42 + fmt`；结果 10 位掩码（同 RISC-V FCLASS）：
+  0 -inf、1 负规格化、2 负次正规、3 -0、4 +0、5 正次正规、6 正规格化、7 +inf、8 sNaN、9 qNaN。
+* `fmin`/`fmax`：任一操作数为 NaN 时结果为 NaN。
 
-=== Z.6 编码
+== 5. class 2：ALU / CSEL（13 条）
 
-* 统一寄存器不改变任何已有指令的位模式：FP 指令仍使用 6 位寄存器字段，只是语义指向统一寄存器文件。
-* 向量指令与向量↔标量搬移指令放在向量指令集（逃逸区 0x78–0x7F）中定义，不占用标量指令编码。
+=== 5.1 编码
+
+```
+ 31    27 26    21 20 19 18  16 15            5 4  3   1 0
++--------+--------+----+------+---------------+----+-----+---+
+|   rd   |  rs1   |sub |      payload 15 位       |class| 0 |
++--------+--------+----+------+---------------+----+-----+---+
+ 31    26 25    20 19 18    15 14            4 3   1 0
+
+sub = 0（I-ALU）：funct4[18:15] + imm11[14:4]
+sub = 1（CSEL/CMOV/CSELI）：funct2[18:17] + 12 位 + 保留
+     csel  : rs2[16:11] + cr[10:7]
+     cmov  : 保留/0[16:11] + cr[10:7]（源操作数在 rs1[25:20]）
+     cseli : imm7[16:10] + cr[9:6]
+class  = bits[3:1] = 2
+```
+
+=== 5.2 Decode
+
+```
+integer d = UInt(word);
+if d[0] != 0 or d[3:1] != 2 then UNDEFINED;
+integer rd  = d[31:26];
+integer rs1 = d[25:20];
+integer sub = d[19];
+if sub == 0 then
+    integer funct4 = d[18:15];
+    integer imm11  = SignExtend(d[14:4], 11);
+else
+    integer funct2 = d[18:17];
+    if funct2 == 0 then integer rs2 = d[16:11]; integer cr = d[10:7];
+    if funct2 == 1 then integer cr = d[10:7];
+    if funct2 == 2 then integer imm7 = SignExtend(d[16:10], 7); integer cr = d[9:6];
+```
+
+=== 5.3 指令表
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 字段 | 示例编码 | 汇编示例 | 操作
+| `slli` | I-ALU funct4=0x7 | `0x20938044` | `slli r8, r9, 4` | X[d] = X[s1] << (imm11 & 63);
+| `srli` | I-ALU funct4=0x8 | `0x20940044` | `srli r8, r9, 4` | X[d] = X[s1] >> (imm11 & 63);
+| `srai` | I-ALU funct4=0x9 | `0x20948044` | `srai r8, r9, 4` | X[d] = SInt(X[s1]) >> (imm11 & 63);
+| `csel` | CSEL funct2=0 | `0x20985084` | `csel r8, r9, r10, c1` | X[d] = (X[cr][0] != 0) ? X[s1] : X[s2];
+| `cmov` | CSEL funct2=1 | `0x209A0104` | `cmov r8, r9, c2` | if (X[cr][0] != 0) then X[d] = X[s1];      // 否则 X[d] 不变
+| `addi` | I-ALU funct4=0x0 | `0x20907F84` | `addi r8, r9, -8` | X[d] = X[s1] + SExt(imm11);
+| `andi` | I-ALU funct4=0xA | `0x20957F84` | `andi r8, r9, -8` | X[d] = X[s1] & SExt(imm11);
+| `ori` | I-ALU funct4=0xB | `0x2095FF84` | `ori r8, r9, -8` | X[d] = X[s1] \| SExt(imm11);
+| `xori` | I-ALU funct4=0xC | `0x20967F84` | `xori r8, r9, -8` | X[d] = X[s1] ^ SExt(imm11);
+| `slti` | I-ALU funct4=0xE | `0x20977F84` | `slti r8, r9, -8` | X[d] = (SInt(X[s1]) < SInt(imm11)) ? 1 : 0;
+| `sltiu` | I-ALU funct4=0xF | `0x2097FF84` | `sltiu r8, r9, -8` | X[d] = (X[s1] < UInt(SExt(imm11))) ? 1 : 0;
+| `addiw` | I-ALU funct4=0x1 | `0x2090FF84` | `addiw r8, r9, -8` | X[d] = SExt32(X[s1] + SExt(imm11));
+| `cseli` | CSEL funct2=2 | `0x209C1444` | `cseli r8, r9, 5, c1` | X[d] = (X[cr][0] != 0) ? X[s1] : SExt(imm7);
+|===
+
+I-ALU `funct4`：0 addi、1 addiw、7 slli、8 srli、9 srai、0xA andi、0xB ori、0xC xori、
+0xE slti、0xF sltiu（0x2–0x6、0xD 预留）。`csel/cmov` 的条件是 `X[cr][0]`；
+`cmov` 条件不成立时不改 `X[d]`。
+
+== 6. class 3：LOAD / STORE（13 条）
+
+=== 6.1 编码
+
+```
+ 31    27 26    21 20    17 16            5 4  3   1 0
++--------+--------+--------+--------------+----+-----+---+
+|   rd   |  rs1   | funct4 |    imm12       |class| 0 |
++--------+--------+--------+--------------+----+-----+---+
+ 31    26 25    20 19    16 15            4 3   1 0
+
+funct4 : load 0 lb, 1 lbu, 2 lh, 3 lhu, 4 lw, 5 lwu, 6 ld, 7 ldp
+         store 8 sb, 9 sh, 10 sw, 11 sd, 12 stp
+imm12  : bits[15:4]，有符号，按访问宽度缩放（imm = imm12 × 访问字节数）
+class  : bits[3:1] = 3
+```
+
+=== 6.2 Decode
+
+```
+integer d = UInt(word);
+if d[0] != 0 or d[3:1] != 3 then UNDEFINED;
+integer rd  = d[31:26];
+integer rs1 = d[25:20];
+integer funct4 = d[19:16];
+integer imm12  = SignExtend(d[15:4], 12);
+integer scale = (funct4 == 2 || funct4 == 3 || funct4 == 9) ? 1
+              : (funct4 == 4 || funct4 == 5 || funct4 == 10) ? 2
+              : 3;                       // 字节偏移 = imm12 << scale
+```
+
+=== 6.3 指令表
+
+`ldp` / `stp` 的 `rd` 必须为偶数（寄存器对 `rd`、`rd+1`，地址连续 8 字节）。
+
+[%autowidth,options="header"]
+|===
+| 助记符 | funct4 | 缩放 | 示例编码 | 汇编示例 | 操作
+| `ldp` | 7 | ×8 | `0xB1270006` | `ldp r44, 0(sp)` | addr = X[s1] + SExt(imm12) << 3; X[d] = MEM64[addr]; X[d+1] = MEM64[addr+8];  // rd 必须为偶数
+| `stp` | 12 | ×8 | `0xB12C0006` | `stp r44, 0(sp)` | addr = X[s1] + SExt(imm12) << 3; MEM64[addr] = X[d]; MEM64[addr+8] = X[d+1];  // rd 必须为偶数
+| `lb` | 0 | ×1 | `0x20900106` | `lb r8, 16(r9)` | X[d] = SExt8(MEM8[X[s1] + SExt(imm12) << 0]);
+| `lbu` | 1 | ×1 | `0x20910106` | `lbu r8, 16(r9)` | X[d] = ZExt8(MEM8[X[s1] + SExt(imm12) << 0]);
+| `lh` | 2 | ×2 | `0x20920086` | `lh r8, 16(r9)` | X[d] = SExt16(MEM16[X[s1] + SExt(imm12) << 1]);
+| `lhu` | 3 | ×2 | `0x20930086` | `lhu r8, 16(r9)` | X[d] = ZExt16(MEM16[X[s1] + SExt(imm12) << 1]);
+| `lw` | 4 | ×4 | `0x20940046` | `lw r8, 16(r9)` | X[d] = SExt32(MEM32[X[s1] + SExt(imm12) << 2]);
+| `lwu` | 5 | ×4 | `0x20950046` | `lwu r8, 16(r9)` | X[d] = ZExt32(MEM32[X[s1] + SExt(imm12) << 2]);
+| `ld` | 6 | ×8 | `0x20960026` | `ld r8, 16(r9)` | X[d] = MEM64[X[s1] + SExt(imm12) << 3];
+| `sb` | 8 | ×1 | `0x28980106` | `sb r10, 16(r9)` | MEM8[X[s1] + SExt(imm12) << 0]  = X[d][7:0];
+| `sh` | 9 | ×2 | `0x28990086` | `sh r10, 16(r9)` | MEM16[X[s1] + SExt(imm12) << 1] = X[d][15:0];
+| `sw` | 10 | ×4 | `0x289A0046` | `sw r10, 16(r9)` | MEM32[X[s1] + SExt(imm12) << 2] = X[d][31:0];
+| `sd` | 11 | ×8 | `0x289B0026` | `sd r10, 16(r9)` | MEM64[X[s1] + SExt(imm12) << 3] = X[d];
+|===
+
+funct4 13–15 预留（UNDEFINED）。
+
+== 7. class 4：SYSTEM（16 条）
+
+=== 7.1 编码
+
+```
+ 31    27 26 25 24      19 18    16 15            5 4  3   1 0
++--------+---+--+---------+--------+--------------+----+-----+---+
+|   rd   |sub|        payload 21 位               |class| 0 |
++--------+---+--+---------+--------+--------------+----+-----+---+
+
+sub = 0（CSR）：rs1[24:19] + funct3[18:16] + csr12[15:4]
+sub = 1（SYS/T-U）：funct3[24:22] + imm18[21:4]
+class = bits[3:1] = 4
+```
+
+=== 7.2 Decode
+
+```
+integer d = UInt(word);
+if d[0] != 0 or d[3:1] != 4 then UNDEFINED;
+integer rd  = d[31:26];
+integer sub = d[25];
+if sub == 0 then
+    integer rs1 = d[24:19]; integer funct3 = d[18:16]; integer csr = d[15:4];
+else
+    integer funct3 = d[24:22]; integer imm18 = d[21:4];
+```
+
+=== 7.3 指令表
+
+`lu12i` / `auipc` 的 `imm18` 是**有符号** 18 位（`SExt(imm18) << 12` / `<< 11`）。
+CSR 的 `csrrwi/csrrsi/csrrci` 用 `rs1` 字段承载 5 位零扩展立即数 `uimm5`。
+
+[%autowidth,options="header"]
+|===
+| 助记符 | 字段 | 示例编码 | 汇编示例 | 操作
+| `ecall` | SYS funct3=2 imm18=0x00 | `0x02800008` | `ecall` | 系统调用（A7 传号；本表未规定特权语义）
+| `ebreak` | SYS funct3=2 imm18=0x01 | `0x02800018` | `ebreak` | 断点陷入（调试器）
+| `wfi` | SYS funct3=2 imm18=0x02 | `0x02800028` | `wfi` | 等待中断（功能模型：NOP）
+| `fence` | SYS funct3=2 imm18=0x03 | `0x02800038` | `fence` | 内存屏障（顺序一致性）
+| `fence.i` | SYS funct3=2 imm18=0x04 | `0x02800048` | `fence.i` | 取指屏障（自修改代码后刷新取指）
+| `pause` | SYS funct3=2 imm18=0x05 | `0x02800058` | `pause` | 自旋提示（功能模型：NOP）
+| `rdcycle` | SYS funct3=2 imm18=0x06 | `0x02800068` | `rdcycle` | X[d] = 已执行周期数（实现相关，功能模型：步数）
+| `rdtime` | SYS funct3=2 imm18=0x07 | `0x02800078` | `rdtime` | X[d] = 时间计数（实现相关，功能模型：步数）
+| `csrrw` | CSR funct3=0 | `0x20481008` | `csrrw r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = X[rs1]; X[d] = t;
+| `csrrs` | CSR funct3=2 | `0x204A1008` | `csrrs r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = t \| X[rs1]; X[d] = t;
+| `csrrc` | CSR funct3=4 | `0x204C1008` | `csrrc r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = t & ~X[rs1]; X[d] = t;
+| `csrrwi` | CSR funct3=1 | `0x20491008` | `csrrwi r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = uimm5; X[d] = t;
+| `csrrsi` | CSR funct3=3 | `0x204B1008` | `csrrsi r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = t \| uimm5; X[d] = t;
+| `csrrci` | CSR funct3=5 | `0x204D1008` | `csrrci r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = t & ~uimm5; X[d] = t;
+| `lu12i` | SYS funct3=0 imm18=0x12345 | `0x22123458` | `lu12i r8, 0x12345` | X[d] = SExt(imm18) << 12;
+| `auipc` | SYS funct3=1 imm18=0x10 | `0x22400108` | `auipc r8, 0x10` | X[d] = PC + (SExt(imm18) << 11);
+|===
+
+CSR `funct3`：0 csrrw、1 csrrwi、2 csrrs、3 csrrsi、4 csrrc、5 csrrci（6–7 预留）。
+SYS/T-U `funct3`：0 lu12i、1 auipc、2 SYS（imm18 为系统操作号 0–7）；3–7 预留。
+
+== 8. class 5：BRANCH（14 条）
+
+=== 8.1 编码
+
+```
+ 31    27 26    21 20    17 16            5 4  3   1 0
++--------+--------+--------+--------------+----+-----+---+
+|  rs1   |  rs2   | funct4 |    off12       |class| 0 |
++--------+--------+--------+--------------+----+-----+---+
+ 31    26 25    20 19    16 15            4 3   1 0
+
+funct4 : 0 beq, 1 bne, 2 blt, 3 bge, 4 bltu, 5 bgeu
+         6 beqz, 7 bnez, 8 bltz, 9 bgez, 10 blez, 11 bgtz
+         12 tbz, 13 tbnz
+off12  : bits[15:4]，有符号，字节偏移 = off12 × 4（±8 KB）
+class  : bits[3:1] = 5
+```
+
+=== 8.2 Decode
+
+```
+integer d = UInt(word);
+if d[0] != 0 or d[3:1] != 5 then UNDEFINED;
+integer rs1 = d[31:26];
+integer rs2 = d[25:20];
+integer funct4 = d[19:16];
+integer offset = SignExtend(d[15:4], 12) << 2;
+```
+
+=== 8.3 指令表
+
+[%autowidth,options="header"]
+|===
+| 助记符 | funct4 | 示例编码 | 汇编示例 | 操作
+| `beq` | 0 | `0x2090004A` | `beq r8, r9, +16` | if X[rs1] == X[rs2] then PC = PC + offset;
+| `bne` | 1 | `0x2091004A` | `bne r8, r9, +16` | if X[rs1] != X[rs2] then PC = PC + offset;
+| `blt` | 2 | `0x2092004A` | `blt r8, r9, +16` | if SInt(X[rs1]) <  SInt(X[rs2]) then PC = PC + offset;
+| `bge` | 3 | `0x2093004A` | `bge r8, r9, +16` | if SInt(X[rs1]) >= SInt(X[rs2]) then PC = PC + offset;
+| `bltu` | 4 | `0x2094004A` | `bltu r8, r9, +16` | if X[rs1] <  X[rs2] then PC = PC + offset;
+| `bgeu` | 5 | `0x2095004A` | `bgeu r8, r9, +16` | if X[rs1] >= X[rs2] then PC = PC + offset;
+| `beqz` | 6 | `0x2006004A` | `beqz r8, +16` | if X[rs1] == 0 then PC = PC + offset;
+| `bnez` | 7 | `0x2007004A` | `bnez r8, +16` | if X[rs1] != 0 then PC = PC + offset;
+| `bltz` | 8 | `0x2008004A` | `bltz r8, +16` | if SInt(X[rs1]) <  0 then PC = PC + offset;
+| `bgez` | 9 | `0x2009004A` | `bgez r8, +16` | if SInt(X[rs1]) >= 0 then PC = PC + offset;
+| `blez` | 10 | `0x200A004A` | `blez r8, +16` | if SInt(X[rs1]) <= 0 then PC = PC + offset;
+| `bgtz` | 11 | `0x200B004A` | `bgtz r8, +16` | if SInt(X[rs1]) >  0 then PC = PC + offset;
+| `tbz` | 12 | `0x205C004A` | `tbz r8, 5, +16` | if ((X[rs1] >> (rs2 & 63)) & 1) == 0 then PC = PC + offset;
+| `tbnz` | 13 | `0x205D004A` | `tbnz r8, 5, +16` | if ((X[rs1] >> (rs2 & 63)) & 1) != 0 then PC = PC + offset;
+|===
+
+未跳转时 `PC = PC + 4`。funct4 14–15 预留（UNDEFINED）。
+
+== 9. class 6：JAL / JALR（2 条）
+
+=== 9.1 编码
+
+```
+ 31    27 26 25 24                5 4  3   1 0
++--------+---+--+-----------------+----+-----+---+
+|   rd   |sub|      payload 21 位  |class| 0 |
++--------+---+--+-----------------+----+-----+---+
+
+sub = 0（JAL）：off21[24:4]，有符号，字节偏移 = off21 × 4（±4 MB）
+sub = 1（JALR）：rs1[24:19] + imm15[18:4]（±16 KB）
+class = bits[3:1] = 6
+```
+
+=== 9.2 Decode
+
+```
+integer d = UInt(word);
+if d[0] != 0 or d[3:1] != 6 then UNDEFINED;
+integer rd  = d[31:26];
+integer sub = d[25];
+if sub == 0 then
+    integer offset = SignExtend(d[24:4], 21) << 2;
+else
+    integer rs1 = d[24:19];
+    integer imm = SignExtend(d[18:4], 15);
+```
+
+=== 9.3 指令表
+
+[%autowidth,options="header"]
+|===
+| 助记符 | subop | 示例编码 | 汇编示例 | 操作
+| `jal` | 0 | `0x4000008C` | `jal r16, +0x20` | t = PC + 4; PC = PC + offset; if rd != 0 then X[rd] = t;   // rd=0 表示不链接
+| `jalr` | 1 | `0x4248008C` | `jalr r16, r9, 8` | t = PC + 4; PC = X[rs1] + imm; if rd != 0 then X[rd] = t;  // rd=0 表示不链接
+|===
+
+[IMPORTANT]
+====
+`JAL` / `JALR` 的 **`rd = 0` 表示不链接**（不写 r0），这是编码规则；
+r0 本身仍是普通寄存器（没有硬连零寄存器）。
+====
+
+== 10. 伪指令与别名
+
+伪指令由汇编器展开成一条或多条真实指令（`_tools/check-pseudo-v13.py` 校验展开后的机器码一致）。
+
+=== 10.1 分支 / 比较
+
+| 伪指令 | 展开 |
+|---|---|
+| `bgt rs1, rs2, off` | `blt rs2, rs1, off`（源码交换） |
+| `ble rs1, rs2, off` | `bge rs2, rs1, off` |
+| `bgtu rs1, rs2, off` | `bltu rs2, rs1, off` |
+| `bleu rs1, rs2, off` | `bgeu rs2, rs1, off` |
+| `fgt.<fmt> rd, rs1, rs2` | `flt.<fmt> rd, rs2, rs1` |
+| `fge.<fmt> rd, rs1, rs2` | `fle.<fmt> rd, rs2, rs1` |
+| `fne.<fmt> rd, rs1, rs2` | `feq.<fmt> rd, rs1, rs2` + `xori rd, rd, 1` |
+
+=== 10.2 跳转 / 调用
+
+| 伪指令 | 展开 |
+|---|---|
+| `j off` / `b off` | `jal r0, off`（不链接） |
+| `call off` / `bl off` | `jal r16, off`（r16 = ra） |
+| `jr rs` | `jalr r0, rs, 0`（不链接） |
+| `ret` | `jalr r0, r16, 0` |
+| `nop` | `addi r0, r0, 0` |
+
+=== 10.3 浮点访存别名（统一寄存器文件）
+
+| 伪指令 | 展开 |
+|---|---|
+| `fld fd, imm(rs)` | `ld rd, imm(rs)`（fd 与 rd 同号） |
+| `fsd fs, imm(rs)` | `sd rs, imm(rs)` |
+| `flw` / `fsw` | `lw` / `sw` |
+| `flh` / `fsh` | `lh` / `sh` |
+| `flb8` / `fsb8` | `lb` / `sb` |
+| `fmv.x.d rd, fs` / `fmv.d.x fd, rs` | `mv rd, rs`（位模式搬运） |
+| `fmv.x.w` / `fmv.w.x` | `mv rd, rs` |
+
+=== 10.4 常量 / 地址
+
+| 伪指令 | 展开 |
+|---|---|
+| `li rd, imm` | `lu12i rd, hi; addi rd, rd, lo`（`hi = (imm + 0x800) >> 12`，`lo = imm - (hi << 12)`） |
+| `la rd, sym` | `auipc rd, %pcrel_hi(sym); addi rd, rd, %pcrel_lo`（PC 相对，2 条指令） |
+| `mv rd, rs` | 真实指令 `mv`（class 0 group 2） |
+| `nop` | `addi r0, r0, 0` |
+
+[NOTE]
+====
+`li` **不能**用 `addi rd, r0, imm` 的捷径：r0 不是零寄存器，必须先 `lu12i rd, 0`
+建立零基址（与 ABI 的 r63 约定无关，`li` 允许自由写 rd）。
+====
+
+== 11. ABI 摘要
+
+（完整规定见 `docs/RM-ABI-v1.md`；这里只列与指令集相关的部分。）
+
+=== 11.1 寄存器角色
+
+| 寄存器 | ABI 名 | 角色 | 保存者 |
+|---|---|---|---|
+| r0–r7 | — | 通用 | 调用者 |
+| r8–r14 | s0–s6 | callee-saved | 被调用者 |
+| r15 | — | 通用 / 条件寄存器 c15 | 调用者 |
+| r16 | ra | 返回地址 | 调用者 |
+| r17 | tp | 线程指针（不变量） | 保留 |
+| r18 | sp | 栈指针 | 被调用者 |
+| r19 | s7 | callee-saved | 被调用者 |
+| r20 | — | 通用 | 调用者 |
+| r21–r28 | a0–a7 | 参数 / 返回值（r21 = 返回值，r28 = syscall 号） | 调用者 |
+| r29–r36 | s8–s15 | callee-saved | 被调用者 |
+| r37–r52 | t0–t15 | 临时 | 调用者 |
+| r53 | — | 保留（实现用） | — |
+| r54–r62 | — | 通用 | 调用者 |
+| r63 | — | **软件零**（进程入口清零，代码只读） | 保留 |
+
+* 条件寄存器 c0–c15 = r0–r15 的 bit 0。
+* 参数寄存器 r21–r28（8 个）；syscall 号在 r28，参数 r21–r26。
+* 没有独立 FP 寄存器：浮点参数/返回值也用 r21 起。
+
+=== 11.2 栈与调用
+
+* 栈向下增长，16 字节对齐；`sp = r18`。
+* 返回地址 `ra = r16`（调用者保存，不压栈）。
+* 结构体 / 大于寄存器的参数按 ABI 走栈。
+
+=== 11.3 线程指针
+
+`tp = r17` 是**不变量**：内核/线程库维护它，编译器既不分配也不保存。
+
+=== 11.4 浮点与 long double
+
+* `long double` = `double`（64 位）；没有原生 f128。
+* 不支持严格浮点（无 FP 状态/控制寄存器，`-frounding-math` 会被禁用）。
+
+== 12. 编码空间与预留
+
+=== 12.1 class 与 group 预留
+
+| 位置 | 当前使用 | 预留用途 |
+|---|---|---|
+| class 7 | 未用 | 新格式指令族（批量内存、指针/安全扩展、调试等） |
+| class 0 group 0 | op 0x00–0x1E | 0x1F 及新的高位乘/位域/饱和扩展 |
+| class 0 group 1 | op 0x00–0x18 | 0x19–0x1F：位域/clmul/crc/更多位操作 |
+| class 0 group 2 | op 0x00–0x08 | 0x09–0x1F：更多一元（abs、bswap、sextw…） |
+| class 0 group 3 | op 0x00–0x0A | 0x0B–0x1F：带缩放的索引访存变体 |
+| class 0 group 4 | op 0x00–0x13 | 0x14–0x1F：更多原子操作（LR/SC 对等） |
+| class 0 group 5–7 | 未用 | 原子扩展 / 打包 SIMD-in-GPR / 位与加密扩展 |
+| class 1 group 0 | op 0x00–0x13 | 0x14–0x3F：fround/fmod 等 |
+| class 1 group 1 | op 0x00–0x03 | 0x04–0x3F：带舍入/饱和的 FMA |
+| class 1 group 2 | op 0x00–0x02、0x08–0x17 | 更多比较 / 转换 |
+| class 1 group 3 | op 0x00–0x2D、0x30–0x3F（见 §4.4） | 新格式转换 / 扩展 fclass |
+| class 2 | I-ALU funct4 0–9；CSEL funct2 0–2 | I-ALU 0xA–0xF；CSEL funct2 3 |
+| class 3 | funct4 0–12 | 13–15：新宽度/新成对形式 |
+| class 4 | CSR funct3 0–5；SYS/T-U funct3 0–2 | CSR funct3 6–7；SYS/T-U funct3 3–7 |
+| class 5 | funct4 0–13 | 14–15：新条件 |
+| class 6 | subop 0–1 | 无预留位 |
+| 64 位空间 | bit0 = 1 | 向量/矩阵等更大扩展 |
+
+=== 12.2 扩展规则
+
+1. 加指令前先查预留表，**优先使用该族的预留槽**（保持布局一致）；
+2. 预留槽用尽才考虑 class 7；
+3. 更大扩展（向量/协处理器）走 64 位空间；
+4. 每次新增都必须更新预留表并加测试向量（`RM-Test-Vectors-v13.csv` + `check-encodings-v13.py`）。
+
+== 附录 A：与编码规范 v1.3.1 文字表格的差异
+
+本手册的编码取自 `RM-Test-Vectors-v13.csv`（实现与向量：300 条，`check-encodings-v13.py`
+全过）。`docs/RM-编码规范-v1.md` 的**文字表格**在以下几处与实现不一致，以本手册为准
+（建议下次修订规范时同步）：
+
+| # | 位置 | 规范文字 | 实际（向量/实现） |
+|---|---|---|---|
+| 1 | class 0 指令数 | §2 写 69 个 | **96 条** |
+| 2 | class 1 指令数 | §2 写 137 个 | **146 条** |
+| 3 | `divu` / `remu` | §3.1 未列入 group 0 的 0–0x0F；group 2 写 0–6 | class 0 **group 2 op 0x07 / 0x08** |
+| 4 | `mulh` / `mulhsu` / `mulhu` | §A.4 写 group 0 op 0x10–0x1F 预留 | group 0 **op 0x1A / 0x1B / 0x1C** |
+| 5 | `minu` / `maxu` | §A.3 未列 | group 0 **op 0x1D / 0x1E** |
+| 6 | W 变体（addw…remuw） | §A.4 写 group 0 op 0x10–0x1F 预留 | group 0 **op 0x10–0x19** |
+| 7 | 位操作（pack/packh/bset/bseti/bclr/bclri/binv/binvi/bext/bexti） | §3.1 group 1 写 0–0x0E，0x0F–0x1F 预留 | group 1 **op 0x0F–0x18**（pack=0x0F、packh=0x10、bclr=0x11、bclri=0x12、binv=0x13、binvi=0x14、bset=0x15、bseti=0x16、bext=0x17、bexti=0x18） |
+| 8 | 浮点算术（fsgnj/fsgnjn/fsgnjx/fsqrt） | §3.2 写 6 sgnj、7 sgnjn、8 sgnjx、9 sqrt | **0x10 fsgnj、0x11 fsgnjn、0x12 fsgnjx、0x13 fsqrt**（op 4 未用；min=5、max=6 一致） |
+| 9 | AMO / CAS | §3.1 把 cas.d/cas.w 列在 group 5 | **都在 group 4**：amoadd.d=0x00 … amomaxu.w=0x11、cas.d=0x12、cas.w=0x13（group 5 未用） |
+
+> 其余（class 2 的 I-ALU/CSEL funct、class 3 的 funct4、class 4 的 CSR/SYS funct3、
+> class 5 的 funct4、class 6 的 subop、FP 格式编号 s=0/d=1/h=2/bf=3、fp↔fp 转换的
+> op 分配）与规范一致。
+
+== 附录 B：完整编码表
+
+按 class 排序（示例编码的寄存器约定：rd = r8、rs1 = r9、rs2 = r10；
+偏移 = +16 字节；条件寄存器 = c1）。
+
+[%autowidth,options="header"]
+|===
+| 助记符 | class | 编码 | 汇编示例 | 操作
+| `add` | 0 | `0x20928000` | `add r8, r9, r10` | X[d] = X[s1] + X[s2];
+| `sub` | 0 | `0x20928040` | `sub r8, r9, r10` | X[d] = X[s1] - X[s2];
+| `and` | 0 | `0x20928280` | `and r8, r9, r10` | X[d] = X[s1] & X[s2];
+| `or` | 0 | `0x209282C0` | `or r8, r9, r10` | X[d] = X[s1] \| X[s2];
+| `xor` | 0 | `0x20928300` | `xor r8, r9, r10` | X[d] = X[s1] ^ X[s2];
+| `nor` | 0 | `0x20928340` | `nor r8, r9, r10` | X[d] = ~(X[s1] \| X[s2]);
+| `sll` | 0 | `0x209281C0` | `sll r8, r9, r10` | X[d] = X[s1] << (X[s2] & 63);
+| `srl` | 0 | `0x20928200` | `srl r8, r9, r10` | X[d] = X[s1] >> (X[s2] & 63);
+| `sra` | 0 | `0x20928240` | `sra r8, r9, r10` | X[d] = SInt(X[s1]) >> (X[s2] & 63);
+| `slt` | 0 | `0x20928380` | `slt r8, r9, r10` | X[d] = (SInt(X[s1]) < SInt(X[s2])) ? 1 : 0;
+| `sltu` | 0 | `0x209283C0` | `sltu r8, r9, r10` | X[d] = (X[s1] < X[s2]) ? 1 : 0;
+| `mul` | 0 | `0x20928080` | `mul r8, r9, r10` | X[d] = (X[s1] * X[s2])[63:0];
+| `mulh` | 0 | `0x20928680` | `mulh r8, r9, r10` | X[d] = (SInt(X[s1]) * SInt(X[s2]))[127:64];
+| `mulhu` | 0 | `0x20928700` | `mulhu r8, r9, r10` | X[d] = (X[s1] * X[s2])[127:64];
+| `mulhsu` | 0 | `0x209286C0` | `mulhsu r8, r9, r10` | X[d] = (SInt(X[s1]) * X[s2])[127:64];
+| `div` | 0 | `0x209280C0` | `div r8, r9, r10` | X[d] = DivS64(X[s1], X[s2]);      // 除零 → -1；溢出 → INT64_MIN
+| `divu` | 0 | `0x209291C0` | `divu r8, r9, r10` | X[d] = DivU64(X[s1], X[s2]);      // 除零 → 0xFFFF…FFFF
+| `rem` | 0 | `0x20928100` | `rem r8, r9, r10` | X[d] = RemS64(X[s1], X[s2]);      // 除零 → X[s1]；溢出 → 0
+| `remu` | 0 | `0x20929200` | `remu r8, r9, r10` | X[d] = RemU64(X[s1], X[s2]);      // 除零 → X[s1]
+| `addw` | 0 | `0x20928400` | `addw r8, r9, r10` | X[d] = SExt32(X[s1] + X[s2]);
+| `subw` | 0 | `0x20928440` | `subw r8, r9, r10` | X[d] = SExt32(X[s1] - X[s2]);
+| `sllw` | 0 | `0x20928480` | `sllw r8, r9, r10` | X[d] = SExt32(X[s1] << (X[s2] & 31));
+| `srlw` | 0 | `0x209284C0` | `srlw r8, r9, r10` | X[d] = SExt32((X[s1] & 0xFFFFFFFF) >> (X[s2] & 31));
+| `sraw` | 0 | `0x20928500` | `sraw r8, r9, r10` | X[d] = SExt32(SInt32(X[s1]) >> (X[s2] & 31));
+| `mulw` | 0 | `0x20928540` | `mulw r8, r9, r10` | X[d] = SExt32(X[s1] * X[s2]);
+| `divw` | 0 | `0x20928580` | `divw r8, r9, r10` | X[d] = SExt32(DivS32(X[s1], X[s2]));
+| `divuw` | 0 | `0x209285C0` | `divuw r8, r9, r10` | X[d] = SExt32(DivU32(X[s1], X[s2]));
+| `remw` | 0 | `0x20928600` | `remw r8, r9, r10` | X[d] = SExt32(RemS32(X[s1], X[s2]));
+| `remuw` | 0 | `0x20928640` | `remuw r8, r9, r10` | X[d] = SExt32(RemU32(X[s1], X[s2]));
+| `slli` | 2 | `0x20938044` | `slli r8, r9, 4` | X[d] = X[s1] << (imm11 & 63);
+| `srli` | 2 | `0x20940044` | `srli r8, r9, 4` | X[d] = X[s1] >> (imm11 & 63);
+| `srai` | 2 | `0x20948044` | `srai r8, r9, 4` | X[d] = SInt(X[s1]) >> (imm11 & 63);
+| `clz` | 0 | `0x20900800` | `clz r8, r9` | X[d] = (X[s1] == 0) ? 64 : CLZ64(X[s1]);
+| `ctz` | 0 | `0x20900840` | `ctz r8, r9` | X[d] = (X[s1] == 0) ? 64 : CTZ64(X[s1]);
+| `cpop` | 0 | `0x20900880` | `cpop r8, r9` | X[d] = POPCNT64(X[s1]);
+| `rev8` | 0 | `0x209008C0` | `rev8 r8, r9` | X[d] = BSWAP64(X[s1]);              // 8 字节逆序
+| `rev16` | 0 | `0x20900900` | `rev16 r8, r9` | X[d] = {X[s1][15:0], X[s1][31:16], X[s1][47:32], X[s1][63:48]};  // 4 个 16 位半字逆序
+| `rol` | 0 | `0x20928940` | `rol r8, r9, r10` | X[d] = ROL64(X[s1], X[s2] & 63);
+| `ror` | 0 | `0x20928980` | `ror r8, r9, r10` | X[d] = ROR64(X[s1], X[s2] & 63);
+| `andn` | 0 | `0x209289C0` | `andn r8, r9, r10` | X[d] = X[s1] & ~X[s2];
+| `orn` | 0 | `0x20928A00` | `orn r8, r9, r10` | X[d] = X[s1] \| ~X[s2];
+| `xnor` | 0 | `0x20928A40` | `xnor r8, r9, r10` | X[d] = ~(X[s1] ^ X[s2]);
+| `min` | 0 | `0x20928140` | `min r8, r9, r10` | X[d] = (SInt(X[s1]) < SInt(X[s2])) ? X[s1] : X[s2];
+| `max` | 0 | `0x20928180` | `max r8, r9, r10` | X[d] = (SInt(X[s1]) > SInt(X[s2])) ? X[s1] : X[s2];
+| `minu` | 0 | `0x20928740` | `minu r8, r9, r10` | X[d] = (X[s1] < X[s2]) ? X[s1] : X[s2];
+| `maxu` | 0 | `0x20928780` | `maxu r8, r9, r10` | X[d] = (X[s1] > X[s2]) ? X[s1] : X[s2];
+| `sext.b` | 0 | `0x20900A80` | `sext.b r8, r9` | X[d] = SExt8(X[s1]);
+| `sext.h` | 0 | `0x20900AC0` | `sext.h r8, r9` | X[d] = SExt16(X[s1]);
+| `zext.b` | 0 | `0x20900B00` | `zext.b r8, r9` | X[d] = X[s1] & 0xFF;
+| `zext.h` | 0 | `0x20900B40` | `zext.h r8, r9` | X[d] = X[s1] & 0xFFFF;
+| `orc.b` | 0 | `0x20900B80` | `orc.b r8, r9` | X[d] = 按字节: (X[s1][8i+7:8i] != 0) ? 0xFF : 0x00;
+| `pack` | 0 | `0x20928BC0` | `pack r8, r9, r10` | X[d] = (X[s1][15:0] << 16) \| X[s2][15:0];
+| `packh` | 0 | `0x20928C00` | `packh r8, r9, r10` | X[d] = (X[s1][7:0] << 8) \| X[s2][7:0];
+| `bset` | 0 | `0x20928D40` | `bset r8, r9, r10` | X[d] = X[s1] \|  (1 << (X[s2] & 63));
+| `bclr` | 0 | `0x20928C40` | `bclr r8, r9, r10` | X[d] = X[s1] & ~(1 << (X[s2] & 63));
+| `binv` | 0 | `0x20928CC0` | `binv r8, r9, r10` | X[d] = X[s1] ^  (1 << (X[s2] & 63));
+| `bext` | 0 | `0x20928DC0` | `bext r8, r9, r10` | X[d] = (X[s1] >> (X[s2] & 63)) & 1;
+| `bseti` | 0 | `0x20910D80` | `bseti r8, r9, 4` | X[d] = X[s1] \|  (1 << imm6);         // imm6 = rs2 字段
+| `bclri` | 0 | `0x20910C80` | `bclri r8, r9, 4` | X[d] = X[s1] & ~(1 << imm6);
+| `binvi` | 0 | `0x20910D00` | `binvi r8, r9, 4` | X[d] = X[s1] ^  (1 << imm6);
+| `bexti` | 0 | `0x20910E00` | `bexti r8, r9, 4` | X[d] = (X[s1] >> imm6) & 1;
+| `mv` | 0 | `0x20901000` | `mv r8, r9` | X[d] = X[s1];
+| `neg` | 0 | `0x20901040` | `neg r8, r9` | X[d] = -X[s1];
+| `not` | 0 | `0x20901080` | `not r8, r9` | X[d] = ~X[s1];
+| `sltz` | 0 | `0x209010C0` | `sltz r8, r9` | X[d] = (SInt(X[s1]) < 0) ? 1 : 0;
+| `sgtz` | 0 | `0x20901100` | `sgtz r8, r9` | X[d] = (SInt(X[s1]) > 0) ? 1 : 0;
+| `seqz` | 0 | `0x20901140` | `seqz r8, r9` | X[d] = (X[s1] == 0) ? 1 : 0;
+| `snez` | 0 | `0x20901180` | `snez r8, r9` | X[d] = (X[s1] != 0) ? 1 : 0;
+| `csel` | 2 | `0x20985084` | `csel r8, r9, r10, c1` | X[d] = (X[cr][0] != 0) ? X[s1] : X[s2];
+| `cmov` | 2 | `0x209A0104` | `cmov r8, r9, c2` | if (X[cr][0] != 0) then X[d] = X[s1];      // 否则 X[d] 不变
+| `ecall` | 4 | `0x02800008` | `ecall` | 系统调用（A7 传号；本表未规定特权语义）
+| `ebreak` | 4 | `0x02800018` | `ebreak` | 断点陷入（调试器）
+| `wfi` | 4 | `0x02800028` | `wfi` | 等待中断（功能模型：NOP）
+| `fence` | 4 | `0x02800038` | `fence` | 内存屏障（顺序一致性）
+| `fence.i` | 4 | `0x02800048` | `fence.i` | 取指屏障（自修改代码后刷新取指）
+| `pause` | 4 | `0x02800058` | `pause` | 自旋提示（功能模型：NOP）
+| `rdcycle` | 4 | `0x02800068` | `rdcycle` | X[d] = 已执行周期数（实现相关，功能模型：步数）
+| `rdtime` | 4 | `0x02800078` | `rdtime` | X[d] = 时间计数（实现相关，功能模型：步数）
+| `lbx` | 0 | `0x20929800` | `lbx r8, r9, r10` | X[d] = SExt8(MEM8[X[s1] + X[s2]]);
+| `lbux` | 0 | `0x20929840` | `lbux r8, r9, r10` | X[d] = ZExt8(MEM8[X[s1] + X[s2]]);
+| `lhx` | 0 | `0x20929880` | `lhx r8, r9, r10` | X[d] = SExt16(MEM16[X[s1] + X[s2]]);
+| `lhux` | 0 | `0x209298C0` | `lhux r8, r9, r10` | X[d] = ZExt16(MEM16[X[s1] + X[s2]]);
+| `lwx` | 0 | `0x20929900` | `lwx r8, r9, r10` | X[d] = SExt32(MEM32[X[s1] + X[s2]]);
+| `lwux` | 0 | `0x20929940` | `lwux r8, r9, r10` | X[d] = ZExt32(MEM32[X[s1] + X[s2]]);
+| `ldx` | 0 | `0x20929980` | `ldx r8, r9, r10` | X[d] = MEM64[X[s1] + X[s2]];
+| `sbx` | 0 | `0x289219C0` | `sbx r10, r9, r8` | MEM8[X[s1] + X[s2]]  = X[d][7:0];
+| `shx` | 0 | `0x28921A00` | `shx r10, r9, r8` | MEM16[X[s1] + X[s2]] = X[d][15:0];
+| `swx` | 0 | `0x28921A40` | `swx r10, r9, r8` | MEM32[X[s1] + X[s2]] = X[d][31:0];
+| `sdx` | 0 | `0x28921A80` | `sdx r10, r9, r8` | MEM64[X[s1] + X[s2]] = X[d];
+| `amoadd.d` | 0 | `0x20A26000` | `amoadd.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = old + X[s2]; X[d] = old;
+| `amoadd.w` | 0 | `0x20A26040` | `amoadd.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = old + X[s2][31:0]; X[d] = SExt32(old);
+| `amoswap.d` | 0 | `0x20A26080` | `amoswap.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = X[s2]; X[d] = old;
+| `amoswap.w` | 0 | `0x20A260C0` | `amoswap.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = X[s2][31:0]; X[d] = SExt32(old);
+| `amoand.d` | 0 | `0x20A26100` | `amoand.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = old & X[s2]; X[d] = old;
+| `amoand.w` | 0 | `0x20A26140` | `amoand.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = old & X[s2][31:0]; X[d] = SExt32(old);
+| `amoor.d` | 0 | `0x20A26180` | `amoor.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = old \| X[s2]; X[d] = old;
+| `amoor.w` | 0 | `0x20A261C0` | `amoor.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = old \| X[s2][31:0]; X[d] = SExt32(old);
+| `amoxor.d` | 0 | `0x20A26200` | `amoxor.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = old ^ X[s2]; X[d] = old;
+| `amoxor.w` | 0 | `0x20A26240` | `amoxor.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = old ^ X[s2][31:0]; X[d] = SExt32(old);
+| `amomin.d` | 0 | `0x20A26280` | `amomin.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = (SInt(old) < SInt(X[s2])) ? old : X[s2]; X[d] = old;
+| `amomin.w` | 0 | `0x20A262C0` | `amomin.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = (SInt32(old) < SInt32(X[s2])) ? old : X[s2][31:0]; X[d] = SExt32(old);
+| `amomax.d` | 0 | `0x20A26300` | `amomax.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = (SInt(old) > SInt(X[s2])) ? old : X[s2]; X[d] = old;
+| `amomax.w` | 0 | `0x20A26340` | `amomax.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = (SInt32(old) > SInt32(X[s2])) ? old : X[s2][31:0]; X[d] = SExt32(old);
+| `amominu.d` | 0 | `0x20A26380` | `amominu.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = (old < X[s2]) ? old : X[s2]; X[d] = old;
+| `amominu.w` | 0 | `0x20A263C0` | `amominu.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = (old < X[s2][31:0]) ? old : X[s2][31:0]; X[d] = SExt32(old);
+| `amomaxu.d` | 0 | `0x20A26400` | `amomaxu.d r8, r9, (r10)` | old = MEM64[X[s1]]; MEM64[X[s1]] = (old > X[s2]) ? old : X[s2]; X[d] = old;
+| `amomaxu.w` | 0 | `0x20A26440` | `amomaxu.w r8, r9, (r10)` | old = MEM32[X[s1]]; MEM32[X[s1]] = (old > X[s2][31:0]) ? old : X[s2][31:0]; X[d] = SExt32(old);
+| `cas.d` | 0 | `0x20A26480` | `cas.d r8, r9, (r10)` | old = MEM64[X[s1]]; if old == X[d] then MEM64[X[s1]] = X[s2]; X[d] = old;
+| `cas.w` | 0 | `0x20A264C0` | `cas.w r8, r9, (r10)` | old = MEM32[X[s1]]; if old == X[d][31:0] then MEM32[X[s1]] = X[s2][31:0]; X[d] = SExt32(old);
+| `ldp` | 3 | `0xB1270006` | `ldp r44, 0(sp)` | addr = X[s1] + SExt(imm12) << 3; X[d] = MEM64[addr]; X[d+1] = MEM64[addr+8];  // rd 必须为偶数
+| `stp` | 3 | `0xB12C0006` | `stp r44, 0(sp)` | addr = X[s1] + SExt(imm12) << 3; MEM64[addr] = X[d]; MEM64[addr+8] = X[d+1];  // rd 必须为偶数
+| `fadd.s` | 1 | `0x20928002` | `fadd.s f8, f9, f10` | X[d] = ADD_s(X[s1], X[s2]);
+| `fsub.s` | 1 | `0x20928042` | `fsub.s f8, f9, f10` | X[d] = SUB_s(X[s1], X[s2]);
+| `fmul.s` | 1 | `0x20928082` | `fmul.s f8, f9, f10` | X[d] = MUL_s(X[s1], X[s2]);
+| `fdiv.s` | 1 | `0x209280C2` | `fdiv.s f8, f9, f10` | X[d] = DIV_s(X[s1], X[s2]);
+| `fmin.s` | 1 | `0x20928142` | `fmin.s f8, f9, f10` | X[d] = FMIN_s(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fmax.s` | 1 | `0x20928182` | `fmax.s f8, f9, f10` | X[d] = FMAX_s(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fsgnj.s` | 1 | `0x20928402` | `fsgnj.s f8, f9, f10` | X[d] = FSGNJ_s(X[s1], X[s2]);   // 符号取自 rs2
+| `fsgnjn.s` | 1 | `0x20928442` | `fsgnjn.s f8, f9, f10` | X[d] = FSGNJN_s(X[s1], X[s2]);   // 符号取 rs2 的反
+| `fsgnjx.s` | 1 | `0x20928482` | `fsgnjx.s f8, f9, f10` | X[d] = FSGNJX_s(X[s1], X[s2]);   // 符号取两者异或
+| `fsqrt.s` | 1 | `0x209004C2` | `fsqrt.s f8, f9` | X[d] = FSQRT_s(X[s1]);
+| `fadd.d` | 1 | `0x20928012` | `fadd.d f8, f9, f10` | X[d] = ADD_d(X[s1], X[s2]);
+| `fsub.d` | 1 | `0x20928052` | `fsub.d f8, f9, f10` | X[d] = SUB_d(X[s1], X[s2]);
+| `fmul.d` | 1 | `0x20928092` | `fmul.d f8, f9, f10` | X[d] = MUL_d(X[s1], X[s2]);
+| `fdiv.d` | 1 | `0x209280D2` | `fdiv.d f8, f9, f10` | X[d] = DIV_d(X[s1], X[s2]);
+| `fmin.d` | 1 | `0x20928152` | `fmin.d f8, f9, f10` | X[d] = FMIN_d(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fmax.d` | 1 | `0x20928192` | `fmax.d f8, f9, f10` | X[d] = FMAX_d(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fsgnj.d` | 1 | `0x20928412` | `fsgnj.d f8, f9, f10` | X[d] = FSGNJ_d(X[s1], X[s2]);   // 符号取自 rs2
+| `fsgnjn.d` | 1 | `0x20928452` | `fsgnjn.d f8, f9, f10` | X[d] = FSGNJN_d(X[s1], X[s2]);   // 符号取 rs2 的反
+| `fsgnjx.d` | 1 | `0x20928492` | `fsgnjx.d f8, f9, f10` | X[d] = FSGNJX_d(X[s1], X[s2]);   // 符号取两者异或
+| `fsqrt.d` | 1 | `0x209004D2` | `fsqrt.d f8, f9` | X[d] = FSQRT_d(X[s1]);
+| `fadd.h` | 1 | `0x20928022` | `fadd.h f8, f9, f10` | X[d] = ADD_h(X[s1], X[s2]);
+| `fsub.h` | 1 | `0x20928062` | `fsub.h f8, f9, f10` | X[d] = SUB_h(X[s1], X[s2]);
+| `fmul.h` | 1 | `0x209280A2` | `fmul.h f8, f9, f10` | X[d] = MUL_h(X[s1], X[s2]);
+| `fdiv.h` | 1 | `0x209280E2` | `fdiv.h f8, f9, f10` | X[d] = DIV_h(X[s1], X[s2]);
+| `fmin.h` | 1 | `0x20928162` | `fmin.h f8, f9, f10` | X[d] = FMIN_h(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fmax.h` | 1 | `0x209281A2` | `fmax.h f8, f9, f10` | X[d] = FMAX_h(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fsgnj.h` | 1 | `0x20928422` | `fsgnj.h f8, f9, f10` | X[d] = FSGNJ_h(X[s1], X[s2]);   // 符号取自 rs2
+| `fsgnjn.h` | 1 | `0x20928462` | `fsgnjn.h f8, f9, f10` | X[d] = FSGNJN_h(X[s1], X[s2]);   // 符号取 rs2 的反
+| `fsgnjx.h` | 1 | `0x209284A2` | `fsgnjx.h f8, f9, f10` | X[d] = FSGNJX_h(X[s1], X[s2]);   // 符号取两者异或
+| `fsqrt.h` | 1 | `0x209004E2` | `fsqrt.h f8, f9` | X[d] = FSQRT_h(X[s1]);
+| `fadd.bf` | 1 | `0x20928032` | `fadd.bf f8, f9, f10` | X[d] = ADD_bf(X[s1], X[s2]);
+| `fsub.bf` | 1 | `0x20928072` | `fsub.bf f8, f9, f10` | X[d] = SUB_bf(X[s1], X[s2]);
+| `fmul.bf` | 1 | `0x209280B2` | `fmul.bf f8, f9, f10` | X[d] = MUL_bf(X[s1], X[s2]);
+| `fdiv.bf` | 1 | `0x209280F2` | `fdiv.bf f8, f9, f10` | X[d] = DIV_bf(X[s1], X[s2]);
+| `fmin.bf` | 1 | `0x20928172` | `fmin.bf f8, f9, f10` | X[d] = FMIN_bf(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fmax.bf` | 1 | `0x209281B2` | `fmax.bf f8, f9, f10` | X[d] = FMAX_bf(X[s1], X[s2]);   // 任一操作数为 NaN → NaN
+| `fsgnj.bf` | 1 | `0x20928432` | `fsgnj.bf f8, f9, f10` | X[d] = FSGNJ_bf(X[s1], X[s2]);   // 符号取自 rs2
+| `fsgnjn.bf` | 1 | `0x20928472` | `fsgnjn.bf f8, f9, f10` | X[d] = FSGNJN_bf(X[s1], X[s2]);   // 符号取 rs2 的反
+| `fsgnjx.bf` | 1 | `0x209284B2` | `fsgnjx.bf f8, f9, f10` | X[d] = FSGNJX_bf(X[s1], X[s2]);   // 符号取两者异或
+| `fsqrt.bf` | 1 | `0x209004F2` | `fsqrt.bf f8, f9` | X[d] = FSQRT_bf(X[s1]);
+| `fmadd.s` | 1 | `0x20929002` | `fmadd.s f8, f9, f10` | X[d] = X[d] + X[s1] * X[s2];     // rd = 累加数，也是结果
+| `fmsub.s` | 1 | `0x20929042` | `fmsub.s f8, f9, f10` | X[d] = X[d] - X[s1] * X[s2];
+| `fnmadd.s` | 1 | `0x20929082` | `fnmadd.s f8, f9, f10` | X[d] = -(X[d] + X[s1] * X[s2]);
+| `fnmsub.s` | 1 | `0x209290C2` | `fnmsub.s f8, f9, f10` | X[d] = -(X[d] - X[s1] * X[s2]);
+| `fmadd.d` | 1 | `0x20929012` | `fmadd.d f8, f9, f10` | X[d] = X[d] + X[s1] * X[s2];     // rd = 累加数，也是结果
+| `fmsub.d` | 1 | `0x20929052` | `fmsub.d f8, f9, f10` | X[d] = X[d] - X[s1] * X[s2];
+| `fnmadd.d` | 1 | `0x20929092` | `fnmadd.d f8, f9, f10` | X[d] = -(X[d] + X[s1] * X[s2]);
+| `fnmsub.d` | 1 | `0x209290D2` | `fnmsub.d f8, f9, f10` | X[d] = -(X[d] - X[s1] * X[s2]);
+| `fmadd.h` | 1 | `0x20929022` | `fmadd.h f8, f9, f10` | X[d] = X[d] + X[s1] * X[s2];     // rd = 累加数，也是结果
+| `fmsub.h` | 1 | `0x20929062` | `fmsub.h f8, f9, f10` | X[d] = X[d] - X[s1] * X[s2];
+| `fnmadd.h` | 1 | `0x209290A2` | `fnmadd.h f8, f9, f10` | X[d] = -(X[d] + X[s1] * X[s2]);
+| `fnmsub.h` | 1 | `0x209290E2` | `fnmsub.h f8, f9, f10` | X[d] = -(X[d] - X[s1] * X[s2]);
+| `fmadd.bf` | 1 | `0x20929032` | `fmadd.bf f8, f9, f10` | X[d] = X[d] + X[s1] * X[s2];     // rd = 累加数，也是结果
+| `fmsub.bf` | 1 | `0x20929072` | `fmsub.bf f8, f9, f10` | X[d] = X[d] - X[s1] * X[s2];
+| `fnmadd.bf` | 1 | `0x209290B2` | `fnmadd.bf f8, f9, f10` | X[d] = -(X[d] + X[s1] * X[s2]);
+| `fnmsub.bf` | 1 | `0x209290F2` | `fnmsub.bf f8, f9, f10` | X[d] = -(X[d] - X[s1] * X[s2]);
+| `feq.s` | 1 | `0x2092A002` | `feq.s r8, f9, f10` | X[d] = (EQ_s(X[s1], X[s2])) ? 1 : 0;
+| `flt.s` | 1 | `0x2092A042` | `flt.s r8, f9, f10` | X[d] = (LT_s(X[s1], X[s2])) ? 1 : 0;
+| `fle.s` | 1 | `0x2092A082` | `fle.s r8, f9, f10` | X[d] = (LE_s(X[s1], X[s2])) ? 1 : 0;
+| `feq.d` | 1 | `0x2092A012` | `feq.d r8, f9, f10` | X[d] = (EQ_d(X[s1], X[s2])) ? 1 : 0;
+| `flt.d` | 1 | `0x2092A052` | `flt.d r8, f9, f10` | X[d] = (LT_d(X[s1], X[s2])) ? 1 : 0;
+| `fle.d` | 1 | `0x2092A092` | `fle.d r8, f9, f10` | X[d] = (LE_d(X[s1], X[s2])) ? 1 : 0;
+| `feq.h` | 1 | `0x2092A022` | `feq.h r8, f9, f10` | X[d] = (EQ_h(X[s1], X[s2])) ? 1 : 0;
+| `flt.h` | 1 | `0x2092A062` | `flt.h r8, f9, f10` | X[d] = (LT_h(X[s1], X[s2])) ? 1 : 0;
+| `fle.h` | 1 | `0x2092A0A2` | `fle.h r8, f9, f10` | X[d] = (LE_h(X[s1], X[s2])) ? 1 : 0;
+| `feq.bf` | 1 | `0x2092A032` | `feq.bf r8, f9, f10` | X[d] = (EQ_bf(X[s1], X[s2])) ? 1 : 0;
+| `flt.bf` | 1 | `0x2092A072` | `flt.bf r8, f9, f10` | X[d] = (LT_bf(X[s1], X[s2])) ? 1 : 0;
+| `fle.bf` | 1 | `0x2092A0B2` | `fle.bf r8, f9, f10` | X[d] = (LE_bf(X[s1], X[s2])) ? 1 : 0;
+| `fcvt.d.s` | 1 | `0x20903002` | `fcvt.d.s f8, f9` | X[d] = FCVT_f32_f64(X[s1]);
+| `fcvt.h.s` | 1 | `0x20903042` | `fcvt.h.s f8, f9` | X[d] = FCVT_f32_f16(X[s1]);
+| `fcvt.bf.s` | 1 | `0x20903082` | `fcvt.bf.s f8, f9` | X[d] = FCVT_f32_bf16(X[s1]);
+| `fcvt.e4m3.s` | 1 | `0x209030C2` | `fcvt.e4m3.s f8, f9` | X[d] = FCVT_f32_e4m3(X[s1]);
+| `fcvt.e5m2.s` | 1 | `0x20903102` | `fcvt.e5m2.s f8, f9` | X[d] = FCVT_f32_e5m2(X[s1]);
+| `fcvt.ue5m3.s` | 1 | `0x20903142` | `fcvt.ue5m3.s f8, f9` | X[d] = FCVT_f32_ue5m3(X[s1]);
+| `fcvt.s.d` | 1 | `0x20903182` | `fcvt.s.d f8, f9` | X[d] = FCVT_f64_f32(X[s1]);
+| `fcvt.h.d` | 1 | `0x209031C2` | `fcvt.h.d f8, f9` | X[d] = FCVT_f64_f16(X[s1]);
+| `fcvt.bf.d` | 1 | `0x20903202` | `fcvt.bf.d f8, f9` | X[d] = FCVT_f64_bf16(X[s1]);
+| `fcvt.e4m3.d` | 1 | `0x20903242` | `fcvt.e4m3.d f8, f9` | X[d] = FCVT_f64_e4m3(X[s1]);
+| `fcvt.e5m2.d` | 1 | `0x20903282` | `fcvt.e5m2.d f8, f9` | X[d] = FCVT_f64_e5m2(X[s1]);
+| `fcvt.ue5m3.d` | 1 | `0x209032C2` | `fcvt.ue5m3.d f8, f9` | X[d] = FCVT_f64_ue5m3(X[s1]);
+| `fcvt.s.h` | 1 | `0x20903302` | `fcvt.s.h f8, f9` | X[d] = FCVT_f16_f32(X[s1]);
+| `fcvt.d.h` | 1 | `0x20903342` | `fcvt.d.h f8, f9` | X[d] = FCVT_f16_f64(X[s1]);
+| `fcvt.bf.h` | 1 | `0x20903382` | `fcvt.bf.h f8, f9` | X[d] = FCVT_f16_bf16(X[s1]);
+| `fcvt.e4m3.h` | 1 | `0x209033C2` | `fcvt.e4m3.h f8, f9` | X[d] = FCVT_f16_e4m3(X[s1]);
+| `fcvt.e5m2.h` | 1 | `0x20903402` | `fcvt.e5m2.h f8, f9` | X[d] = FCVT_f16_e5m2(X[s1]);
+| `fcvt.ue5m3.h` | 1 | `0x20903442` | `fcvt.ue5m3.h f8, f9` | X[d] = FCVT_f16_ue5m3(X[s1]);
+| `fcvt.s.bf` | 1 | `0x20903482` | `fcvt.s.bf f8, f9` | X[d] = FCVT_bf16_f32(X[s1]);
+| `fcvt.d.bf` | 1 | `0x209034C2` | `fcvt.d.bf f8, f9` | X[d] = FCVT_bf16_f64(X[s1]);
+| `fcvt.h.bf` | 1 | `0x20903502` | `fcvt.h.bf f8, f9` | X[d] = FCVT_bf16_f16(X[s1]);
+| `fcvt.e4m3.bf` | 1 | `0x20903542` | `fcvt.e4m3.bf f8, f9` | X[d] = FCVT_bf16_e4m3(X[s1]);
+| `fcvt.e5m2.bf` | 1 | `0x20903582` | `fcvt.e5m2.bf f8, f9` | X[d] = FCVT_bf16_e5m2(X[s1]);
+| `fcvt.ue5m3.bf` | 1 | `0x209035C2` | `fcvt.ue5m3.bf f8, f9` | X[d] = FCVT_bf16_ue5m3(X[s1]);
+| `fcvt.s.e4m3` | 1 | `0x20903602` | `fcvt.s.e4m3 f8, f9` | X[d] = FCVT_e4m3_f32(X[s1]);
+| `fcvt.d.e4m3` | 1 | `0x20903642` | `fcvt.d.e4m3 f8, f9` | X[d] = FCVT_e4m3_f64(X[s1]);
+| `fcvt.h.e4m3` | 1 | `0x20903682` | `fcvt.h.e4m3 f8, f9` | X[d] = FCVT_e4m3_f16(X[s1]);
+| `fcvt.bf.e4m3` | 1 | `0x209036C2` | `fcvt.bf.e4m3 f8, f9` | X[d] = FCVT_e4m3_bf16(X[s1]);
+| `fcvt.e5m2.e4m3` | 1 | `0x20903702` | `fcvt.e5m2.e4m3 f8, f9` | X[d] = FCVT_e4m3_e5m2(X[s1]);
+| `fcvt.ue5m3.e4m3` | 1 | `0x20903742` | `fcvt.ue5m3.e4m3 f8, f9` | X[d] = FCVT_e4m3_ue5m3(X[s1]);
+| `fcvt.s.e5m2` | 1 | `0x20903782` | `fcvt.s.e5m2 f8, f9` | X[d] = FCVT_e5m2_f32(X[s1]);
+| `fcvt.d.e5m2` | 1 | `0x209037C2` | `fcvt.d.e5m2 f8, f9` | X[d] = FCVT_e5m2_f64(X[s1]);
+| `fcvt.h.e5m2` | 1 | `0x20903802` | `fcvt.h.e5m2 f8, f9` | X[d] = FCVT_e5m2_f16(X[s1]);
+| `fcvt.bf.e5m2` | 1 | `0x20903842` | `fcvt.bf.e5m2 f8, f9` | X[d] = FCVT_e5m2_bf16(X[s1]);
+| `fcvt.e4m3.e5m2` | 1 | `0x20903882` | `fcvt.e4m3.e5m2 f8, f9` | X[d] = FCVT_e5m2_e4m3(X[s1]);
+| `fcvt.ue5m3.e5m2` | 1 | `0x209038C2` | `fcvt.ue5m3.e5m2 f8, f9` | X[d] = FCVT_e5m2_ue5m3(X[s1]);
+| `fcvt.s.ue5m3` | 1 | `0x20903902` | `fcvt.s.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_f32(X[s1]);
+| `fcvt.d.ue5m3` | 1 | `0x20903942` | `fcvt.d.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_f64(X[s1]);
+| `fcvt.h.ue5m3` | 1 | `0x20903982` | `fcvt.h.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_f16(X[s1]);
+| `fcvt.bf.ue5m3` | 1 | `0x209039C2` | `fcvt.bf.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_bf16(X[s1]);
+| `fcvt.e4m3.ue5m3` | 1 | `0x20903A02` | `fcvt.e4m3.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_e4m3(X[s1]);
+| `fcvt.e5m2.ue5m3` | 1 | `0x20903A42` | `fcvt.e5m2.ue5m3 f8, f9` | X[d] = FCVT_ue5m3_e5m2(X[s1]);
+| `fcvt.s.w` | 1 | `0x20903C02` | `fcvt.s.w f8, r9` | X[d] = FCVT_int32_f32(X[s1]);
+| `fcvt.w.s` | 1 | `0x20902202` | `fcvt.w.s r8, f9` | X[d] = FCVT_f32_int32(X[s1]);   // 向零取整、饱和
+| `fcvt.s.wu` | 1 | `0x20903C42` | `fcvt.s.wu f8, r9` | X[d] = FCVT_uint32_f32(X[s1]);
+| `fcvt.wu.s` | 1 | `0x20902242` | `fcvt.wu.s r8, f9` | X[d] = FCVT_f32_uint32(X[s1]);   // 向零取整、饱和
+| `fcvt.s.l` | 1 | `0x20903C82` | `fcvt.s.l f8, r9` | X[d] = FCVT_int64_f32(X[s1]);
+| `fcvt.l.s` | 1 | `0x20902282` | `fcvt.l.s r8, f9` | X[d] = FCVT_f32_int64(X[s1]);   // 向零取整、饱和
+| `fcvt.s.lu` | 1 | `0x20903CC2` | `fcvt.s.lu f8, r9` | X[d] = FCVT_uint64_f32(X[s1]);
+| `fcvt.lu.s` | 1 | `0x209022C2` | `fcvt.lu.s r8, f9` | X[d] = FCVT_f32_uint64(X[s1]);   // 向零取整、饱和
+| `fcvt.d.w` | 1 | `0x20903D02` | `fcvt.d.w f8, r9` | X[d] = FCVT_int32_f64(X[s1]);
+| `fcvt.w.d` | 1 | `0x20902302` | `fcvt.w.d r8, f9` | X[d] = FCVT_f64_int32(X[s1]);   // 向零取整、饱和
+| `fcvt.d.wu` | 1 | `0x20903D42` | `fcvt.d.wu f8, r9` | X[d] = FCVT_uint32_f64(X[s1]);
+| `fcvt.wu.d` | 1 | `0x20902342` | `fcvt.wu.d r8, f9` | X[d] = FCVT_f64_uint32(X[s1]);   // 向零取整、饱和
+| `fcvt.d.l` | 1 | `0x20903D82` | `fcvt.d.l f8, r9` | X[d] = FCVT_int64_f64(X[s1]);
+| `fcvt.l.d` | 1 | `0x20902382` | `fcvt.l.d r8, f9` | X[d] = FCVT_f64_int64(X[s1]);   // 向零取整、饱和
+| `fcvt.d.lu` | 1 | `0x20903DC2` | `fcvt.d.lu f8, r9` | X[d] = FCVT_uint64_f64(X[s1]);
+| `fcvt.lu.d` | 1 | `0x209023C2` | `fcvt.lu.d r8, f9` | X[d] = FCVT_f64_uint64(X[s1]);   // 向零取整、饱和
+| `fcvt.h.w` | 1 | `0x20903E02` | `fcvt.h.w f8, r9` | X[d] = FCVT_int32_f16(X[s1]);
+| `fcvt.w.h` | 1 | `0x20902402` | `fcvt.w.h r8, f9` | X[d] = FCVT_f16_int32(X[s1]);   // 向零取整、饱和
+| `fcvt.h.wu` | 1 | `0x20903E42` | `fcvt.h.wu f8, r9` | X[d] = FCVT_uint32_f16(X[s1]);
+| `fcvt.wu.h` | 1 | `0x20902442` | `fcvt.wu.h r8, f9` | X[d] = FCVT_f16_uint32(X[s1]);   // 向零取整、饱和
+| `fcvt.h.l` | 1 | `0x20903E82` | `fcvt.h.l f8, r9` | X[d] = FCVT_int64_f16(X[s1]);
+| `fcvt.l.h` | 1 | `0x20902482` | `fcvt.l.h r8, f9` | X[d] = FCVT_f16_int64(X[s1]);   // 向零取整、饱和
+| `fcvt.h.lu` | 1 | `0x20903EC2` | `fcvt.h.lu f8, r9` | X[d] = FCVT_uint64_f16(X[s1]);
+| `fcvt.lu.h` | 1 | `0x209024C2` | `fcvt.lu.h r8, f9` | X[d] = FCVT_f16_uint64(X[s1]);   // 向零取整、饱和
+| `fcvt.bf.w` | 1 | `0x20903F02` | `fcvt.bf.w f8, r9` | X[d] = FCVT_int32_bf16(X[s1]);
+| `fcvt.w.bf` | 1 | `0x20902502` | `fcvt.w.bf r8, f9` | X[d] = FCVT_bf16_int32(X[s1]);   // 向零取整、饱和
+| `fcvt.bf.wu` | 1 | `0x20903F42` | `fcvt.bf.wu f8, r9` | X[d] = FCVT_uint32_bf16(X[s1]);
+| `fcvt.wu.bf` | 1 | `0x20902542` | `fcvt.wu.bf r8, f9` | X[d] = FCVT_bf16_uint32(X[s1]);   // 向零取整、饱和
+| `fcvt.bf.l` | 1 | `0x20903F82` | `fcvt.bf.l f8, r9` | X[d] = FCVT_int64_bf16(X[s1]);
+| `fcvt.l.bf` | 1 | `0x20902582` | `fcvt.l.bf r8, f9` | X[d] = FCVT_bf16_int64(X[s1]);   // 向零取整、饱和
+| `fcvt.bf.lu` | 1 | `0x20903FC2` | `fcvt.bf.lu f8, r9` | X[d] = FCVT_uint64_bf16(X[s1]);
+| `fcvt.lu.bf` | 1 | `0x209025C2` | `fcvt.lu.bf r8, f9` | X[d] = FCVT_bf16_uint64(X[s1]);   // 向零取整、饱和
+| `fclass.s` | 1 | `0x20903A82` | `fclass.s  r8, f9` | X[d] = FCLASS_s(X[s1]);   // 10 位分类掩码
+| `fclass.d` | 1 | `0x20903AC2` | `fclass.d  r8, f9` | X[d] = FCLASS_d(X[s1]);   // 10 位分类掩码
+| `fclass.h` | 1 | `0x20903B02` | `fclass.h  r8, f9` | X[d] = FCLASS_h(X[s1]);   // 10 位分类掩码
+| `fclass.bf` | 1 | `0x20903B42` | `fclass.bf  r8, f9` | X[d] = FCLASS_bf(X[s1]);   // 10 位分类掩码
+| `addi` | 2 | `0x20907F84` | `addi r8, r9, -8` | X[d] = X[s1] + SExt(imm11);
+| `andi` | 2 | `0x20957F84` | `andi r8, r9, -8` | X[d] = X[s1] & SExt(imm11);
+| `ori` | 2 | `0x2095FF84` | `ori r8, r9, -8` | X[d] = X[s1] \| SExt(imm11);
+| `xori` | 2 | `0x20967F84` | `xori r8, r9, -8` | X[d] = X[s1] ^ SExt(imm11);
+| `slti` | 2 | `0x20977F84` | `slti r8, r9, -8` | X[d] = (SInt(X[s1]) < SInt(imm11)) ? 1 : 0;
+| `sltiu` | 2 | `0x2097FF84` | `sltiu r8, r9, -8` | X[d] = (X[s1] < UInt(SExt(imm11))) ? 1 : 0;
+| `addiw` | 2 | `0x2090FF84` | `addiw r8, r9, -8` | X[d] = SExt32(X[s1] + SExt(imm11));
+| `lb` | 3 | `0x20900106` | `lb r8, 16(r9)` | X[d] = SExt8(MEM8[X[s1] + SExt(imm12) << 0]);
+| `lbu` | 3 | `0x20910106` | `lbu r8, 16(r9)` | X[d] = ZExt8(MEM8[X[s1] + SExt(imm12) << 0]);
+| `lh` | 3 | `0x20920086` | `lh r8, 16(r9)` | X[d] = SExt16(MEM16[X[s1] + SExt(imm12) << 1]);
+| `lhu` | 3 | `0x20930086` | `lhu r8, 16(r9)` | X[d] = ZExt16(MEM16[X[s1] + SExt(imm12) << 1]);
+| `lw` | 3 | `0x20940046` | `lw r8, 16(r9)` | X[d] = SExt32(MEM32[X[s1] + SExt(imm12) << 2]);
+| `lwu` | 3 | `0x20950046` | `lwu r8, 16(r9)` | X[d] = ZExt32(MEM32[X[s1] + SExt(imm12) << 2]);
+| `ld` | 3 | `0x20960026` | `ld r8, 16(r9)` | X[d] = MEM64[X[s1] + SExt(imm12) << 3];
+| `sb` | 3 | `0x28980106` | `sb r10, 16(r9)` | MEM8[X[s1] + SExt(imm12) << 0]  = X[d][7:0];
+| `sh` | 3 | `0x28990086` | `sh r10, 16(r9)` | MEM16[X[s1] + SExt(imm12) << 1] = X[d][15:0];
+| `sw` | 3 | `0x289A0046` | `sw r10, 16(r9)` | MEM32[X[s1] + SExt(imm12) << 2] = X[d][31:0];
+| `sd` | 3 | `0x289B0026` | `sd r10, 16(r9)` | MEM64[X[s1] + SExt(imm12) << 3] = X[d];
+| `csrrw` | 4 | `0x20481008` | `csrrw r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = X[rs1]; X[d] = t;
+| `csrrs` | 4 | `0x204A1008` | `csrrs r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = t \| X[rs1]; X[d] = t;
+| `csrrc` | 4 | `0x204C1008` | `csrrc r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = t & ~X[rs1]; X[d] = t;
+| `csrrwi` | 4 | `0x20491008` | `csrrwi r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = uimm5; X[d] = t;
+| `csrrsi` | 4 | `0x204B1008` | `csrrsi r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = t \| uimm5; X[d] = t;
+| `csrrci` | 4 | `0x204D1008` | `csrrci r8, 0x100, r9` | t = CSR[csr]; CSR[csr] = t & ~uimm5; X[d] = t;
+| `beq` | 5 | `0x2090004A` | `beq r8, r9, +16` | if X[rs1] == X[rs2] then PC = PC + offset;
+| `bne` | 5 | `0x2091004A` | `bne r8, r9, +16` | if X[rs1] != X[rs2] then PC = PC + offset;
+| `blt` | 5 | `0x2092004A` | `blt r8, r9, +16` | if SInt(X[rs1]) <  SInt(X[rs2]) then PC = PC + offset;
+| `bge` | 5 | `0x2093004A` | `bge r8, r9, +16` | if SInt(X[rs1]) >= SInt(X[rs2]) then PC = PC + offset;
+| `bltu` | 5 | `0x2094004A` | `bltu r8, r9, +16` | if X[rs1] <  X[rs2] then PC = PC + offset;
+| `bgeu` | 5 | `0x2095004A` | `bgeu r8, r9, +16` | if X[rs1] >= X[rs2] then PC = PC + offset;
+| `beqz` | 5 | `0x2006004A` | `beqz r8, +16` | if X[rs1] == 0 then PC = PC + offset;
+| `bnez` | 5 | `0x2007004A` | `bnez r8, +16` | if X[rs1] != 0 then PC = PC + offset;
+| `bltz` | 5 | `0x2008004A` | `bltz r8, +16` | if SInt(X[rs1]) <  0 then PC = PC + offset;
+| `bgez` | 5 | `0x2009004A` | `bgez r8, +16` | if SInt(X[rs1]) >= 0 then PC = PC + offset;
+| `blez` | 5 | `0x200A004A` | `blez r8, +16` | if SInt(X[rs1]) <= 0 then PC = PC + offset;
+| `bgtz` | 5 | `0x200B004A` | `bgtz r8, +16` | if SInt(X[rs1]) >  0 then PC = PC + offset;
+| `jal` | 6 | `0x4000008C` | `jal r16, +0x20` | t = PC + 4; PC = PC + offset; if rd != 0 then X[rd] = t;   // rd=0 表示不链接
+| `jalr` | 6 | `0x4248008C` | `jalr r16, r9, 8` | t = PC + 4; PC = X[rs1] + imm; if rd != 0 then X[rd] = t;  // rd=0 表示不链接
+| `tbz` | 5 | `0x205C004A` | `tbz r8, 5, +16` | if ((X[rs1] >> (rs2 & 63)) & 1) == 0 then PC = PC + offset;
+| `tbnz` | 5 | `0x205D004A` | `tbnz r8, 5, +16` | if ((X[rs1] >> (rs2 & 63)) & 1) != 0 then PC = PC + offset;
+| `lu12i` | 4 | `0x22123458` | `lu12i r8, 0x12345` | X[d] = SExt(imm18) << 12;
+| `auipc` | 4 | `0x22400108` | `auipc r8, 0x10` | X[d] = PC + (SExt(imm18) << 11);
+| `cseli` | 2 | `0x209C1444` | `cseli r8, r9, 5, c1` | X[d] = (X[cr][0] != 0) ? X[s1] : SExt(imm7);
+|===
+
+== 附录 C：版本历史
+
+* **v1.3.1（2026-12-14）**：按编码规范 v1.3.1 重写；300 条指令、4 位主操作码、
+  class 在 bits[3:1]。原 v0.1（7 位主操作码、416 条）编码全部作废。
+* v0.1（2026-11-30）：初版（已过时）。
+
