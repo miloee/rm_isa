@@ -37,10 +37,10 @@ echo "推送 main ..."
 git push -u origin main
 
 TAG="$(git describe --tags --abbrev=0 2>/dev/null || true)"
-if [ "$TAG" != "v1.3.1" ]; then
-  echo "创建 tag v1.3.1 ..."
-  git tag -a v1.3.1 -m "RM encoding spec v1.3.1: 300 instructions, full toolchain + musl + dynamic linking"
-  git push origin v1.3.1
+if [ "$TAG" != "v1.3.2" ]; then
+  echo "创建 tag v1.3.2 ..."
+  git tag -a v1.3.2 -m "RM ISA v1.3.1 toolchain: dynamic TLS (GD + IE), dlsym, manual"
+  git push origin v1.3.2
 fi
 
 echo "==== 发布完成: https://github.com/$REPO ===="
