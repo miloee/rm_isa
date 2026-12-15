@@ -28,6 +28,17 @@ bash _tools/build-toolchain.sh     # 2. 打补丁 + 编译 clang/llc/ld.lld + �
 bash _tools/smoke-test.sh          # 3. 端到端验证：C → ELF → 模拟器运行
 ```
 
+也可以直接用 LLVM fork：`miloee/llvm-project` 的 **`rm-isa`** 分支（基于
+`llvmorg-23.1.7`，已包含 RM 后端 + lld + clang 集成；与 `llvm-target/RM-mc/`
+同源）：
+
+```bash
+git clone -b rm-isa https://github.com/miloee/llvm-project.git
+```
+
+对照：`git diff llvmorg-23.1.7 rm-isa --stat`（约 84 个文件：RM target 61 个 +
+lld / clang / TargetParser 等最小接入改动）。
+
 看到 `SMOKE: PASS` 就说明工具链能用了：
 
 ```bash
