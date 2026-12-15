@@ -58,12 +58,13 @@ void RMTargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("__rm_fdiv");
   Builder.defineMacro("__rm_fsqrt");
 
-  // ISA 有 amo*.w/.d 与 cas.w/cas.d（静态 CAS），没有 LR/SC。
-  // 后端目前只为 i64 atomicrmw 生成 AMO_D；i32 atomicrmw 与 cmpxchg 仍按
-  // NotAtomic 展开，所以暂不定义 __GCC_HAVE_SYNC_COMPARE_AND_SWAP_*（等后端
-  // 实现 CAS/cmpxchg 选择后再加）。musl 的 a_cas 用内联汇编 cas.w/cas.d，
-  // 不依赖这个宏。
+  // ISA 有 amo*.w/.d 与 cas.w/cas.d（静态 CAS），没有 LR/SC。后端已把
+  // 32/64 位 atomicrmw 选到 amo*.w/.d、32/64 位 cmpxchg 选到 cas.w/cas.d，
+  // 因此声明 4/8 字节的比较交换能力（__sync_* 会内联成 cmpxchg，而不是
+  // 调 libatomic）。8/16 位 RMW/cmpxchg 仍未原子化，故不声明 1/2。
   Builder.defineMacro("__rm_atomic");
+  Builder.defineMacro("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4");
+  Builder.defineMacro("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8");
 
   // 小代码模型（与 llc 的默认 code model 一致）。
   Builder.defineMacro("__rm_cmodel_medlow");

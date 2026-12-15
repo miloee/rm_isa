@@ -24,10 +24,18 @@ public:
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
   SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
 
-  // 单核模拟器：把所有 C11 atomics 在 IR 级展开成非原子操作
-  // （AtomicExpand 的 NotAtomic 路径：普通 load/store、load-op-store、
-  // cmpxchg -> load/cmp/store）。多核场景应改为 AMO/fence 或 libatomic 调用，
-  // 见 docs/RM-M6-musl移植评估.md。
+  // C11 atomics（ABI 评审后，2026-12-15）：
+  //   * 32/64 位 atomicrmw 的常见操作 -> 直接用 ISA 的 amo*.w/.d
+  //     （RMISelDAGToDAG.cpp 里选择）；
+  //   * 32/64 位 cmpxchg -> 直接用 ISA 的 cas.w/cas.d：AtomicExpand 保留
+  //     cmpxchg，SelectionDAG 默认把 ATOMIC_CMP_SWAP_WITH_SUCCESS 展开成
+  //     ATOMIC_CMP_SWAP + 比较，选择器再把 ATOMIC_CMP_SWAP 选成 cas；
+  //   * 原子 load/store 仍是普通 ld/sd（RM 的对齐 32/64 位访存是
+  //     single-copy atomic 的）；8/16 位 RMW/cmpxchg 及不支持的 RMW 操作
+  //     仍按 NotAtomic 展开（单核正确，多核不安全）；
+  //   * 排序：amo/cas 指令没有 aq/rl 位，顺序语义由 ISA 的 fence 提供；
+  //     seq_cst/acq_rel 的 RMW/CAS 目前不会自动插 fence（见
+  //     docs/RM-ABI-对比评审.md §10）。
   AtomicExpansionKind shouldExpandAtomicLoadInIR(LoadInst *) const override {
     return AtomicExpansionKind::NotAtomic;
   }
@@ -35,14 +43,17 @@ public:
     return AtomicExpansionKind::NotAtomic;
   }
   AtomicExpansionKind
-  shouldExpandAtomicCmpXchgInIR(const AtomicCmpXchgInst *) const override {
+  shouldExpandAtomicCmpXchgInIR(const AtomicCmpXchgInst *CI) const override {
+    unsigned Size = CI->getCompareOperand()->getType()->getPrimitiveSizeInBits();
+    if (Size == 32 || Size == 64)
+      return AtomicExpansionKind::None;
     return AtomicExpansionKind::NotAtomic;
   }
   AtomicExpansionKind
   shouldExpandAtomicRMWInIR(const AtomicRMWInst *RMW) const override {
-    // i64 的常见 RMW 直接用 ISA 的 AMO 指令（选择器里实现）；
-    // i32（以及其他操作/宽度）走 NotAtomic 展开（单核正确）。
-    if (RMW->getType()->isIntegerTy(64)) {
+    // i32/i64 的常见 RMW 直接用 ISA 的 AMO 指令（选择器里实现）；
+    // 其余宽度/操作走 NotAtomic 展开（单核正确）。
+    if (RMW->getType()->isIntegerTy(32) || RMW->getType()->isIntegerTy(64)) {
       switch (RMW->getOperation()) {
       case AtomicRMWInst::Add:
       case AtomicRMWInst::And:

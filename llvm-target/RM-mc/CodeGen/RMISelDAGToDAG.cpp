@@ -1110,8 +1110,9 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::LIFETIME_END:
     N->setNodeId(-1);
     return;
-  // C11 atomic RMW（i64）：直接选择到 ISA 的 AMO 指令。
+  // C11 atomic RMW（i32/i64）：直接选择到 ISA 的 AMO 指令。
   // 节点形式：{chain, ptr, val} -> {value, chain}；AMO 指令操作数顺序是 (val, ptr)。
+  // i32 用 amo*.w（硬件把旧值 SExt32 到 rd，正好是 RM 的 i32 规范形态）。
   case ISD::ATOMIC_LOAD_ADD:
   case ISD::ATOMIC_LOAD_AND:
   case ISD::ATOMIC_LOAD_OR:
@@ -1121,25 +1122,41 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::ATOMIC_LOAD_UMAX:
   case ISD::ATOMIC_LOAD_UMIN:
   case ISD::ATOMIC_SWAP: {
+    const bool Is32 = N->getValueType(0) == MVT::i32;
     unsigned Opc = 0;
     switch (N->getOpcode()) {
-    case ISD::ATOMIC_LOAD_ADD: Opc = RM::AMOADD_D; break;
-    case ISD::ATOMIC_LOAD_AND: Opc = RM::AMOAND_D; break;
-    case ISD::ATOMIC_LOAD_OR: Opc = RM::AMOOR_D; break;
-    case ISD::ATOMIC_LOAD_XOR: Opc = RM::AMOXOR_D; break;
-    case ISD::ATOMIC_LOAD_MAX: Opc = RM::AMOMAX_D; break;
-    case ISD::ATOMIC_LOAD_MIN: Opc = RM::AMOMIN_D; break;
-    case ISD::ATOMIC_LOAD_UMAX: Opc = RM::AMOMAXU_D; break;
-    case ISD::ATOMIC_LOAD_UMIN: Opc = RM::AMOMINU_D; break;
-    case ISD::ATOMIC_SWAP: Opc = RM::AMOSWAP_D; break;
+    case ISD::ATOMIC_LOAD_ADD: Opc = Is32 ? RM::AMOADD_W : RM::AMOADD_D; break;
+    case ISD::ATOMIC_LOAD_AND: Opc = Is32 ? RM::AMOAND_W : RM::AMOAND_D; break;
+    case ISD::ATOMIC_LOAD_OR: Opc = Is32 ? RM::AMOOR_W : RM::AMOOR_D; break;
+    case ISD::ATOMIC_LOAD_XOR: Opc = Is32 ? RM::AMOXOR_W : RM::AMOXOR_D; break;
+    case ISD::ATOMIC_LOAD_MAX: Opc = Is32 ? RM::AMOMAX_W : RM::AMOMAX_D; break;
+    case ISD::ATOMIC_LOAD_MIN: Opc = Is32 ? RM::AMOMIN_W : RM::AMOMIN_D; break;
+    case ISD::ATOMIC_LOAD_UMAX: Opc = Is32 ? RM::AMOMAXU_W : RM::AMOMAXU_D; break;
+    case ISD::ATOMIC_LOAD_UMIN: Opc = Is32 ? RM::AMOMINU_W : RM::AMOMINU_D; break;
+    case ISD::ATOMIC_SWAP: Opc = Is32 ? RM::AMOSWAP_W : RM::AMOSWAP_D; break;
     }
     SDValue Chain = N->getOperand(0);
     SDValue Ptr = N->getOperand(1);
     SDValue Val = N->getOperand(2);
     SDValue Ops[] = {Val, Ptr, Chain};
-    SDNode *AMO =
-        CurDAG->getMachineNode(Opc, DL, {MVT::i64, MVT::Other}, Ops);
+    SDNode *AMO = CurDAG->getMachineNode(
+        Opc, DL, {Is32 ? MVT::i32 : MVT::i64, MVT::Other}, Ops);
     ReplaceNode(N, AMO);
+    return;
+  }
+  case ISD::ATOMIC_CMP_SWAP: {
+    // {chain, ptr, cmp, swap} -> {old, chain}；cas 的 rd 是"期望值输入 /
+    // 旧值输出"（TableGen 里用 Constraints 把 $rd_wb 绑到 $rd），
+    // 选择器操作数顺序是 (rd=cmp, rs2=swap, rs1=ptr)；结果 rd 即旧值。
+    SDValue Chain = N->getOperand(0);
+    SDValue Ptr = N->getOperand(1);
+    SDValue Cmp = N->getOperand(2);
+    SDValue New = N->getOperand(3);
+    EVT VT = N->getValueType(0);
+    unsigned Opc = (VT == MVT::i32) ? RM::CAS_W : RM::CAS_D;
+    SDValue Ops[] = {Cmp, New, Ptr, Chain};
+    SDNode *CAS = CurDAG->getMachineNode(Opc, DL, {VT, MVT::Other}, Ops);
+    ReplaceNode(N, CAS);
     return;
   }
   case ISD::ATOMIC_FENCE: {
@@ -1453,7 +1470,27 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     return;
   }
   case RMISD::RET: {
-    ReplaceNode(N, CurDAG->getMachineNode(RM::RET, DL, MVT::Other, N->getOperand(0)));
+    // DAG 操作数：chain、[glue]、返回寄存器（DAG.getRegister 的 Register 节点）。
+    // 机器节点的操作数顺序必须是 [Register 节点..., chain, (glue)]：InstrEmitter
+    // 会把 chain/glue 之前的 Register 节点变成 RET 的隐式使用（r21、r22），
+    // 保证返回寄存器的 COPY 不会被删掉（2 寄存器返回 / i128 返回必需）。
+    SmallVector<SDValue, 8> Ops;
+    SDValue ChainOp, GlueOp;
+    for (unsigned I = 0, E = N->getNumOperands(); I != E; ++I) {
+      SDValue Op = N->getOperand(I);
+      if (Op.getOpcode() == ISD::Register)
+        Ops.push_back(Op);
+      else if (Op.getValueType() == MVT::Other)
+        ChainOp = Op;
+      else if (Op.getValueType() == MVT::Glue)
+        GlueOp = Op;
+    }
+    if (!ChainOp.getNode())
+      ChainOp = N->getOperand(0);
+    Ops.push_back(ChainOp);
+    if (GlueOp.getNode())
+      Ops.push_back(GlueOp);
+    ReplaceNode(N, CurDAG->getMachineNode(RM::RET, DL, MVT::Other, Ops));
     return;
   }
   // 内联汇编：RM 的 ecall/syscall 包装、屏障、读写控制寄存器都靠它。

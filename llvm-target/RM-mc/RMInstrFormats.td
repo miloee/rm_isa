@@ -394,9 +394,11 @@ def BRIND : RM_Pseudo<(outs), (ins GPR:$rs1), []>;
 
 // ret = jalr r0, ra, 0 (expanded in RMMCInstLower)
 def RET : RM_Pseudo<(outs), (ins), []> {
-  // 返回指令不读任何操作数，但返回寄存器 r21 必须在 RET 处仍被使用，
-  // 否则 RA/死代码消除会把 "$r21 = COPY 返回值" 当成死拷贝删掉（-O2 暴露）。
-  let Uses = [R21];
+  // 返回寄存器（r21；2 寄存器返回时还有 r22）的隐式使用不在这里写死，而是由
+  // LowerReturn 把实际用到的返回寄存器作为 Register 操作数挂到 RMISD::RET 上
+  // （见 RMISelLowering.cpp LowerReturn / RMISelDAGToDAG.cpp 的 RMISD::RET），
+  // 否则：写死 r21 会在 2 寄存器返回时把 r22 的 COPY 当死代码删掉；
+  // 写死 r21+r22 又会让单返回/void 函数把 r22 误当活值。
   let isReturn = 1;
   let isTerminator = 1;
   let isBarrier = 1;

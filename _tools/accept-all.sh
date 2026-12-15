@@ -69,6 +69,8 @@ echo '--- M10: 信号投递（rmsim 用户态信号帧）'
 run 'M10 signal' bash _tools/m10-signal.sh
 echo '--- M11: 多线程（pthread：clone + futex + 调度）'
 run 'M11 pthread' bash _tools/m11-pthread.sh
+echo '--- M12: 原子操作与聚合 ABI（cas/amo + 结构体传参）'
+run 'M12 abi' bash _tools/m12-abi.sh
 
 elapsed=$(( $(date +%s) - start_all ))
 echo '===================================='

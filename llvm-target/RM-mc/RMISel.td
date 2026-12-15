@@ -2,7 +2,12 @@
 
 def SDT_RMRet : SDTypeProfile<0, 0, []>;
 
-def RMRet : SDNode<"RMISD::RET", SDT_RMRet, [SDNPHasChain, SDNPInGlue]>;
+// RMISD::RET 的操作数：chain、[glue]、若干返回寄存器（DAG.getRegister 的
+// Register 节点；LowerReturn 按 RetCC_RM 填入）。SDNPVariadic 允许这些额外的
+// Register 操作数；SDNPOptInGlue 让 void 返回（没有 CopyToReg，因而没有 glue）
+// 也能建节点（与 RISCV 的 RET_GLUE 相同）。
+def RMRet : SDNode<"RMISD::RET", SDT_RMRet,
+                   [SDNPHasChain, SDNPOptInGlue, SDNPVariadic]>;
 
 
 // 调用序列节点（ADJCALLSTACKDOWN/UP 用）

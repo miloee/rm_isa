@@ -176,8 +176,16 @@ def AMOMINU_W : RM_R3Mem<0, 0x8F, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "
 def AMOMAXU_D : RM_R3Mem<0, 0x90, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.d $rd, $rs2, (${rs1})">;
 def AMOMAXU_W : RM_R3Mem<0, 0x91, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "amomaxu.w $rd, $rs2, (${rs1})">;
 }
-def CAS_D : RM_R3Mem<0, 0x92, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.d $rd, $rs2, (${rs1})">;
-def CAS_W : RM_R3Mem<0, 0x93, 0, (outs GPR:$rd), (ins GPR:$rs2, GPR:$rs1), "cas.w $rd, $rs2, (${rs1})">;
+// CAS 的 rd 是"期望值输入 / 旧值输出"：用 Constraints 把输出 $rd_wb 和输入 $rd
+// 绑成同一寄存器（与 RISCV Zacas 的 AMOCAS 同款写法）。汇编语法不变：
+// cas.d rd, rs2, (rs1)。选择器把 ATOMIC_CMP_SWAP 选成 (cmp, swap, ptr)，
+// 结果的 rd 就是旧值。
+def CAS_D : RM_R3Mem<0, 0x92, 0, (outs GPR:$rd_wb), (ins GPR:$rd, GPR:$rs2, GPR:$rs1), "cas.d $rd, $rs2, (${rs1})"> {
+  let Constraints = "$rd_wb = $rd";
+}
+def CAS_W : RM_R3Mem<0, 0x93, 0, (outs GPR:$rd_wb), (ins GPR:$rd, GPR:$rs2, GPR:$rs1), "cas.w $rd, $rs2, (${rs1})"> {
+  let Constraints = "$rd_wb = $rd";
+}
 def LDP : RM_LOAD<0x7, (outs GPR:$rd), (ins memimm8:$imm, GPR:$rs1), "ldp $rd, ${imm}(${rs1})">;
 def STP : RM_STORE<0xC, (ins memimm8:$imm, GPR:$rs1, GPR:$rd), "stp $rd, ${imm}(${rs1})">;
 def FADD_S : RM_R3<1, 0x0, 0, (outs GPR:$rd), (ins GPR:$rs1, GPR:$rs2), "fadd.s $rd, $rs1, $rs2">;

@@ -60,4 +60,28 @@ edit("clang/lib/Basic/CMakeLists.txt",
      "  Targets/RISCV.cpp\n  Targets/RM.cpp",
      "Targets/RM.cpp")
 
+# --- 4. clang/lib/CodeGen: RM ABIInfo (Targets/RM.cpp) ---
+# 结构体/聚合 ABI：<=16B 走 2 个寄存器，>16B 按引用（sret/byval），见
+# docs/RM-ABI-v1.md §3 与 docs/RM-ABI-对比评审.md §3。
+shutil.copyfile(here / "clang" / "RMCodeGen.cpp",
+                clang / "lib" / "CodeGen" / "Targets" / "RM.cpp")
+print("copied: clang/lib/CodeGen/Targets/RM.cpp")
+
+edit("clang/lib/CodeGen/CMakeLists.txt",
+     "  Targets/RISCV.cpp",
+     "  Targets/RISCV.cpp\n  Targets/RM.cpp",
+     "Targets/RM.cpp")
+
+edit("clang/lib/CodeGen/TargetInfo.h",
+     "std::unique_ptr<TargetCodeGenInfo>\ncreateDefaultTargetCodeGenInfo(CodeGenModule &CGM);",
+     "std::unique_ptr<TargetCodeGenInfo>\ncreateDefaultTargetCodeGenInfo(CodeGenModule &CGM);\n\n"
+     "std::unique_ptr<TargetCodeGenInfo>\ncreateRMTargetCodeGenInfo(CodeGenModule &CGM);",
+     "createRMTargetCodeGenInfo")
+
+edit("clang/lib/CodeGen/CodeGenModule.cpp",
+     "  switch (Triple.getArch()) {\n  default:\n    return createDefaultTargetCodeGenInfo(CGM);\n",
+     "  switch (Triple.getArch()) {\n  default:\n    return createDefaultTargetCodeGenInfo(CGM);\n\n"
+     "  case llvm::Triple::rm:\n    return createRMTargetCodeGenInfo(CGM);\n",
+     "createRMTargetCodeGenInfo")
+
 print("== clang RM TargetInfo wired in ==")

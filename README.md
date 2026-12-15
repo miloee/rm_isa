@@ -116,6 +116,12 @@ bash _tools/m5-embench-llc.sh      # 16/16
   128B，`mcontext_t` = 64 GPR + PC）已定（ABI §8.3），**rmsim 已实现用户态投递**
   （`rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn` + `kill`/`tkill`/`tgkill`，
   `_tools/m10-signal.sh` 验收）；没有内核构造信号帧。
+- **原子**：32/64 位 `atomicrmw` 已下沉到 `amo*.w/.d`、32/64 位 `cmpxchg` 到
+  `cas.w/cas.d`（`_tools/m12-abi.sh` 验收；clang 定义 `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4/8`）；
+  8/16 位原子、不支持的 RMW 操作、以及 RMW/CAS 的 `seq_cst`/`acq_rel` 自动 `fence`
+  排序仍是缺口；ABI 还没有内存模型章节（见 `docs/RM-ABI-对比评审.md` §10）。
+- **结构体/聚合 ABI**：≤16 字节走 2 个寄存器（返回 r21/r22）、>16 字节按引用 + sret
+  （与 RISC-V/AArch64/x86-64/LoongArch 一致；原先是 s390x 式全按引用）。
 - **线程的内核侧**未实现：rmsim 已实现 `clone`/`futex`/协作式调度，pthread
   （create/join、mutex、condvar、barrier、detached、pthread_once）可用
   （`_tools/m11-pthread.sh` 验收）；限制：信号掩码仍是进程级、无 `fork`/`exec`、
@@ -133,6 +139,7 @@ bash _tools/m9-dynamic.sh   # 动态可执行 + 自定义 .so（PLT 调用 / GOT
 bash _tools/m8-tls.sh       # __thread（local-exec / initial-exec / global-dynamic / local-dynamic）
 bash _tools/m10-signal.sh   # 信号：sigaction/raise/sigprocmask/sigsetjmp（rmsim 信号帧）
 bash _tools/m11-pthread.sh  # pthread：create/join、mutex、condvar、barrier、detached
+bash _tools/m12-abi.sh      # 原子（cas/amo）与聚合 ABI（<=16B 进寄存器、>16B 按引用/sret）
 ```
 
 - **PIC**：`-fPIC` 下可抢占的全局地址走 GOT（`R_RM_GOT_PCREL` + `ld`），

@@ -18,7 +18,7 @@
 | 4 | callee-saved | 16 个（r8–r14, r19, r29–r36） | RV 12；AArch64 10(+fp)；x86-64 6；POWER 18；s390x 8；LoongArch 10 | 合理（64 个寄存器，16 个偏多但在合理区间） |
 | 5 | 条件/标志 | c0–c15 = r0–r15 的 bit0，无标志寄存器 | RV/LoongArch 无标志；ARM NZCV、x86 RFLAGS、POWER CR、s390 CC | **合理**：条件分散在 16 个寄存器，无 flag 串行化；代价是归约到 0/1 的指令（同 RV 的 setcc 用法） |
 | 6 | 栈对齐 | 原 8（叶函数竟可 1）；**本轮改 16** | RV/ARM/x86-64/POWER/LoongArch 16；s390x 8 | 原实现与手册（16）、DataLayout（S128）、i128 对齐（16）、信号帧（16）矛盾 → 已修正 |
-| 7 | 结构体传参/返回 | 实现：**全部 by-ref（byval 指针）+ sret 隐藏指针**（s390 风格） | RV/ARM/x86-64/LoongArch：≤16B 放 2 寄存器，>16B 按引用；s390x：全部按引用 | 文档原写"按标量拆分"（= 前者）与实际不符；**P1**（见 §3） |
+| 7 | 结构体传参/返回 | **≤16 字节进 2 个寄存器（r21/r22），>16 字节按引用 + sret**（本轮已改，见 §12） | RV/ARM/x86-64/LoongArch：≤16B 放 2 寄存器，>16B 按引用；s390x：全部按引用 | 原实现是 s390 风格（全按引用），与文档"按标量拆分"不符 → 已按多数派改成路线 A |
 | 8 | i128 | 2 个 GPR（低/高），返回 r21/r22 | RV/LoongArch/x86-64/POWER 同样拆 2 寄存器 | 合理；**文档未写** |
 | 9 | varargs / va_list | 实参全走 r21–r28 + 寄存器保存区；**va_list = 一个指针**（ARM32 AAPCS 风格） | RV/AArch64/POWER/s390/LoongArch 复合 va_list（含 reg_save_area + offsets）；x86-64 四字段；ARM32 单指针 | **合理且更简单**；文档未写 |
 | 10 | long double | **64 位 = double** | RV/AArch64/LoongArch/s390x 128；POWER 128（double-double，53 位尾数）；x86-64 80；ARM32 EABI 64 | 有 ARM32 先例；因无 f128 硬件/无 compiler-rt 而自洽，记录即可 |
@@ -30,7 +30,7 @@
 | 16 | 动态链接 | PLT 16B（auipc+addi+ld+jalr）；无 GOT 头；无 lazy；无松弛 | PLT 16B（RV/ARM/x86/LoongArch）；GOT 头/多保留槽各异 | 自洽的简化；代价见 §8 |
 | 17 | 重定位 | 一条重定位覆盖 2–3 条指令（R_RM_ADDR / PCREL_ADDR / GOT_PCREL / TLS_*） | 一条重定位一个字段（RV HI20/LO12 分离、AArch64 ADRP+ADD 分离、PPC HA/LO、MIPS HI/LO 成对） | **可工作但非主流**：不能做链接期松弛；工具（objdump/objcopy/--emit-relocs）需特判；见 §8 |
 | 18 | ELF 头 | EM_RM=0x4D52（'RM'）；e_flags=0；无 vDSO | 官方 EM 值（RV 243、ARM64 183、x86-64 62、PPC64 21、s390 22、LoongArch 258）；POWER 用 e_flags=2 区分 ABI 版本 | **两个小隐患**：0x4D52 在 IANA 官方区间里未分配（将来可能撞车）；e_flags 没写 ABI 版本（见 §7） |
-| 19 | 原子性 | ISA 有 amo*.w/.d + cas.w/.d；后端只下沉 i64 atomicrmw；i32 atomicrmw 与 cmpxchg 仍是 NotAtomic；musl a_cas 原为普通 load/store | 六家都由硬件原子指令（lr/sc、ldxr/stxr、lock cmpxchg、cs、ll/sc）实现 | **最大实现缺口（P0）**：单核协作模拟器看不出，多核/抢占内核下锁失效 → musl 侧本轮改用 cas.w/cas.d；编译器侧见 §10 |
+| 19 | 原子性 | ISA 有 amo*.w/.d + cas.w/cas.d；**本轮后**：i32/i64 atomicrmw → amo*.w/.d、i32/i64 cmpxchg → cas.w/cas.d；8/16 位 RMW/cmpxchg 与不支持的 RMW 仍 NotAtomic；musl a_cas 用 cas.w/cas.d | 六家都由硬件原子指令（lr/sc、ldxr/stxr、lock cmpxchg、cs、ll/sc）实现 | 原为最大实现缺口（P0）→ **本轮已修**；残留：8/16 位原子、seq_cst 未自动插 fence（见 §10） |
 | 20 | 线程 | clone 参数 (flags,stack,ptid,tls,ctid)；futex WAIT/WAKE；协作式调度 | RV/AArch64 同顺序；x86-64/LoongArch 是 (flags,stack,ptid,ctid,tls) | 合理；文档"与 x86-64 一致"写错 → 已改；clone3 未实现（建议） |
 
 **总评**：RM 的 ABI 骨架（LP64、8 参数寄存器、callee-saved、r21 返回、-errno、asm-generic 编号、
@@ -111,24 +111,27 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
 | red zone | 无 | x86-64 128B、POWER 288B、s390x 160B 有；RV/ARM/LA 无 | ✓ 无 red zone 与 RV/ARM/LA 一致 |
 | 栈方向 | 向下 | 全部向下 | ✓ |
 
-### 3.2 结构体/联合体（**文档与实现不一致 — P1**）
+### 3.2 结构体/联合体（**已按路线 A 修好**）
 
-- **文档 §3 原写**："结构体按标量拆分依次放入"（= RISC-V/AArch64/x86-64/LoongArch 的风格）。
-- **实际实现**（clang 走默认 ABIInfo，没有写 RM 的 ABIInfo）：**所有聚合类型**（哪怕 8/16 字节）
-  都按引用传（IR `byval` 指针占 1 个参数寄存器），返回值一律走隐藏 sret 指针（占 r21）。
-  实测 `struct S16` 的调用是 `ptr byval(%struct.S16)`；`struct S24` 同理。这是 **s390x 风格**
-  （s390 的 ABI 就是聚合全部按引用）。
-- 两种路线都"合理"，但必须二选一并在文档/实现里一致：
-  - **路线 A（推荐，对齐多数派）**：≤16 字节聚合走 2 个参数寄存器 / 返回 r21+r22；>16 字节按引用 + sret。
-    与 RV/AArch64/x86-64/LoongArch 一致，性能更好（避免调用者拷贝）。需要给 clang 写
-    `RMABIInfo`（类似 `RISCVABIInfo`，在 `TargetInfo::getTargetCodeGenInfo()` 返回），
-    并让后端 CC 支持 aggregate 拆分（后端 CC_RM 目前只列标量类型；clang 归约成 i64 对后即可）。
-  - **路线 B（省事，s390 路线）**：明确写"所有聚合按引用（byval/sret）"。文档改一句即可，实现不动。
-  - 当前状态：**文档说 A、实现做 B**，是最容易被外部编译器/手写 asm 踩到的地方（例如手写
-    asm 调用 C 函数传 16 字节结构体：按文档会放 r21/r22，按实现应传指针）。**必须尽快定**。
-- 另外：padding/对齐沿用系统 C ABI（8 字节对齐的 long；16 字节的 i128/SuitableAlign=128）——
-  `__int128` 有 16 字节对齐（DataLayout `i128:128`），但栈之前只有 8 字节对齐（§6），
-  二者矛盾；把栈对齐改 16 后一致了。
+- **原问题**：文档 §3 写"结构体按标量拆分依次放入"（RISC-V/AArch64/x86-64/LoongArch 风格），
+  但 clang 没有 RM 的 ABIInfo，走默认 ABIInfo → **所有聚合**（哪怕 8/16 字节）都按引用传
+  （IR `byval` 指针），返回一律走隐藏 sret 指针（占 r21），即 **s390x 风格**。
+  实测原代码 `struct S16` 是 `ptr byval(%struct.S16)`。文档说 A、实现做 B，手写 asm
+  或外部编译器按文档写就会错（文档说放 r21/r22，实际要传指针）。
+- **修复（本轮，路线 A）**：新增 clang `RMABIInfo`（`clang/lib/CodeGen/Targets/RM.cpp`，
+  由 `M7/apply-clang-rm.py` 安装并接线到 `CodeGenModule`）：
+  * ≤16 字节聚合：按整数位型传——≤8B 一个寄存器，>8B 两个寄存器（16B 对齐用 i128，否则
+    `[2 x i64]`）；返回同样 r21 或 r21+r22；
+  * >16 字节：实参 `byval` 指针（1 个寄存器）、返回 sret（占 r21）；
+  * 统一寄存器文件下**不需要 HFA/整数-浮点分类**——这是 RM 相对 RISC-V/AArch64 的简化
+    （它们要逐字段判断 FP 类型）；
+  * `va_arg` 同步：`va_list` 单指针；≤16B 聚合按 1/2 个槽直接读，>16B 读指针后解引用
+    （`emitVoidPtrVAArg`，与 RISC-V 的 `IsIndirect = Width > 2*SlotSize` 同规则）；
+  * 验证：`f16`→`[2 x i64] @f16([2 x i64], i64)`、`f24`→sret+byval；`struct S16`
+    传参进 r21/r22；变参结构体、栈溢出参数、函数指针、`ldiv_t`（16B 返回值）静态+动态链接
+    全过（M12）。
+- 另外：padding/对齐沿用系统 C ABI（8 字节对齐的 long；16 字节的 i128/SuitableAlign=128）。
+  `__int128` 有 16 字节对齐（DataLayout `i128:128`），栈对齐已改 16（§6），一致。
 
 ### 3.3 `__int128`
 
@@ -273,7 +276,12 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
 - **信号掩码**：POSIX 要求线程级信号掩码（`pthread_sigmask`）；ABI 应写"内核/线程库按线程
   维护掩码"，并注明 rmsim 目前是进程级（限制）。
 
-## 10. 原子性与内存模型（**最大实现缺口 — P0**）
+## 10. 原子性与内存模型（**原为最大实现缺口 P0 — 本轮已修主要部分**）
+
+> **本轮修复（2026-12-15）**：musl `a_cas` 用 `cas.w/cas.d`；编译器新增 32/64 位
+> `atomicrmw` → `amo*.w/.d`、32/64 位 `cmpxchg` → `cas.w/cas.d`（`CAS_W`/`CAS_D`
+> 的 rd 改为"期望值输入/旧值输出"的读写绑定，`ATOMIC_CMP_SWAP` 在 ISel 里选成 cas），
+> clang 定义 `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4/8`。下面保留原分析，并标出剩余缺口。
 
 - ISA：有 `amo*.w/.d`（add/swap/and/or/xor/min/max/minu/maxu）与 `cas.w/cas.d`（class 0
   group 4），以及 `fence`；**没有 LR/SC**。与 RISC-V（LR/SC，Zacas 才有 CAS）不同，但能力足够
@@ -289,24 +297,29 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
     `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_*` 未定义（注释曾称"走 libatomic 调用"，实际是内联展开，
     注释也已更新）。
   * 影响面：rmsim 是单核协作调度，所以 pthread 测试全绿；真实多核/可抢占内核下，atomic 与锁会错。
-- 建议（优先级从高到低）：
-  1. **ISel 增加 i32 atomicrmw → `AMO*_W`，以及 cmpxchg（i32/i64）→ `CAS_W/CAS_D`**（TableGen 里
-     给 CAS 加 read-write 约束：`(outs GPR:$rd), (ins GPR:$rdin, GPR:$rs2, GPR:$rs1)` +
-     `Constraints = "$rdin = $rd"`，ISelDAGToDAG 处理 `ISD::ATOMIC_CMP_SWAP`；i32 走 `_W`）；
-     完成后定义 `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4/8`。这是把 ISA 已有的 CAS/AMO 用起来，
-     收益大、风险可控（有 M10/M11 与自锁测试兜底）。
-  2. 内核/ABI：在 ABI 文档加"内存模型"一节：single-copy atomic 的 32/64 位对齐访问；`fence`
-     是顺序一致屏障（对照 RISC-V 的 `fence rw,rw` / ARM64 DMB ISH）；per-location 一致性 +
-     宽松跨地址重排；CAS 返回值语义（`rd = 旧值`，无论成功失败）。**当前 ABI 文档没有内存模型
-     与原子一节**——对 Linux ABI 这是必备的（RISC-V psABI 有 Atomics 章节，x86-64/ARM64 在
-     Linux 文档里有）。
-  3. 注意 `cas.w` 的语义是"`rd = 期望（输入）/旧值（输出）`、`rs2 = 新值`、`rs1 = 地址`"
-     ——这个"CAS 把旧值写回期望寄存器"的设计和 RISC-V Zacas `amocas` / x86 `cmpxchg`（rax 隐式）
-     一致，很自然；用它写 `a_cas` 只需 `old = t; cas.w old, s, (p)` 一条内联汇编 ✓（已实现）。
+- **已做**（见本节开头）：i32/i64 RMW → AMO；i32/i64 cmpxchg → CAS；`__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4/8`；
+  musl `a_cas`/`a_cas_p` 用 `cas.w/cas.d`。实现细节：`CAS_W/CAS_D` 采用 RISCV Zacas
+  `AMOCAS` 的写法——`(outs GPR:$rd_wb), (ins GPR:$rd, ...)` + `Constraints = "$rd_wb = $rd"`；
+  `ISD::ATOMIC_CMP_SWAP`（由默认 Expand 的 `ATOMIC_CMP_SWAP_WITH_SUCCESS` 拆出）在选择器里
+  按 `(cmp, swap, ptr)` 建节点。测试 M12 反汇编确认 `cas.w/cas.d/amo*.w/.d` 已出现。
+- **剩余缺口（按优先级）**：
+  1. **8/16 位 RMW/cmpxchg 仍按 NotAtomic 展开**（RM 的 shouldExpand 对 <32 位返回
+     NotAtomic）。做法：用 32 位 CAS + 掩码/对齐扩展实现，或引入 libatomic（当前没有）。
+  2. **排序**：`amo`/`cas` 没有 aq/rl 位（ISA 只定义了单形式），顺序语义靠 `fence`。
+     目前 atomicrmw/cmpxchg 的 `seq_cst`/`acq_rel` 不会自动插 `fence`（显式
+     `__atomic_thread_fence` → `fence` 已支持）。要做对：在 shouldExpand 里走自定义展开
+     加 fence 序列，或给 amo/cas 的 flags 字段定义 aq/rl 编码（ISA 扩展，需改 RTL）。
+  3. **ABI 文档仍缺"内存模型"一节**：应写明 single-copy atomic 的 32/64 位对齐访问、`fence`
+     的顺序一致语义（对照 RISC-V `fence rw,rw` / ARM64 DMB ISH）、CAS 返回值语义
+     （`rd = 旧值`，无论成功失败）、以及"编译器当前不保证 RMW 的 release/seq_cst 顺序"。
+- 注意 `cas.w` 的语义是"`rd = 期望（输入）/旧值（输出）`、`rs2 = 新值`、`rs1 = 地址`"
+  ——与 RISC-V Zacas `amocas` / x86 `cmpxchg`（rax 隐式）一致，很自然；用它写 `a_cas` 只需
+  `old = t; cas.w old, s, (p)` 一条内联汇编 ✓。
+
 
 ## 11. 文档一致性问题清单（已修 / 待修）
 
-**已修（本轮）**
+**已修（第一轮：ABI 评审）**
 - ABI §3 栈对齐 8 → **16**；实现 `RMFrameLowering` 8/1 → **16/16**。
 - ABI §5 删除重复/过时的 `rm_mcontext_t/rm_ucontext_t` 定义 → 指向 §8.3 单一布局。
 - ABI §4 "第二个返回值 r22 / 除 r21(及 r22) 外保留" → 改为"仅 r21 被改写，其余（含 r22）保留"
@@ -322,7 +335,26 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
 - rmsim `buildStack`：入口 sp 恒 16 对齐；auxv 补齐（见 §7）。
 - musl `atomic_arch.h`：a_cas/a_cas_p 用 `cas.w/cas.d`；`signal.h` 加 `SA_RESTORER`。
 
+**已修（第二轮：原子 + 结构体传参）**
+- **结构体传参**：新增 clang `RMABIInfo`（`clang/lib/CodeGen/Targets/RM.cpp`）——≤16B 聚合
+  进 2 个寄存器（返回 r21/r22）、>16B 按引用 + sret、`va_arg` 同步；ABI 文档 §3 与实现一致。
+- **编译器原子**：32/64 位 atomicrmw → `amo*.w/.d`、32/64 位 cmpxchg → `cas.w/cas.d`
+  （TableGen `CAS_W/CAS_D` 改成 `(outs $rd_wb), (ins $rd, ...)` + `Constraints = "$rd_wb = $rd"`；
+  `ATOMIC_CMP_SWAP` ISel）；clang 定义 `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4/8`。
+- **验收**：新增 M12（`_tools/m12-abi.sh`）——CAS/AMO 指令、`__sync_*`、pthread 原子计数；
+  ≤16B/>16B 结构体传参/返回/变参/栈溢出/函数指针/`ldiv_t`（静态+动态）。
+
 **待修 / 待定（建议按序）**
+1. **ABI 补写**：i128（§3.3）、varargs/va_list（§3.5）、f16/bf16/i8/i16（§3.4）、sret 占 r21（§3.6）、
+   内存模型/原子（§10）、auxv 必备集合与 HWCAP（§7）、"无 vDSO/无 `_GLOBAL_OFFSET_TABLE_`"（§7/§8）、
+   重定位多指令修补语义（§8）。
+2. **e_flags/EM_RM**（§7）：0x4D52 改 0x8000+ 或登记；e_flags 写 1 或明示 0=v1。
+3. **剩余原子**（§10）：8/16 位 RMW/cmpxchg；不支持的 RMW 操作；`seq_cst/acq_rel` 自动 `fence`；
+   内存模型入 ABI 文档。
+4. **线程级信号掩码**：rmsim 现状进程级（ABI 应写"按线程"，实现标限制）。
+5. **clone3** 路线、robust futex、`set_robust_list`。
+6. 清理 `llvm-target/RM-mc/clang/`（旧副本，与 `M7/clang/` 不一致）；`arch/rm` 源文件
+   只在 `M7/musl/` 维护（避免"改错副本"）。
 1. **结构体传参规则定案**（§3.2）：实现 ≤16B in regs（写 `RMABIInfo`）或文档改 s390 风格。
 2. **ABI 补写**：i128（§3.3）、varargs/va_list（§3.5）、f16/bf16/i8/i16（§3.4）、sret 占 r21（§3.6）、
    内存模型/原子（§10）、auxv 必备集合与 HWCAP（§7）、"无 vDSO/无 `_GLOBAL_OFFSET_TABLE_`"（§7/§8）、
@@ -336,12 +368,21 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
 
 ## 12. 附：评审中落的修正与验证
 
-- 源码：`RMFrameLowering.h`（16/16）、`RM-Tools/sim/sim.cpp`（入口栈 16 对齐 + 完整 auxv +
-  SA_RESTORER/restorer）、`M7/musl/arch-rm/atomic_arch.h`、`M7/musl/arch-rm-bits/signal.h`、
-  clang/后端注释。
-- 重建：LLVM 工具链、musl（header 变，全部重编）、rmsim。
-- 验证：`accept-all --full`（M1–M11 全绿）、Malardalen 29/29、TACLe 20/20、BEEBS 16/16、
-  Embench 16/16；另复查结构体/i128/信号/pthread 用例（见本次提交说明）。
+- **第一轮**：`RMFrameLowering.h`（16/16）、`RM-Tools/sim/sim.cpp`（入口栈 16 对齐 + 完整
+  auxv + SA_RESTORER/restorer）、`M7/musl/arch-rm/atomic_arch.h`、
+  `M7/musl/arch-rm-bits/signal.h`、clang/后端注释。
+- **第二轮**：`RMInstrInfo.td`（CAS 读写绑定）、`RMISelLowering.h`（原子策略）、
+  `RMISelDAGToDAG.cpp`（i32 AMO + ATOMIC_CMP_SWAP + RET 隐式使用）、`M7/clang/RMCodeGen.cpp`（新，
+  `RMABIInfo`）、`M7/apply-clang-rm.py`、`M7/clang/RM.cpp`（CAS 宏）、
+  `RMInstrFormats.td`/`RMISel.td`/`RMISelLowering.cpp`（RET 隐式使用）、`_tools/m12-abi.sh`（新）。
+  * 顺带修掉的编译器 bug（结构体返回暴露）：`RET` 伪指令原来写死 `Uses = [R21]`，
+    在 -O2 下 2 寄存器返回（`[2 x i64]` 结构体 / `__int128`）的 r22 的 COPY 被当死拷贝删掉
+    （`ldiv` 只剩 `div`，rem 丢失）。改成 RISC-V 式：LowerReturn 把实际返回寄存器用
+    `DAG.getRegister` 挂到 RET 上（`SDNPVariadic` + `SDNPOptInGlue`），ISel 透传为 RET 的
+    隐式使用；void/单返回不再误当 r22 活值。
+- 重建：LLVM 工具链、musl（ABI 变，全部重编）、rmsim。
+- 验证：`accept-all --full`（M1–M12 全绿）、Malardalen 29/29、TACLe 20/20、BEEBS 16/16、
+  Embench 16/16；M12 反汇编确认 cas.w/cas.d/amo*.w/.d 与 IR 签名（见提交说明）。
 
 ## 13. 参考数据来源（本机）
 

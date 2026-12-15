@@ -470,19 +470,31 @@ SDValue RMTargetLowering::LowerReturn(
     const SmallVectorImpl<ISD::OutputArg> &Outs,
     const SmallVectorImpl<SDValue> &OutVals, const SDLoc &DL,
     SelectionDAG &DAG) const {
-  // 多返回值（例如 {i64,i64} 结构体按值返回）：按 RetCC_RM 的分配顺序写进
-  // r21, r22, ...（与参数寄存器同一序列）。
+  // 多返回值（例如 {i64,i64} 结构体或 __int128 按值返回）：按 RetCC_RM 的
+  // 分配顺序写进 r21, r22, ...（与参数寄存器同一序列）。
+  //
+  // 关键：每个返回寄存器都要作为 Register 操作数挂到 RET 节点上，最终变成
+  // RET 的隐式使用——否则只写 r21 的时候 r22 的 COPY 会被死代码消除/寄存器
+  // 分配当成死拷贝删掉（-O2 暴露；结构体/i128 返回值会只剩第一个字）。
+  // 与 RISC-V 的 PseudoRET（LowerReturn 填 Glue + DAG.getRegister）同一机制。
   SmallVector<CCValAssign, 4> RVLocs;
   CCState CCInfo(CallConv, IsVarArg, DAG.getMachineFunction(), RVLocs,
                  *DAG.getContext());
   CCInfo.AnalyzeReturn(Outs, RetCC_RM);
+  SDValue Glue;
+  SmallVector<SDValue, 4> RetOps(1, Chain);
   for (auto &VA : RVLocs) {
     if (!VA.isRegLoc())
       report_fatal_error("RM: 返回值走栈暂不支持");
-    Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(),
-                             OutVals[VA.getValNo()]);
+    Chain = DAG.getCopyToReg(Chain, DL, VA.getLocReg(), OutVals[VA.getValNo()],
+                             Glue);
+    Glue = Chain.getValue(1);
+    RetOps.push_back(DAG.getRegister(VA.getLocReg(), VA.getLocVT()));
   }
-  return DAG.getNode(RMISD::RET, DL, MVT::Other, Chain);
+  RetOps[0] = Chain;
+  if (Glue.getNode())
+    RetOps.insert(RetOps.begin() + 1, Glue);
+  return DAG.getNode(RMISD::RET, DL, MVT::Other, RetOps);
 }
 
 SDValue RMTargetLowering::LowerFormalArguments(
