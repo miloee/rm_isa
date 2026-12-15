@@ -63,3 +63,5 @@ ELF_RELOC(R_RM_TLS_DTPREL64, 15) // module-relative offset (dynamic TLS)
 ELF_RELOC(R_RM_GOT_PCREL,  16)
 // TLS general-dynamic：AUIPC+ADDI 物化 GOT 的 {DTPMOD64, DTPREL64} 槽对地址。
 ELF_RELOC(R_RM_TLS_GD_PCREL, 17)
+// TLS initial-exec：AUIPC+ADDI 物化 GOT 的 TP 偏移槽地址（R_RM_TLS_TPREL 动态重定位）。
+ELF_RELOC(R_RM_TLS_IE_PCREL, 18)

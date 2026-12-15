@@ -39,6 +39,8 @@ private:
   void emitGotMaterialization(const MachineInstr *MI);
   // Expands TLS_GD_CG: auipc + addi materialising the GOT {mod,off} pair.
   void emitTlsGdMaterialization(const MachineInstr *MI);
+  // Expands TLS_IE_CG: auipc + addi materialising the GOT TP-offset slot.
+  void emitTlsIeMaterialization(const MachineInstr *MI);
 };
 } // namespace llvm
 

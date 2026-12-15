@@ -233,9 +233,47 @@ void RMAsmPrinter::emitTlsGdMaterialization(const MachineInstr *MI) {
   EmitToStreamer(*OutStreamer, B);
 }
 
+// TLS IE（PIC）：和 GD 一样的 auipc+addi，但标记 flags=3（R_RM_TLS_IE_PCREL）；
+// 链接器把它指向 GOT 的 TP 偏移槽（槽内是 R_RM_TLS_TPREL 动态重定位，
+// 由 ldso 的 REL_TPOFF 填值），代码随后 ld 出偏移并加 tp。
+void RMAsmPrinter::emitTlsIeMaterialization(const MachineInstr *MI) {
+  const MachineOperand &MO = MI->getOperand(1);
+  const MCSymbol *Sym = nullptr;
+  switch (MO.getType()) {
+  case MachineOperand::MO_GlobalAddress:
+    Sym = getSymbol(MO.getGlobal());
+    break;
+  case MachineOperand::MO_ExternalSymbol:
+    Sym = GetExternalSymbolSymbol(MO.getSymbolName());
+    break;
+  default:
+    llvm_unreachable("unsupported TLS_IE_CG operand");
+  }
+  MCRegister Rd = MI->getOperand(0).getReg();
+  const MCExpr *Expr = MCSymbolRefExpr::create(Sym, OutContext);
+
+  MCInst A;
+  A.setOpcode(RM::AUIPC);
+  A.addOperand(MCOperand::createReg(Rd));
+  A.addOperand(MCOperand::createExpr(Expr));
+  A.setFlags(3); // TLS IE 标记
+  EmitToStreamer(*OutStreamer, A);
+
+  MCInst B;
+  B.setOpcode(RM::ADDI);
+  B.addOperand(MCOperand::createReg(Rd));
+  B.addOperand(MCOperand::createReg(Rd));
+  B.addOperand(MCOperand::createImm(0));
+  EmitToStreamer(*OutStreamer, B);
+}
+
 void RMAsmPrinter::emitInstruction(const MachineInstr *MI) {
   if (MI->getOpcode() == RM::TLS_GD_CG) {
     emitTlsGdMaterialization(MI);
+    return;
+  }
+  if (MI->getOpcode() == RM::TLS_IE_CG) {
+    emitTlsIeMaterialization(MI);
     return;
   }
   if (MI->getOpcode() == RM::LA_CG) {

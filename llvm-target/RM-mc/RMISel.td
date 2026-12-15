@@ -41,6 +41,10 @@ def RMGotAddr : SDNode<"RMISD::GOT_ADDR", SDT_RMGotAddr>;
 def SDT_RMTlsGdAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
 def RMTlsGdAddr : SDNode<"RMISD::TLS_GD_ADDR", SDT_RMTlsGdAddr>;
 
+// TLS initial-exec（PIC）：操作数 = TLS 符号，结果 = GOT 的 TP 偏移槽地址。
+def SDT_RMTlsIeAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
+def RMTlsIeAddr : SDNode<"RMISD::TLS_IE_ADDR", SDT_RMTlsIeAddr>;
+
 // 直接调用：操作数 = 调用目标地址；结果 = chain, glue
 def SDT_RMCall : SDTypeProfile<0, 1, [SDTCisPtrTy<0>]>;
 def RMCall : SDNode<"RMISD::CALL", SDT_RMCall,

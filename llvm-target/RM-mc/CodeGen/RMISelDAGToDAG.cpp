@@ -1069,6 +1069,13 @@ void RMDAGToDAGISel::Select(SDNode *N) {
                                           N->getValueType(0), Addr));
     return;
   }
+  case RMISD::TLS_IE_ADDR: {
+    // TLS IE（PIC）：TLS_IE_CG 展开为 auipc+addi（R_RM_TLS_IE_PCREL）。
+    SDValue Addr = N->getOperand(0);
+    ReplaceNode(N, CurDAG->getMachineNode(RM::TLS_IE_CG, DL,
+                                          N->getValueType(0), Addr));
+    return;
+  }
   case RMISD::TLS_GD_ADDR: {
     // TLS GD：TLS_GD_CG 由 AsmPrinter 展开为 auipc+addi（带 R_RM_TLS_GD_PCREL）。
     SDValue Addr = N->getOperand(0);

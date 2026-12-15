@@ -60,6 +60,9 @@ enum Fixups {
   // TLS general-dynamic: AUIPC + ADDI materialising the GOT {mod,off} pair.
   fixup_rm_tls_gd_addr,
 
+  // TLS initial-exec: AUIPC + ADDI materialising the GOT TP-offset slot.
+  fixup_rm_tls_ie_addr,
+
   fixup_rm_invalid, // sentinel, not a real fixup
   NumTargetFixupKinds = fixup_rm_invalid - FirstTargetFixupKind
 };

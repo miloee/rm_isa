@@ -58,6 +58,9 @@ public:
     gotRel = R_RM_GLOB_DAT;
     tlsModuleIndexRel = R_RM_TLS_DTPMOD64;
     tlsOffsetRel = R_RM_TLS_DTPREL64;
+    // IE 的 GOT 槽里放的是 TP 相对偏移（静态链接由 lld 写常量 / 共享库由
+    // ldso 的 REL_TPOFF 动态重定位填）。
+    tlsGotRel = R_RM_TLS_TPREL;
 
     // PLT 项：auipc + addi + ld + jalr（4 条 = 16 字节）。
     // musl 的 ldso 不做懒绑定（加载时一次性解析全部 PLT 重定位），所以
@@ -117,6 +120,9 @@ RelExpr RM::getRelExpr(RelType type, const Symbol &s,
   case R_RM_TLS_GD_PCREL:
     // TLS GD 的 GOT 槽对地址（PC 相对）。scanSection 会改写为 R_TLSGD_PC。
     return R_TLSGD_PC;
+  case R_RM_TLS_IE_PCREL:
+    // TLS IE 的 GOT TP 偏移槽地址（PC 相对）；scanSection 走 handleTlsIe。
+    return R_GOT_PC;
   default:
     Err(ctx) << getErrorLoc(ctx, loc) << "unknown relocation (" << type.v
              << ") against symbol " << &s;
@@ -176,7 +182,8 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
     break;
   case R_RM_PCREL_ADDR:
   case R_RM_GOT_PCREL:
-  case R_RM_TLS_GD_PCREL: {
+  case R_RM_TLS_GD_PCREL:
+  case R_RM_TLS_IE_PCREL: {
     // auipc 的语义是 pc + sext(imm18) << 11；hi 取 (V + 1024) >> 11 之后
     // lo 必然落在 [-1024, 1023]，一条 11 位 addi 就够（地址物化两条指令）。
     int64_t V = static_cast<int64_t>(val);
@@ -236,6 +243,7 @@ int64_t RM::getImplicitAddend(const uint8_t *buf, RelType type) const {
   case R_RM_TLS_TPREL:
   case R_RM_GOT_PCREL:
   case R_RM_TLS_GD_PCREL:
+  case R_RM_TLS_IE_PCREL:
     return read64le(buf);
   case R_RM_32:
   case R_RM_PCREL_32:
@@ -310,6 +318,14 @@ void RM::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
     if (type == R_RM_TLS_GD_PCREL) {
       // R_NONE 表示不做 GD->IE/LE 松弛（和 RISC-V 一样，保持 GD 语义）。
       rs.handleTlsGd(R_TLSGD_PC, R_NONE, R_NONE, type, offset, addend, sym);
+      continue;
+    }
+    if (type == R_RM_TLS_IE_PCREL) {
+      // IE：GOT 槽放 TP 偏移。enableIeToLe=false —— 代码序列是
+      // auipc+addi / ld / add tp，不能像 x86 那样把 GOT 载入松弛成直接取
+      // 偏移；静态链接时 lld 往槽里写 R_TPREL 常量，共享库生成 R_TPREL 动态
+      // 重定位（ldso 的 REL_TPOFF）。
+      rs.handleTlsIe<false>(R_GOT_PC, type, offset, addend, sym);
       continue;
     }
     rs.scan<ELFT, RelTy>(it, type, addend);

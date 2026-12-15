@@ -185,11 +185,12 @@ typedef struct {
 |---|---|
 | 线程指针 | `tp = r17`（不变量；不分配、不保存） |
 | 布局 | **ELF TLS Variant 2**：TLS 块在 `tp` **下方**（与 musl 的 `!TLS_ABOVE_TP` 一致） |
-| local-exec / initial-exec | `lu12i rd,hi; addi rd,rd,lo1; addi rd,rd,lo2; add rd,rd,tp`，重定位 `R_RM_TLS_TPREL`（值 = 符号的 TP 相对偏移，可为负） |
+| local-exec / 非 PIC initial-exec | `lu12i rd,hi; addi rd,rd,lo1; addi rd,rd,lo2; add rd,rd,tp`，重定位 `R_RM_TLS_TPREL`（值 = 符号的 TP 相对偏移，可为负） |
+| PIC initial-exec | `auipc+addi` 物化 GOT 的 TP 偏移槽（`R_RM_TLS_IE_PCREL`），`ld rd,0(rd); add rd,rd,tp` |
 | global-dynamic / local-dynamic | `auipc+addi` 物化 GOT 的 `{DTPMOD64, DTPREL64}` 槽对（`R_RM_TLS_GD_PCREL`，链接器按 `handleTlsGd` 分配槽对），`jal r16, __tls_get_addr` |
 
 **重定位**（`RM.def`）：`R_RM_TLS_TPREL`(13)、`R_RM_TLS_DTPMOD64`(14)、
-`R_RM_TLS_DTPREL64`(15)、`R_RM_TLS_GD_PCREL`(17)。
+`R_RM_TLS_DTPREL64`(15)、`R_RM_TLS_GD_PCREL`(17)、`R_RM_TLS_IE_PCREL`(18)。
 
 * 静态链接：lld 把槽对写成 8 字节常量——模块号 `1` + 符号的 TLS 段内偏移；
   `__tls_get_addr` 从 `libc.a` 解析，返回 `dtv[1] + offset`。
@@ -230,7 +231,8 @@ struct sigcontext {              /* _GNU_SOURCE / _BSD_SOURCE */
 ## 9. 待办
 
 1. `e_flags` 写入 ABI 版本（等内核侧需求）。
-2. 动态库里的 initial-exec（GOT 槽版 TP 偏移；当前 IE 只支持静态/可执行文件）。
+2. 动态库里的 local-exec（DSO 请用 GD 或 IE；LE 的偏移由链接器静态给出，
+   对运行时分配 TLS 偏移的 DSO 不成立）。
 3. 信号投递（内核侧：`rt_sigaction` 生效、构造信号帧、跳 `SA_RESTORER`/restore）；
    用户态布局已定（见 §8.3）。
 

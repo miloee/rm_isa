@@ -719,11 +719,26 @@ SDValue RMTargetLowering::LowerGlobalTLSAddress(SDValue Op,
   TLSModel::Model Model = getTargetMachine().getTLSModel(GA->getGlobal());
 
   switch (Model) {
-  case TLSModel::LocalExec:
   case TLSModel::InitialExec: {
+    // PIC 下的 initial-exec：GOT 槽里放符号的 TP 相对偏移（静态链接由 lld
+    // 填；共享库由 ldso 的 REL_TPOFF 填），地址 = tp + *(GOT 槽)。
+    if (getTargetMachine().getRelocationModel() == Reloc::PIC_) {
+      SDValue TGA = DAG.getTargetGlobalAddress(GA->getGlobal(), DL, PtrVT, 0);
+      SDValue Slot = DAG.getNode(RMISD::TLS_IE_ADDR, DL, PtrVT, TGA);
+      SDValue Off = DAG.getLoad(PtrVT, DL, DAG.getEntryNode(), Slot,
+                                MachinePointerInfo(), Align(8));
+      SDValue TP = DAG.getRegister(RM::R17, PtrVT);
+      SDValue Base = DAG.getNode(ISD::ADD, DL, PtrVT, TP, Off);
+      if (GA->getOffset() == 0)
+        return Base;
+      return DAG.getNode(ISD::ADD, DL, PtrVT, Base,
+                         DAG.getConstant(GA->getOffset(), DL, PtrVT));
+    }
+    [[fallthrough]];
+  }
+  case TLSModel::LocalExec: {
     // 静态 TLS：链接器给出符号相对 tp 的偏移，地址 = tp + 偏移。
-    // 静态链接下 initial-exec 与 local-exec 等价（不经 GOT）；动态库的 IE
-    // 需要 GOT 槽，留到动态链接支持时补。
+    // 静态链接下 initial-exec 与 local-exec 等价（不经 GOT）。
     SDValue TGA = DAG.getTargetGlobalAddress(GA->getGlobal(), DL, PtrVT, 0);
     SDValue Base = DAG.getNode(RMISD::TLS_ADDR, DL, PtrVT, TGA);
     if (GA->getOffset() == 0)

@@ -36,7 +36,8 @@ protected:
   bool needsRelocateWithSymbol(const MCValue &, unsigned Type) const override {
     return Type == ELF::R_RM_ADDR || Type == ELF::R_RM_PCREL_ADDR ||
            Type == ELF::R_RM_TLS_TPREL || Type == ELF::R_RM_GOT_PCREL ||
-           Type == ELF::R_RM_TLS_GD_PCREL;
+           Type == ELF::R_RM_TLS_GD_PCREL ||
+           Type == ELF::R_RM_TLS_IE_PCREL;
   }
 };
 
@@ -67,6 +68,8 @@ unsigned RMELFObjectWriter::getRelocType(const MCFixup &Fixup,
       return ELF::R_RM_GOT_PCREL;
     case RM::fixup_rm_tls_gd_addr:
       return ELF::R_RM_TLS_GD_PCREL;
+    case RM::fixup_rm_tls_ie_addr:
+      return ELF::R_RM_TLS_IE_PCREL;
     }
   }
 

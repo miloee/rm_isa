@@ -57,5 +57,11 @@ def TLS_GD_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
   let hasSideEffects = 0;
 }
 
+// TLS IE 的 GOT TP 偏移槽地址物化，AsmPrinter 展开成 auipc+addi（R_RM_TLS_IE_PCREL）。
+def TLS_IE_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
+  let Size = 8;
+  let hasSideEffects = 0;
+}
+
 // Assembler pseudo, expanded by RMAsmParser::emitLa.
 def LA : RM_AsmPseudo<(outs GPR:$rd), (ins imm32:$addr), "la $rd, $addr">;

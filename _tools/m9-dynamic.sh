@@ -131,6 +131,17 @@ out=$("$RMSIM" --elf "$D/usegd.elf" --syscall 2>&1)
 [ "$out" = "$(printf 'tlsv=5\ntlsv=20 tlsz=21')" ] && ok "共享库里的动态 TLS（GD + __tls_get_addr）" \
   || { bad "共享库 GD TLS 输出不符"; echo "    实际: $out"; }
 
+# 共享库里的 initial-exec：GOT 槽 = TP 偏移，由 ldso 的 REL_TPOFF 填。
+"$RM_BIN/clang" --target=rm -O2 -fPIC -ftls-model=initial-exec $INC -w -c "$D/libgd.c" -o "$D/libgd_ie.o" 2>"$D/libgd_ie.cc.err" \
+  || { bad "libgd.c(IE) 编译失败"; head -3 "$D/libgd_ie.cc.err"; }
+"$RM_BIN/ld.lld" -m elf64rm -shared -o "$D/libgd_ie.so" "$D/libgd_ie.o" 2>"$D/libgd_ie.ld.err" \
+  || { bad "libgd_ie.so 链接失败"; head -5 "$D/libgd_ie.ld.err"; }
+"$RM_BIN/ld.lld" -m elf64rm -o "$D/usegd_ie.elf" -dynamic-linker "$LIBC" $LINK "$D/usegd.o" "$D/libgd_ie.so" $TAIL \
+  2>"$D/usegd_ie.ld.err" || { bad "usegd_ie.elf 链接失败"; head -5 "$D/usegd_ie.ld.err"; }
+out=$("$RMSIM" --elf "$D/usegd_ie.elf" --syscall 2>&1)
+[ "$out" = "$(printf 'tlsv=5\ntlsv=20 tlsz=21')" ] && ok "共享库里的 initial-exec（GOT TP 偏移 + REL_TPOFF）" \
+  || { bad "共享库 IE TLS 输出不符"; echo "    实际: $out"; }
+
 echo
 if [ "$fail" = 0 ]; then
   echo "==== DYNAMIC: PASS ===="

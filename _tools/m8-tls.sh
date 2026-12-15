@@ -89,6 +89,11 @@ cp "$D/gd.c" "$D/ld.c"
 run_case ld "-fPIC -ftls-model=local-dynamic" "gv=7 gv2=11
 after gv=42"
 
+# PIC 下的 initial-exec：GOT 槽放 TP 偏移（静态链接由 lld 写常量）。
+cp "$D/gd.c" "$D/ie_pic.c"
+run_case ie_pic "-fPIC -ftls-model=initial-exec" "gv=7 gv2=11
+after gv=42"
+
 echo
 if [ "$fail" = 0 ]; then
   echo "==== TLS: PASS ===="

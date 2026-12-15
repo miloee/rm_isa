@@ -144,11 +144,13 @@ unsigned RMMCCodeEmitter::getUImm18(
     unsigned Flags = MI.getFlags();
     // flags=1: 地址物化（LU12I=TLS_TPREL / AUIPC=GOT_PCREL）
     // flags=2: AUIPC 物化 TLS general-dynamic 的 GOT {mod,off} 槽对
-    MCFixupKind Kind = (Flags & 2)       ? RM::fixup_rm_tls_gd_addr
-                       : (Flags & 1) && !PcRel ? RM::fixup_rm_tls_tprel
-                       : (Flags & 1) && PcRel  ? RM::fixup_rm_got_pcrel_addr
-                       : PcRel                 ? RM::fixup_rm_pcrel_addr
-                                               : RM::fixup_rm_abs_addr;
+    // flags=3: AUIPC 物化 TLS initial-exec 的 GOT TP 偏移槽
+    MCFixupKind Kind = (Flags == 3)      ? RM::fixup_rm_tls_ie_addr
+                       : (Flags == 2)    ? RM::fixup_rm_tls_gd_addr
+                       : (Flags == 1) && !PcRel ? RM::fixup_rm_tls_tprel
+                       : (Flags == 1)    ? RM::fixup_rm_got_pcrel_addr
+                       : PcRel           ? RM::fixup_rm_pcrel_addr
+                                         : RM::fixup_rm_abs_addr;
     MCFixup FX = MCFixup::create(0, MO.getExpr(), MCFixupKind(Kind));
     if (PcRel)
       FX.setPCRel();

@@ -131,6 +131,7 @@ public:
     case RM::fixup_rm_pcrel_addr:
     case RM::fixup_rm_got_pcrel_addr:
     case RM::fixup_rm_tls_gd_addr:
+    case RM::fixup_rm_tls_ie_addr:
       patchPcrelAddrSeq(Data, static_cast<int64_t>(Value));
       break;
     }
@@ -147,6 +148,7 @@ public:
         {"fixup_rm_tls_tprel", 4, 18, 0},
         {"fixup_rm_got_pcrel_addr", 4, 18, 0},
         {"fixup_rm_tls_gd_addr", 4, 18, 0},
+        {"fixup_rm_tls_ie_addr", 4, 18, 0},
     };
     if (Kind < FirstTargetFixupKind)
       return MCAsmBackend::getFixupKindInfo(Kind);
