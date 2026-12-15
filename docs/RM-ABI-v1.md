@@ -120,7 +120,7 @@ typedef struct {
   动态 TLS（global-dynamic / local-dynamic）走 `__tls_get_addr`（GOT 里的
   `{DTPMOD64, DTPREL64}` 槽对，`R_RM_TLS_GD_PCREL`）。
 - 编译器侧 TLS lowering 与链接器重定位已实现（M8/M9 验收覆盖静态、动态可执行、
-  共享库三种场景）；动态库里的 initial-exec 尚未实现。
+  共享库三种场景，含共享库的 initial-exec）。
 
 ## 7. ELF 标记
 
@@ -199,10 +199,11 @@ typedef struct {
   `__tls_get_addr` 经 PLT 解析到 ldso 里的实现。
 * local-dynamic 与 global-dynamic 用同一套序列（与 RISC-V 一致）。
 
-> 静态链接下 initial-exec 与 local-exec 等价（不经 GOT）。**动态库里的 IE**
-> 还需要 GOT 槽版的 TP 偏移（`R_RM_TLS_TPREL` 动态重定位 + `REL_TPOFF`），
-> 目前未实现——共享库里用 `-ftls-model=initial-exec` 会在链接时报
-> `R_RM_TLS_TPREL cannot be used ... recompile with -fPIC`。
+> 静态链接下 initial-exec 与 local-exec 等价（不经 GOT）；非 PIC 的 IE 直接走
+> `tp + tprel`。**动态库里的 IE**（`-fPIC -ftls-model=initial-exec`）走
+> `R_RM_TLS_IE_PCREL` 的 GOT 槽：槽里是符号的 TP 相对偏移——静态链接时 lld
+> 写常量，共享库用 `R_RM_TLS_TPREL` 动态重定位（ldso 的 `REL_TPOFF` 填
+> `tls_val - dso->tls.offset`）。
 
 ## 8.3 信号帧与投递
 
@@ -264,11 +265,19 @@ struct k_sigaction {          /* 32 字节；sigsetsize = 8 */
 `rt_sigprocmask` 保存/恢复掩码（musl 的 `__sigsetjmp_tail`）。
 
 * 相关 syscall：`rt_sigaction`(134)、`rt_sigprocmask`(135)、`rt_sigpending`(136)、
-  `rt_sigreturn`(139)、`sigaltstack`(132)、`kill`(129)、`tkill`(130)、
-  `tgkill`(131)、`gettid`(178)。
+  `rt_sigtimedwait`(137)、`rt_sigsuspend`(133)、`rt_sigreturn`(139)、
+  `sigaltstack`(132)、`kill`(129)、`tkill`(130)、`tgkill`(131)、`gettid`(178)。
+* **备用栈**：`sigaltstack` 设置备用栈后，带 `SA_ONSTACK` 的 handler 在备用栈顶
+  建帧；`uc_stack` 记录备用栈（`SS_ONSTACK`）。
+* **硬件异常 → 信号**（rmsim）：访存越界 → `SIGSEGV`（`si_code = 1`，
+  `si_addr` = 越界地址），非法指令/非法字段 → `SIGILL`（`si_code = 1`，
+  `si_addr` = 指令地址），`ebreak` → `SIGTRAP`（有 handler 时投递；否则按旧的
+  诊断 + 退出码退出）。`SIGFPE` 不产生（本 ISA 除零有定义结果，不是异常）。
+  `kill`/`raise` 产生的信号 `si_code = 0`（`SI_USER`，`si_pid = 1`）。
 * **实现状态**：rmsim 已实现上述用户态信号帧投递（`_tools/m10-signal.sh`，M10 验收，
-  静态 + 动态链接）；真实内核侧（特权架构）尚未实现。`sigaltstack` 只报告
-  `SS_DISABLE`（无备用栈）。
+  静态 + 动态链接）；真实内核侧（特权架构）尚未实现。
+  `rt_sigsuspend`/`rt_sigtimedwait` 在单线程模拟器里没有阻塞等待：无待处理信号时
+  直接返回 `-EINTR` / `-EAGAIN`。
 * `SIGSTKSZ` / `MINSIGSTKSZ` = 8192 / 2048 字节。
 
 ## 9. 待办

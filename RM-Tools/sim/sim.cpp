@@ -47,6 +47,15 @@ constexpr size_t kUcMcontextOff = 168;
 // rmsim 的 restorer trampoline（模拟内核给 handler 的返回地址 __restore_rt）：
 //   lu12i r28, 0 ; addi r28, r28, 139 ; ecall
 constexpr uint64_t kSigRestorer = 0xFFF000;
+
+// 硬件异常（访存越界 / 非法指令）：--syscall 模式下转成 SIGSEGV / SIGILL
+// 投递给用户 handler；没有 handler 时按旧行为打印诊断并退出。
+struct SimFault {
+  int sig;          // 11 = SIGSEGV，4 = SIGILL，5 = SIGTRAP
+  uint64_t addr;    // 越界地址，或非法指令字
+  unsigned size;    // 访存宽度（SIGSEGV）
+  const char *msg;  // 诊断文本
+};
 constexpr int kMaxStepsDefault = 2000000000;
 
 //===----------------------------------------------------------------------===//
@@ -261,6 +270,12 @@ struct Sim {
   uint64_t sigSaMask[65] = {};   // sa_mask（内核 sigset：8 字节）
   uint64_t sigBlocked = 0;       // bit(sig-1) = 当前被阻塞
   uint64_t sigPending = 0;       // bit(sig-1) = 待处理
+  bool inExec = false;           // 正在执行用户指令（fault → 信号）
+  uint64_t sigFaultAddr = 0;     // 硬件异常时的 si_addr / si_code
+  int sigFaultCode = 0;
+  uint64_t altSp = 0;            // sigaltstack 备用栈
+  uint64_t altSize = 0;
+  int altFlags = 2;              // SS_DISABLE
 
   Sim() : mem(kMemSize, 0) {
     // restorer trampoline：handler 返回时跳到它，执行 SYS_rt_sigreturn。
@@ -273,6 +288,7 @@ struct Sim {
     // 注意：addr 来自 64 位寄存器，可能是"负数"（极大 uint64）。用 addr+n 判断会溢出回绕，
     // 必须拆成两个比较，否则非法访问会静默越界写堆（UB）。
     if (addr > kMemSize || n > kMemSize - addr) {
+      if (inExec) throw SimFault{11, addr, n, "bad memory access"};
       std::fprintf(stderr, "rmsim: bad memory access addr=0x%llx size=%u\n",
                    (unsigned long long)addr, n);
       if (getenv("RM_DEBUG_REGS")) {
@@ -332,10 +348,9 @@ static inline int64_t sext(uint64_t v, unsigned bits) {
   return static_cast<int64_t>(v << shift) >> shift;
 }
 
-[[noreturn]] static void fatal(const char *msg, uint64_t pc) {
-  std::fprintf(stderr, "rmsim: %s (pc=0x%llx)\n", msg,
-               static_cast<unsigned long long>(pc));
-  std::exit(2);
+[[noreturn]] static void fatal(const char *msg, uint64_t /*pc*/) {
+  // 非法指令/非法字段 → SIGILL；无 handler 时由 handleUserFault 还原原诊断。
+  throw SimFault{4, 0, 0, msg};
 }
 
 // 进入 trap：写 mepc/mcause；若设置了 mtvec 则跳过去，否则报错退出。
@@ -347,6 +362,8 @@ static void trap(Sim &s, uint64_t pc, uint64_t cause) {
     ++s.trapCount;
     return;
   }
+  if (s.inExec && s.syscallMode && s.sigHandler[5] > 1)  // SIGTRAP
+    throw SimFault{5, 0, 0, "trap"};
   std::fprintf(stderr, "rmsim: trap cause=%llu at pc=0x%llx (no mtvec)\n",
                static_cast<unsigned long long>(cause),
                static_cast<unsigned long long>(pc));
@@ -737,7 +754,14 @@ static bool deliverSignal(Sim &s, int sig) {
     return false;
   }
 
-  const uint64_t sp = (s.r[18] - kSigFrameSize) & ~uint64_t(0xF);
+  // SA_ONSTACK + 已装 sigaltstack → 帧放备用栈顶。
+  uint64_t base = s.r[18];
+  if ((flags & 0x08000000u /* SA_ONSTACK */) && !(s.altFlags & 2 /* SS_DISABLE */) &&
+      s.altSize) {
+    const uint64_t asp = (s.altSp + s.altSize - kSigFrameSize) & ~uint64_t(0xF);
+    if (asp >= s.altSp && asp + kSigFrameSize <= kMemSize) base = s.altSp + s.altSize;
+  }
+  const uint64_t sp = (base - kSigFrameSize) & ~uint64_t(0xF);
   if (sp + kSigFrameSize > kMemSize) {
     std::fprintf(stderr, "rmsim: signal %d: stack overflow building frame\n", sig);
     s.halt = true;
@@ -752,14 +776,30 @@ static bool deliverSignal(Sim &s, int sig) {
   for (int i = 0; i < 64; i++) gregs[i] = s.r[i];
   std::memcpy(f + kUcMcontextOff + 512, &s.pc, 8);
   std::memcpy(f + kUcSigMaskOff, &s.sigBlocked, 8);
+  // uc_stack：备用栈信息（uc_stack@16：ss_sp@16, ss_flags@24, ss_size@32）。
+  if (s.altSize) {
+    std::memcpy(f + 16, &s.altSp, 8);
+    const int32_t ssf = (base != s.r[18]) ? 1 : 0;  // SS_ONSTACK
+    std::memcpy(f + 24, &ssf, 4);
+    std::memcpy(f + 32, &s.altSize, 8);
+  }
 
-  // siginfo_t：SI_USER。
-  const int32_t signo = sig, err = 0, code = 0, pid = 1, uid = 0;
+  // siginfo_t：kill/raise 用 SI_USER（si_pid/si_uid@16/20）；硬件异常写
+  // si_code + si_addr（si_addr 与 si_pid 同偏移 @16，8 字节）。
+  const int32_t signo = sig, err = 0;
   std::memcpy(f + kUcSize + 0, &signo, 4);
   std::memcpy(f + kUcSize + 4, &err, 4);
-  std::memcpy(f + kUcSize + 8, &code, 4);
-  std::memcpy(f + kUcSize + 16, &pid, 4);
-  std::memcpy(f + kUcSize + 20, &uid, 4);
+  if (s.sigFaultCode) {
+    const int32_t code = s.sigFaultCode;
+    std::memcpy(f + kUcSize + 8, &code, 4);
+    const uint64_t fa = s.sigFaultAddr;
+    std::memcpy(f + kUcSize + 16, &fa, 8);
+  } else {
+    const int32_t code = 0, pid = 1, uid = 0;
+    std::memcpy(f + kUcSize + 8, &code, 4);
+    std::memcpy(f + kUcSize + 16, &pid, 4);
+    std::memcpy(f + kUcSize + 20, &uid, 4);
+  }
 
   // 进入 handler 的寄存器：a0 = signo；SA_SIGINFO 时 a1 = &siginfo,
   // a2 = &ucontext；ra = restorer（模拟内核放置的返回地址）。
@@ -810,16 +850,45 @@ static void raiseSignal(Sim &s, int sig) {
   deliverPending(s);
 }
 
+// 执行期硬件异常 → 信号：有 handler 就投递，否则还原旧诊断并退出。
+static bool handleUserFault(Sim &s, const SimFault &f, uint64_t faultPc) {
+  if (s.syscallMode && f.sig >= 1 && f.sig <= 64 && s.sigHandler[f.sig] > 1) {
+    s.pc = faultPc;  // 被中断的 pc = 引发异常的指令
+    s.sigFaultAddr = (f.sig == 11) ? f.addr : faultPc;  // si_addr
+    s.sigFaultCode = 1;                                 // SEGV_MAPERR / ILL_ILLOPC
+    const bool delivered = deliverSignal(s, f.sig);
+    s.sigFaultCode = 0;
+    if (delivered) return true;
+  }
+  if (f.sig == 11) {
+    std::fprintf(stderr, "rmsim: bad memory access addr=0x%llx size=%u\n",
+                 (unsigned long long)f.addr, f.size);
+    if (getenv("RM_DEBUG_REGS")) {
+      std::fprintf(stderr, " pc=0x%llx steps=%llu", (unsigned long long)faultPc,
+                   (unsigned long long)s.steps);
+      for (int i = 0; i < 64; i++)
+        std::fprintf(stderr, " r%d=0x%llx", i, (unsigned long long)s.r[i]);
+      std::fprintf(stderr, "\n");
+    }
+    std::exit(3);
+  }
+  if (f.msg && std::strcmp(f.msg, "unknown encoding") == 0) {
+    std::fprintf(stderr, "rmsim: unknown encoding 0x%08x at pc=0x%llx\n",
+                 static_cast<unsigned>(f.addr), (unsigned long long)faultPc);
+    std::exit(3);
+  }
+  std::fprintf(stderr, "rmsim: %s (pc=0x%llx)\n", f.msg ? f.msg : "fault",
+               (unsigned long long)faultPc);
+  std::exit(2);
+}
+
 static bool execute(Sim &s) {
   const uint64_t pc = s.pc;
   if (pc + 4 > kMemSize) fatal("pc out of range", pc);
   const uint32_t w = s.load32(pc);
   Insn d;
-  if (!decodeInsn(w, d, false)) {
-    std::fprintf(stderr, "rmsim: unknown encoding 0x%08x at pc=0x%llx\n", w,
-                 static_cast<unsigned long long>(pc));
-    std::exit(3);
-  }
+  if (!decodeInsn(w, d, false))
+    throw SimFault{4, w, 0, "unknown encoding"};
   s.pc = pc + 4;
   ++s.steps;
 
@@ -1455,19 +1524,82 @@ static bool execute(Sim &s) {
           raiseSignal(s, static_cast<int>(s.r[22]));
         } else if (nr == 131) {  // tgkill(tgid, tid, sig)
           raiseSignal(s, static_cast<int>(s.r[23]));
-        } else if (nr == 132) {  // sigaltstack(ss, old_ss)：不支持备用栈
-          const uint64_t oss = s.r[22];
-          if (oss) {
-            if (oss + 24 > kMemSize) {
-              s.r[21] = static_cast<uint64_t>(-14);
-            } else {
-              std::memset(s.mem.data() + oss, 0, 24);
-              const int32_t d = 2;  // SS_DISABLE
-              std::memcpy(s.mem.data() + oss + 8, &d, 4);
-              s.r[21] = 0;
-            }
+        } else if (nr == 132) {  // sigaltstack(ss, old_ss)
+          const uint64_t ss = s.r[21], oss = s.r[22];
+          if ((ss && ss + 24 > kMemSize) || (oss && oss + 24 > kMemSize)) {
+            s.r[21] = static_cast<uint64_t>(-14);
           } else {
-            s.r[21] = 0;
+            if (oss) {
+              char *o = reinterpret_cast<char *>(s.mem.data() + oss);
+              std::memset(o, 0, 24);
+              std::memcpy(o + 0, &s.altSp, 8);
+              int32_t fl = s.altFlags;
+              std::memcpy(o + 8, &fl, 4);
+              std::memcpy(o + 16, &s.altSize, 8);
+            }
+            bool bad = false;
+            if (ss) {
+              const char *a = reinterpret_cast<const char *>(s.mem.data() + ss);
+              uint64_t sp = 0, sz = 0;
+              int32_t fl = 0;
+              std::memcpy(&sp, a + 0, 8);
+              std::memcpy(&fl, a + 8, 4);
+              std::memcpy(&sz, a + 16, 8);
+              if (fl & 2) {  // SS_DISABLE
+                s.altSp = 0;
+                s.altSize = 0;
+                s.altFlags = 2;
+              } else if (sz < 2048 || (fl & ~1)) {
+                bad = true;  // 小于 MINSIGSTKSZ 或非法 flags
+              } else {
+                s.altSp = sp;
+                s.altSize = sz;
+                s.altFlags = 0;
+              }
+            }
+            s.r[21] = bad ? static_cast<uint64_t>(-12) : 0;  // -ENOMEM
+          }
+        } else if (nr == 133) {  // rt_sigsuspend(set, sigsetsize)
+          // 原子地把掩码换成 set，然后等待；单线程模拟器里"等待"只可能是
+          // 已经 pending 的信号 → 投递后返回 -EINTR；否则也直接返回 -EINTR
+          // （没有其它线程/定时器能再发信号，避免挂死）。
+          const uint64_t set = s.r[21], setsize = s.r[22];
+          if (setsize != 8 || (set && set + 8 > kMemSize)) {
+            s.r[21] = static_cast<uint64_t>(-22);
+          } else {
+            uint64_t m = 0;
+            if (set) std::memcpy(&m, s.mem.data() + set, 8);
+            s.sigBlocked = m;
+            s.r[21] = static_cast<uint64_t>(-4);  // -EINTR
+            deliverPending(s);
+          }
+        } else if (nr == 137) {  // rt_sigtimedwait(set, info, timeout, sigsetsize)
+          const uint64_t set = s.r[21], info = s.r[22];
+          const uint64_t setsize = s.r[24];
+          if (setsize != 8 || (set && set + 8 > kMemSize) ||
+              (info && info + 128 > kMemSize)) {
+            s.r[21] = static_cast<uint64_t>(-22);
+          } else {
+            uint64_t m = 0;
+            if (set) std::memcpy(&m, s.mem.data() + set, 8);
+            const uint64_t hit = s.sigPending & m;
+            if (!hit) {
+              s.r[21] = static_cast<uint64_t>(-11);  // -EAGAIN（无阻塞等待）
+            } else {
+              const int sig = __builtin_ctzll(hit) + 1;
+              s.sigPending &= ~(uint64_t(1) << (sig - 1));
+              if (info) {
+                char *b = reinterpret_cast<char *>(s.mem.data() + info);
+                std::memset(b, 0, 128);
+                const int32_t signo = sig, err = 0, code = 0, pid = 1, uid = 0;
+                std::memcpy(b + 0, &signo, 4);
+                std::memcpy(b + 4, &err, 4);
+                std::memcpy(b + 8, &code, 4);
+                std::memcpy(b + 16, &pid, 4);
+                std::memcpy(b + 20, &uid, 4);
+              }
+              s.r[21] = static_cast<uint64_t>(sig);
+            }
           }
         } else if (nr == 178) {  // gettid
           s.r[21] = 1;
@@ -2187,8 +2319,20 @@ int main(int argc, char **argv) {
   const auto t0 = std::chrono::steady_clock::now();
   while (!s.halt && static_cast<long>(s.steps) < maxSteps) {
     const uint64_t curPc = s.pc;
-    const uint32_t curW = s.load32(curPc);
-    if (!execute(s)) break;
+    uint32_t curW = 0;
+    bool faulted = false;
+    s.inExec = true;
+    try {
+      curW = s.load32(curPc);
+      if (!execute(s)) {
+        s.inExec = false;
+        break;
+      }
+    } catch (const SimFault &f) {
+      faulted = handleUserFault(s, f, curPc);
+    }
+    s.inExec = false;
+    if (faulted) continue;  // 已跳进信号 handler
     if (trace && static_cast<long>(s.steps) >= traceFrom &&
         static_cast<long>(s.steps) <= traceTo) {
       Insn t;

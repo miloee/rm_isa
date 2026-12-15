@@ -175,6 +175,103 @@ out=$("$RMSIM" --elf "$D/sig-dyn.elf" --syscall 2>&1)
 if [ "$out" = "$(cat "$D/expect.txt")" ]; then ok "动态链接：同一组信号用例（musl libc.so + ldso）"
 else bad "动态链接信号测试输出不符"; diff -u "$D/expect.txt" <(printf '%s\n' "$out") | head -12; fi
 
+# ---- 第二组：硬件异常 → 信号、备用栈、sigsuspend / sigtimedwait ----
+cat > "$D/sigfault.c" <<'EOF'
+#include <stdio.h>
+#include <string.h>
+#include <signal.h>
+#include <setjmp.h>
+#include <unistd.h>
+
+static sigjmp_buf jb;
+static void h_segv(int sig, siginfo_t *si, void *uc) {
+  printf("SIGSEGV handler sig=%d code=%d addr_ok=%d\n", sig, si->si_code,
+         si->si_addr == (void *)0x20000000UL);
+  siglongjmp(jb, sig);
+}
+
+static char altstack[16384];
+static void h_alt(int sig) {
+  char local;
+  printf("alt handler: in_alt=%d\n", &local >= altstack && &local < altstack + sizeof altstack);
+}
+static void h_susp(int sig) { printf("suspend handler %d\n", sig); }
+
+int main(void) {
+  struct sigaction sa;
+  /* 1) SIGSEGV from wild store, caught via siglongjmp */
+  memset(&sa, 0, sizeof sa);
+  sa.sa_sigaction = h_segv;
+  sa.sa_flags = SA_SIGINFO;
+  sigaction(SIGSEGV, &sa, 0);
+  int v = sigsetjmp(jb, 1);
+  if (v == 0) {
+    *(volatile int *)0x20000000 = 1;
+    printf("not reached\n");
+  } else {
+    printf("back from segv=%d\n", v);
+  }
+  /* 2) sigaltstack + SA_ONSTACK */
+  stack_t ss;
+  ss.ss_sp = altstack; ss.ss_size = sizeof altstack; ss.ss_flags = 0;
+  if (sigaltstack(&ss, 0) != 0) { printf("sigaltstack fail\n"); return 1; }
+  stack_t oss;
+  if (sigaltstack(0, &oss) != 0) { printf("sigaltstack query fail\n"); return 1; }
+  printf("altstack: sp=%d size=%d flags=%d\n", oss.ss_sp == altstack, (int)oss.ss_size, oss.ss_flags);
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = h_alt;
+  sa.sa_flags = SA_ONSTACK;
+  sigaction(SIGUSR1, &sa, 0);
+  raise(SIGUSR1);
+  /* 3) sigsuspend（先屏蔽并挂起，再 sigsuspend 原子切换掩码） */
+  sigset_t set, old;
+  sigemptyset(&set); sigaddset(&set, SIGUSR2);
+  sigprocmask(SIG_BLOCK, &set, &old);
+  memset(&sa, 0, sizeof sa);
+  sa.sa_handler = h_susp;
+  sigaction(SIGUSR2, &sa, 0);
+  raise(SIGUSR2);
+  int r = sigsuspend(&old);
+  printf("sigsuspend ret=%d\n", r);
+  /* 4) sigtimedwait：屏蔽 + 挂起后消费 */
+  sigprocmask(SIG_BLOCK, &set, 0);
+  raise(SIGUSR2);
+  siginfo_t si;
+  memset(&si, 0, sizeof si);
+  int w = sigtimedwait(&set, &si, 0);
+  printf("sigtimedwait=%d signo=%d\n", w, si.si_signo);
+  sigprocmask(SIG_SETMASK, &old, 0);
+  printf("ALL DONE\n");
+  return 0;
+}
+EOF
+
+cat > "$D/expect2.txt" <<'EOF'
+SIGSEGV handler sig=11 code=1 addr_ok=1
+back from segv=11
+altstack: sp=1 size=16384 flags=0
+alt handler: in_alt=1
+suspend handler 12
+sigsuspend ret=-1
+sigtimedwait=12 signo=12
+ALL DONE
+EOF
+
+"$RM_BIN/clang" --target=rm -O2 -fno-pic $INC -w -c "$D/sigfault.c" -o "$D/sigfault.o" 2>"$D/sigfault.cc.err" \
+  || { bad "sigfault.c 编译失败"; head -3 "$D/sigfault.cc.err"; }
+"$RM_BIN/ld.lld" -m elf64rm -o "$D/sigfault.elf" $LINK "$D/sigfault.o" "$MUSL/lib/libc.a" "$MUSL/lib/crtn.o" \
+  2>"$D/sigfault.ld.err" || { bad "sigfault.elf 链接失败"; head -5 "$D/sigfault.ld.err"; }
+out=$("$RMSIM" --elf "$D/sigfault.elf" --syscall 2>&1)
+if [ "$out" = "$(cat "$D/expect2.txt")" ]; then ok "硬件异常→信号（SIGSEGV + siglongjmp）、sigaltstack/SA_ONSTACK、sigsuspend、sigtimedwait"
+else bad "故障/备用栈/挂起信号测试输出不符"; diff -u "$D/expect2.txt" <(printf '%s\n' "$out") | head -12; fi
+
+"$RM_BIN/clang" --target=rm -O2 -fPIC $INC -w -c "$D/sigfault.c" -o "$D/sigfaultpic.o" 2>"$D/sigfaultpic.cc.err" \
+  || { bad "sigfault.c(-fPIC) 编译失败"; head -3 "$D/sigfaultpic.cc.err"; }
+"$RM_BIN/ld.lld" -m elf64rm -o "$D/sigfault-dyn.elf" -dynamic-linker "$LIBC" $LINK "$D/sigfaultpic.o" "$LIBC" "$MUSL/lib/crtn.o" \
+  2>"$D/sigfault-dyn.ld.err" || { bad "sigfault-dyn.elf 链接失败"; head -5 "$D/sigfault-dyn.ld.err"; }
+out=$("$RMSIM" --elf "$D/sigfault-dyn.elf" --syscall 2>&1)
+if [ "$out" = "$(cat "$D/expect2.txt")" ]; then ok "动态链接：故障/备用栈/挂起信号用例"
+else bad "动态链接故障信号测试输出不符"; diff -u "$D/expect2.txt" <(printf '%s\n' "$out") | head -12; fi
 echo
 if [ "$fail" = 0 ]; then echo "==== SIGNAL: PASS ===="; else echo "==== SIGNAL: FAIL ===="; fi
 exit "$fail"
