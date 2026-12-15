@@ -100,6 +100,37 @@ out=$("$RMSIM" --elf "$D/dl.elf" --syscall 2>&1)
 [ "$out" = "dlsym: ok -> 47" ] && ok "dlopen / dlsym（运行时加载 + 符号查找）" \
   || { bad "dlopen/dlsym 输出不符"; echo "    实际: $out"; }
 
+# 动态 TLS（general-dynamic）：ldso 处理 R_RM_TLS_DTPMOD64 / DTPREL64 动态重定位，
+# __tls_get_addr 经 PLT 解析（musl 的 ldso 自带实现）。
+cat > "$D/libgd.c" <<'EOF'
+__thread int tlsv = 5;
+__thread int tlsz;
+int get_tlsv(void) { return tlsv; }
+void set_tlsv(int v) { tlsv = v; tlsz = v + 1; }
+int get_tlsz(void) { return tlsz; }
+EOF
+cat > "$D/usegd.c" <<'EOF'
+#include <stdio.h>
+extern int get_tlsv(void); extern void set_tlsv(int); extern int get_tlsz(void);
+int main(void) {
+  printf("tlsv=%d\n", get_tlsv());
+  set_tlsv(20);
+  printf("tlsv=%d tlsz=%d\n", get_tlsv(), get_tlsz());
+  return 0;
+}
+EOF
+"$RM_BIN/clang" --target=rm -O2 -fPIC $INC -w -c "$D/libgd.c" -o "$D/libgd.o" 2>"$D/libgd.cc.err" \
+  || { bad "libgd.c 编译失败"; head -3 "$D/libgd.cc.err"; }
+"$RM_BIN/ld.lld" -m elf64rm -shared -o "$D/libgd.so" "$D/libgd.o" 2>"$D/libgd.ld.err" \
+  || { bad "libgd.so 链接失败"; head -5 "$D/libgd.ld.err"; }
+"$RM_BIN/clang" --target=rm -O2 -fPIC $INC -w -c "$D/usegd.c" -o "$D/usegd.o" 2>"$D/usegd.cc.err" \
+  || { bad "usegd.c 编译失败"; head -3 "$D/usegd.cc.err"; }
+"$RM_BIN/ld.lld" -m elf64rm -o "$D/usegd.elf" -dynamic-linker "$LIBC" $LINK "$D/usegd.o" "$D/libgd.so" $TAIL \
+  2>"$D/usegd.ld.err" || { bad "usegd.elf 链接失败"; head -5 "$D/usegd.ld.err"; }
+out=$("$RMSIM" --elf "$D/usegd.elf" --syscall 2>&1)
+[ "$out" = "$(printf 'tlsv=5\ntlsv=20 tlsz=21')" ] && ok "共享库里的动态 TLS（GD + __tls_get_addr）" \
+  || { bad "共享库 GD TLS 输出不符"; echo "    实际: $out"; }
+
 echo
 if [ "$fail" = 0 ]; then
   echo "==== DYNAMIC: PASS ===="

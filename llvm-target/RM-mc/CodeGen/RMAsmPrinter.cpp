@@ -199,7 +199,45 @@ void RMAsmPrinter::emitGotMaterialization(const MachineInstr *MI) {
   EmitToStreamer(*OutStreamer, B);
 }
 
+// TLS GD：和 GOT 槽物化同样的 auipc+addi，但标记 flags=2 让 code emitter 选
+// fixup_rm_tls_gd_addr（R_RM_TLS_GD_PCREL）；链接器把它指向 GOT 的
+// {R_RM_TLS_DTPMOD64, R_RM_TLS_DTPREL64} 槽对。
+void RMAsmPrinter::emitTlsGdMaterialization(const MachineInstr *MI) {
+  const MachineOperand &MO = MI->getOperand(1);
+  const MCSymbol *Sym = nullptr;
+  switch (MO.getType()) {
+  case MachineOperand::MO_GlobalAddress:
+    Sym = getSymbol(MO.getGlobal());
+    break;
+  case MachineOperand::MO_ExternalSymbol:
+    Sym = GetExternalSymbolSymbol(MO.getSymbolName());
+    break;
+  default:
+    llvm_unreachable("unsupported TLS_GD_CG operand");
+  }
+  MCRegister Rd = MI->getOperand(0).getReg();
+  const MCExpr *Expr = MCSymbolRefExpr::create(Sym, OutContext);
+
+  MCInst A;
+  A.setOpcode(RM::AUIPC);
+  A.addOperand(MCOperand::createReg(Rd));
+  A.addOperand(MCOperand::createExpr(Expr));
+  A.setFlags(2); // TLS GD 标记
+  EmitToStreamer(*OutStreamer, A);
+
+  MCInst B;
+  B.setOpcode(RM::ADDI);
+  B.addOperand(MCOperand::createReg(Rd));
+  B.addOperand(MCOperand::createReg(Rd));
+  B.addOperand(MCOperand::createImm(0));
+  EmitToStreamer(*OutStreamer, B);
+}
+
 void RMAsmPrinter::emitInstruction(const MachineInstr *MI) {
+  if (MI->getOpcode() == RM::TLS_GD_CG) {
+    emitTlsGdMaterialization(MI);
+    return;
+  }
   if (MI->getOpcode() == RM::LA_CG) {
     emitAddressMaterialization(MI);
     return;

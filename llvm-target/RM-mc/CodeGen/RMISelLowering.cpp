@@ -731,12 +731,30 @@ SDValue RMTargetLowering::LowerGlobalTLSAddress(SDValue Op,
     return DAG.getNode(ISD::ADD, DL, PtrVT, Base,
                        DAG.getConstant(GA->getOffset(), DL, PtrVT));
   }
-  default:
-    // general-dynamic / local-dynamic 需要调用 __tls_get_addr 和
-    // {modid, offset} 参数对；等动态链接支持后再实现。
-    DAG.getContext()->emitError("RM: dynamic TLS model is not supported yet "
-                                "(use -ftls-model=local-exec)");
-    return DAG.getUNDEF(PtrVT);
+  case TLSModel::GeneralDynamic:
+  case TLSModel::LocalDynamic: {
+    // 动态 TLS：把 {module, offset} 参数对的地址传给 __tls_get_addr。
+    // lld 为 TLS 符号在 .got 里分配一对槽（R_RM_TLS_DTPMOD64 +
+    // R_RM_TLS_DTPREL64），GOT_CG 物化该对的首地址；__tls_get_addr 返回
+    // TLS 块内地址。与 RISC-V/AArch64 的 general-dynamic 模型一致。
+    SDValue TGA = DAG.getTargetGlobalAddress(GA->getGlobal(), DL, PtrVT, 0);
+    SDValue PairLo = DAG.getNode(RMISD::TLS_GD_ADDR, DL, PtrVT, TGA);
+
+    IntegerType *ArgTy = Type::getInt64Ty(*DAG.getContext());
+    ArgListTy Args;
+    Args.emplace_back(PairLo, ArgTy);
+    TargetLowering::CallLoweringInfo CLI(DAG);
+    CLI.setDebugLoc(DL)
+        .setChain(DAG.getEntryNode())
+        .setLibCallee(CallingConv::C, ArgTy,
+                      DAG.getExternalSymbol("__tls_get_addr", PtrVT),
+                      std::move(Args));
+    SDValue Call = LowerCallTo(CLI).first;
+    if (GA->getOffset() == 0)
+      return Call;
+    return DAG.getNode(ISD::ADD, DL, PtrVT, Call,
+                       DAG.getConstant(GA->getOffset(), DL, PtrVT));
+  }
   }
 }
 

@@ -37,6 +37,10 @@ def RMTlsAddr : SDNode<"RMISD::TLS_ADDR", SDT_RMTlsAddr>;
 def SDT_RMGotAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
 def RMGotAddr : SDNode<"RMISD::GOT_ADDR", SDT_RMGotAddr>;
 
+// TLS general-dynamic：操作数 = TLS 符号，结果 = GOT {mod,off} 槽对地址。
+def SDT_RMTlsGdAddr : SDTypeProfile<1, 1, [SDTCisVT<0, i64>, SDTCisPtrTy<1>]>;
+def RMTlsGdAddr : SDNode<"RMISD::TLS_GD_ADDR", SDT_RMTlsGdAddr>;
+
 // 直接调用：操作数 = 调用目标地址；结果 = chain, glue
 def SDT_RMCall : SDTypeProfile<0, 1, [SDTCisPtrTy<0>]>;
 def RMCall : SDNode<"RMISD::CALL", SDT_RMCall,

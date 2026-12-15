@@ -69,6 +69,26 @@ EOF
 run_case ie "-fno-pic -ftls-model=initial-exec" "x=7
 x=9"
 
+# 动态 TLS（general-dynamic）：调用 __tls_get_addr，GOT 里放 {modid, offset}
+# 槽对（R_RM_TLS_DTPMOD64 / R_RM_TLS_DTPREL64）。-fPIC 默认就是 global-dynamic。
+cat > "$D/gd.c" <<'EOF'
+#include <stdio.h>
+__thread int gv = 7;
+__thread int gv2;
+int main(void) {
+  gv2 = 11;
+  printf("gv=%d gv2=%d\n", gv, gv2);
+  gv = 42;
+  printf("after gv=%d\n", gv);
+  return 0;
+}
+EOF
+run_case gd "-fPIC" "gv=7 gv2=11
+after gv=42"
+cp "$D/gd.c" "$D/ld.c"
+run_case ld "-fPIC -ftls-model=local-dynamic" "gv=7 gv2=11
+after gv=42"
+
 echo
 if [ "$fail" = 0 ]; then
   echo "==== TLS: PASS ===="

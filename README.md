@@ -102,8 +102,8 @@ bash _tools/m5-embench-llc.sh      # 16/16
 - **特权架构**（M/S 模式、中断、异常向量、MMU/TLB）未实现。
 - **信号投递**（内核侧）未实现：用户态 `mcontext_t`（64 GPR + PC）与
   `rt_sigreturn`（syscall 139）已按 ABI 定义（见 ABI §8.3），但没有内核构造信号帧。
-- **动态 TLS**（global-dynamic，`__tls_get_addr`）未实现；静态 TLS（local-exec /
-  initial-exec）可用（`-ftls-model=local-exec` / `initial-exec`）。
+- 动态库里的 **initial-exec**（GOT 槽版 TP 偏移）尚未实现；可执行文件/静态链接
+  的 local-exec / initial-exec 与 global-dynamic 都可用。
 - 向量/矩阵扩展只在编码空间预留（逃逸区 `0x78`–`0x7F`），未定义。
 - `long double` 与 `double` 同为 64 位（RM 无原生 f128）；不支持严格浮点
   （无 FP 状态/控制寄存器，`-frounding-math` 会被禁用并告警）。
@@ -112,7 +112,7 @@ bash _tools/m5-embench-llc.sh      # 16/16
 
 ```bash
 bash _tools/m9-dynamic.sh   # 动态可执行 + 自定义 .so（PLT 调用 / GOT 变量）
-bash _tools/m8-tls.sh       # __thread（local-exec / initial-exec）
+bash _tools/m8-tls.sh       # __thread（local-exec / initial-exec / global-dynamic / local-dynamic）
 ```
 
 - **PIC**：`-fPIC` 下可抢占的全局地址走 GOT（`R_RM_GOT_PCREL` + `ld`），
@@ -122,6 +122,11 @@ bash _tools/m8-tls.sh       # __thread（local-exec / initial-exec）
   并支持文件映射 `mmap` + `MAP_FIXED` 以加载 `.so`。
 - **TLS**：`R_RM_TLS_TPREL`（TP 相对偏移），`tp = r17`；TLS 位于 `tp` 下方
   （ELF TLS Variant 2，与 musl 的 `!TLS_ABOVE_TP` 布局一致）。
+  * **local-exec / initial-exec**：`tp + tprel`（静态链接、可执行文件）。
+  * **global-dynamic / local-dynamic**：`auipc+addi` 取 GOT 的 `{DTPMOD64,
+    DTPREL64}` 槽对（`R_RM_TLS_GD_PCREL`），调用 `__tls_get_addr`；共享库
+    由 ldso 填 `REL_DTPMOD`/`REL_DTPOFF`（musl `ldso` 已支持），
+    静态链接时 lld 直接写模块号 1 + TLS 段内偏移。
 
 ## musl 静态库
 

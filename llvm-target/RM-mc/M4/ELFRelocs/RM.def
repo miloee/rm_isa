@@ -61,3 +61,5 @@ ELF_RELOC(R_RM_TLS_DTPREL64, 15) // module-relative offset (dynamic TLS)
 // GOT 槽地址（PC 相对 2 指令 auipc+addi）：V = GOT(sym) + A - P。
 // PIC 下对可抢占符号的全局地址走 "auipc+addi 得 GOT 槽地址，再 ld 取指针"。
 ELF_RELOC(R_RM_GOT_PCREL,  16)
+// TLS general-dynamic：AUIPC+ADDI 物化 GOT 的 {DTPMOD64, DTPREL64} 槽对地址。
+ELF_RELOC(R_RM_TLS_GD_PCREL, 17)

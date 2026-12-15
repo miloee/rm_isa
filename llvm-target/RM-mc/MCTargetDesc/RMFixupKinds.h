@@ -57,6 +57,9 @@ enum Fixups {
   // value = GOT(sym) - P.  Same 2-instruction patch as fixup_rm_pcrel_addr.
   fixup_rm_got_pcrel_addr,
 
+  // TLS general-dynamic: AUIPC + ADDI materialising the GOT {mod,off} pair.
+  fixup_rm_tls_gd_addr,
+
   fixup_rm_invalid, // sentinel, not a real fixup
   NumTargetFixupKinds = fixup_rm_invalid - FirstTargetFixupKind
 };

@@ -35,7 +35,8 @@ protected:
   // S+A is not reused, but keeping the symbol makes readobj output readable).
   bool needsRelocateWithSymbol(const MCValue &, unsigned Type) const override {
     return Type == ELF::R_RM_ADDR || Type == ELF::R_RM_PCREL_ADDR ||
-           Type == ELF::R_RM_TLS_TPREL || Type == ELF::R_RM_GOT_PCREL;
+           Type == ELF::R_RM_TLS_TPREL || Type == ELF::R_RM_GOT_PCREL ||
+           Type == ELF::R_RM_TLS_GD_PCREL;
   }
 };
 
@@ -64,6 +65,8 @@ unsigned RMELFObjectWriter::getRelocType(const MCFixup &Fixup,
       return ELF::R_RM_PCREL_ADDR;
     case RM::fixup_rm_got_pcrel_addr:
       return ELF::R_RM_GOT_PCREL;
+    case RM::fixup_rm_tls_gd_addr:
+      return ELF::R_RM_TLS_GD_PCREL;
     }
   }
 

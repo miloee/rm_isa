@@ -51,5 +51,11 @@ def GOT_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
   let hasSideEffects = 0;
 }
 
+// TLS GD 的 GOT 槽对地址物化，AsmPrinter 展开成 auipc+addi（R_RM_TLS_GD_PCREL）。
+def TLS_GD_CG : RM_Pseudo<(outs GPR:$rd), (ins ptraddr:$addr), []> {
+  let Size = 8;
+  let hasSideEffects = 0;
+}
+
 // Assembler pseudo, expanded by RMAsmParser::emitLa.
 def LA : RM_AsmPseudo<(outs GPR:$rd), (ins imm32:$addr), "la $rd, $addr">;

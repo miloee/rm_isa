@@ -141,13 +141,14 @@ unsigned RMMCCodeEmitter::getUImm18(
     // TLS 物化（TLS_LE_CG）用同一个 LU12I 指令，但重定位类型是
     // R_RM_TLS_TPREL（值 = TP 相对偏移，不是地址）。AsmPrinter 会给这个
     // MCInst 置 flags=1 来区分；普通 LU12I 绝对地址是 flags=0。
-    bool Tagged = (MI.getFlags() & 1) != 0;
-    // TLS 物化用 LU12I + TLS 标记；GOT 槽地址用 AUIPC + GOT 标记；
-    // 其余是普通的绝对/PC 相对地址物化。
-    MCFixupKind Kind = (Tagged && !PcRel) ? RM::fixup_rm_tls_tprel
-                       : (Tagged && PcRel) ? RM::fixup_rm_got_pcrel_addr
-                       : PcRel             ? RM::fixup_rm_pcrel_addr
-                                           : RM::fixup_rm_abs_addr;
+    unsigned Flags = MI.getFlags();
+    // flags=1: 地址物化（LU12I=TLS_TPREL / AUIPC=GOT_PCREL）
+    // flags=2: AUIPC 物化 TLS general-dynamic 的 GOT {mod,off} 槽对
+    MCFixupKind Kind = (Flags & 2)       ? RM::fixup_rm_tls_gd_addr
+                       : (Flags & 1) && !PcRel ? RM::fixup_rm_tls_tprel
+                       : (Flags & 1) && PcRel  ? RM::fixup_rm_got_pcrel_addr
+                       : PcRel                 ? RM::fixup_rm_pcrel_addr
+                                               : RM::fixup_rm_abs_addr;
     MCFixup FX = MCFixup::create(0, MO.getExpr(), MCFixupKind(Kind));
     if (PcRel)
       FX.setPCRel();

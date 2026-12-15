@@ -30,6 +30,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "InputFiles.h"
+#include "RelocScan.h"
 #include "Symbols.h"
 #include "Target.h"
 #include "llvm/BinaryFormat/ELF.h"
@@ -77,6 +78,9 @@ public:
   void writePltHeader(uint8_t *buf) const override {}
   void writePlt(uint8_t *buf, const Symbol &sym,
                 uint64_t pltEntryAddr) const override;
+  template <class ELFT, class RelTy>
+  void scanSectionImpl(InputSectionBase &, Relocs<RelTy>, unsigned shard);
+  void scanSection(InputSectionBase &, unsigned shard) override;
 };
 } // namespace
 
@@ -110,6 +114,9 @@ RelExpr RM::getRelExpr(RelType type, const Symbol &s,
   case R_RM_TLS_TPREL:
     // TP 相对偏移：val = getTlsTpOffset(sym) + A，可能是负数。
     return R_TPREL;
+  case R_RM_TLS_GD_PCREL:
+    // TLS GD 的 GOT 槽对地址（PC 相对）。scanSection 会改写为 R_TLSGD_PC。
+    return R_TLSGD_PC;
   default:
     Err(ctx) << getErrorLoc(ctx, loc) << "unknown relocation (" << type.v
              << ") against symbol " << &s;
@@ -159,11 +166,17 @@ void RM::relocate(uint8_t *loc, const Relocation &rel, uint64_t val) const {
   case R_RM_GLOB_DAT:
   case R_RM_JUMP_SLOT:
   case R_RM_IRELATIVE:
+  case R_RM_TLS_DTPMOD64:
+  case R_RM_TLS_DTPREL64:
     // 动态重定位都是 64 位绝对地址（B + A / S / (B + A)()）。
+    // TLS DTPMOD64 / DTPREL64：静态链接时 lld 用 addConstant 把模块号 1 和
+    // "TLS 段内偏移"直接写成 8 字节常量（musl 的 __tls_get_addr 用
+    // dtv[modid] + offset）；共享链接时它们变成动态重定位，由 ldso 填写。
     write64le(loc, val);
     break;
   case R_RM_PCREL_ADDR:
-  case R_RM_GOT_PCREL: {
+  case R_RM_GOT_PCREL:
+  case R_RM_TLS_GD_PCREL: {
     // auipc 的语义是 pc + sext(imm18) << 11；hi 取 (V + 1024) >> 11 之后
     // lo 必然落在 [-1024, 1023]，一条 11 位 addi 就够（地址物化两条指令）。
     int64_t V = static_cast<int64_t>(val);
@@ -222,6 +235,7 @@ int64_t RM::getImplicitAddend(const uint8_t *buf, RelType type) const {
   case R_RM_PCREL_ADDR:
   case R_RM_TLS_TPREL:
   case R_RM_GOT_PCREL:
+  case R_RM_TLS_GD_PCREL:
     return read64le(buf);
   case R_RM_32:
   case R_RM_PCREL_32:
@@ -273,6 +287,37 @@ void RM::writePlt(uint8_t *buf, const Symbol &sym,
   write32le(buf + 4, encAddi(7, 7, lo));
   write32le(buf + 8, encLd(7, 7, 0));
   write32le(buf + 12, encJalr(0, 7, 0));
+}
+
+// TLS general-dynamic：R_RM_TLS_GD_PCREL 需要让 lld 为符号分配 GOT 的
+// {DTPMOD64, DTPREL64} 槽对（可抢占符号生成动态重定位），这正是
+// RelocScan::handleTlsGd 做的事（RISC-V/ARM/AArch64 同款）。其余重定位走
+// 默认的 RelocScan::scan（getRelExpr -> process）。
+template <class ELFT, class RelTy>
+void RM::scanSectionImpl(InputSectionBase &sec, Relocs<RelTy> rels,
+                         unsigned shard) {
+  RelocScan rs(ctx, &sec, shard);
+  sec.relocations.reserve(rels.size());
+  for (auto it = rels.begin(); it != rels.end(); ++it) {
+    RelType type = it->getType(false);
+    uint32_t symIndex = it->getSymbol(false);
+    Symbol &sym = sec.getFile<ELFT>()->getSymbol(symIndex);
+    uint64_t offset = it->r_offset;
+    if (sym.isUndefined() && symIndex != 0 &&
+        rs.maybeReportUndefined(cast<Undefined>(sym), offset))
+      continue;
+    int64_t addend = rs.getAddend<ELFT>(*it, type);
+    if (type == R_RM_TLS_GD_PCREL) {
+      // R_NONE 表示不做 GD->IE/LE 松弛（和 RISC-V 一样，保持 GD 语义）。
+      rs.handleTlsGd(R_TLSGD_PC, R_NONE, R_NONE, type, offset, addend, sym);
+      continue;
+    }
+    rs.scan<ELFT, RelTy>(it, type, addend);
+  }
+}
+
+void RM::scanSection(InputSectionBase &sec, unsigned shard) {
+  elf::scanSection1<RM, ELF64LE>(*this, sec, shard);
 }
 
 void elf::setRMTargetInfo(Ctx &ctx) { ctx.target.reset(new RM(ctx)); }
