@@ -204,7 +204,7 @@ typedef struct {
 > 目前未实现——共享库里用 `-ftls-model=initial-exec` 会在链接时报
 > `R_RM_TLS_TPREL cannot be used ... recompile with -fPIC`。
 
-## 8.3 信号帧（用户态布局；投递由内核实现）
+## 8.3 信号帧与投递
 
 统一寄存器文件 → 信号帧只需保存 64 个 GPR 加 PC，没有独立 FP 状态。
 
@@ -223,18 +223,60 @@ struct sigcontext {              /* _GNU_SOURCE / _BSD_SOURCE */
 };
 ```
 
-* 信号返回：`rt_sigreturn` = syscall 139（`src/signal/rm/restore.s`）。
+### 信号帧布局（内核/模拟器构造；`sp` 指向帧首）
+
+```
+sp + 0      ucontext_t（688 字节）
+  +0      uc_flags
+  +8      uc_link
+  +16     uc_stack：ss_sp(+16, 8B)、ss_flags(+24, 4B)、ss_size(+32, 8B)
+  +40     uc_sigmask（128 字节；内核只写前 8 字节）
+  +168    uc_mcontext：__gregs[64]（168..680）、__pc（+680）
+sp + 688    siginfo_t（128 字节；si_signo@0、si_errno@4、si_code@8、si_pid@+16、si_uid@+20）
+sp + 816    帧尾（816 = 51×16，`sp` 16 字节对齐）
+```
+
+### `rt_sigaction` 的内核结构（`arch/rm` 没有 `SA_RESTORER`）
+
+```c
+struct k_sigaction {          /* 32 字节；sigsetsize = 8 */
+    void (*handler)(int);     /* +0 */
+    unsigned long flags;      /* +8 */
+    unsigned mask[2];         /* +16：内核 sigset，8 字节 */
+    void *unused;             /* +24 */
+};
+```
+
+### 进入 handler 时的寄存器
+
+| 项 | 值 |
+|---|---|
+| `pc` | `handler` |
+| `ra`（r16） | restorer（真实内核放 `rt_sigreturn` 跳板；rmsim 用固定 trampoline `0xFFF000`：`lu12i r28,0; addi r28,r28,139; ecall`） |
+| `sp`（r18） | 信号帧首（`ucontext_t`） |
+| `a0`（r21） | `signo` |
+| `a1`（r22） | `SA_SIGINFO` 时 = `&siginfo`，否则 0 |
+| `a2`（r23） | `SA_SIGINFO` 时 = `&ucontext`，否则 0 |
+| 新阻塞集 | `sigBlocked ∪ sa_mask ∪ {sig}`（`SA_NODEFER` 时不加 `sig`） |
+
+`rt_sigreturn`（139）从 `sp` 指向的 `ucontext_t` 恢复全部 64 个 GPR、`pc` 与信号掩码；
+恢复后若有「未阻塞且未决」的信号则继续投递。`sigsetjmp`/`siglongjmp` 借助
+`rt_sigprocmask` 保存/恢复掩码（musl 的 `__sigsetjmp_tail`）。
+
+* 相关 syscall：`rt_sigaction`(134)、`rt_sigprocmask`(135)、`rt_sigpending`(136)、
+  `rt_sigreturn`(139)、`sigaltstack`(132)、`kill`(129)、`tkill`(130)、
+  `tgkill`(131)、`gettid`(178)。
+* **实现状态**：rmsim 已实现上述用户态信号帧投递（`_tools/m10-signal.sh`，M10 验收，
+  静态 + 动态链接）；真实内核侧（特权架构）尚未实现。`sigaltstack` 只报告
+  `SS_DISABLE`（无备用栈）。
 * `SIGSTKSZ` / `MINSIGSTKSZ` = 8192 / 2048 字节。
-* **信号投递不在本仓库范围**：`rt_sigaction`/`rt_sigprocmask` 由实现返回 0，
-  rmsim 不构造信号帧；这里只固定用户态可见的 `mcontext_t` / `ucontext_t` 布局。
 
 ## 9. 待办
 
 1. `e_flags` 写入 ABI 版本（等内核侧需求）。
 2. 动态库里的 local-exec（DSO 请用 GD 或 IE；LE 的偏移由链接器静态给出，
    对运行时分配 TLS 偏移的 DSO 不成立）。
-3. 信号投递（内核侧：`rt_sigaction` 生效、构造信号帧、跳 `SA_RESTORER`/restore）；
-   用户态布局已定（见 §8.3）。
+3. 信号投递的内核实现（用户态布局与 rmsim 模拟已就绪，见 §8.3；内核侧未实现）。
 
 ## 10. 变更记录
 

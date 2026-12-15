@@ -65,6 +65,8 @@ echo '--- M8: TLS lowering'
 run 'M8 TLS' bash _tools/m8-tls.sh
 echo '--- M9: 动态链接'
 run 'M9 dynamic' bash _tools/m9-dynamic.sh
+echo '--- M10: 信号投递（rmsim 用户态信号帧）'
+run 'M10 signal' bash _tools/m10-signal.sh
 
 elapsed=$(( $(date +%s) - start_all ))
 echo '===================================='

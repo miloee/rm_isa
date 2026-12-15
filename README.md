@@ -111,8 +111,10 @@ bash _tools/m5-embench-llc.sh      # 16/16
 ## 已知缺口
 
 - **特权架构**（M/S 模式、中断、异常向量、MMU/TLB）未实现。
-- **信号投递**（内核侧）未实现：用户态 `mcontext_t`（64 GPR + PC）与
-  `rt_sigreturn`（syscall 139）已按 ABI 定义（见 ABI §8.3），但没有内核构造信号帧。
+- **信号投递的内核侧**未实现：用户态信号帧布局（`ucontext_t` 688B + `siginfo_t`
+  128B，`mcontext_t` = 64 GPR + PC）已定（ABI §8.3），**rmsim 已实现用户态投递**
+  （`rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn` + `kill`/`tkill`/`tgkill`，
+  `_tools/m10-signal.sh` 验收）；没有内核构造信号帧。
 - 动态库里的 **local-exec** 不适用（DSO 的 TLS 偏移由 ldso 在加载时分配）；
   可执行文件/静态链接可用 local-exec；DSO 里请用 global-dynamic 或 initial-exec。
 - 向量/矩阵扩展只在编码空间预留（逃逸区 `0x78`–`0x7F`），未定义。
@@ -124,6 +126,7 @@ bash _tools/m5-embench-llc.sh      # 16/16
 ```bash
 bash _tools/m9-dynamic.sh   # 动态可执行 + 自定义 .so（PLT 调用 / GOT 变量）
 bash _tools/m8-tls.sh       # __thread（local-exec / initial-exec / global-dynamic / local-dynamic）
+bash _tools/m10-signal.sh   # 信号：sigaction/raise/sigprocmask/sigsetjmp（rmsim 信号帧）
 ```
 
 - **PIC**：`-fPIC` 下可抢占的全局地址走 GOT（`R_RM_GOT_PCREL` + `ld`），

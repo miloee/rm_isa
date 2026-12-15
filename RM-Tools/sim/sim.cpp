@@ -34,6 +34,19 @@
 namespace {
 
 constexpr size_t kMemSize = 0x1000000;  // 16MB（与 spike-rm 对齐；给 mmap 区留空间）
+
+// 信号帧常量（与 musl arch/rm/bits/signal.h 的 ucontext_t / mcontext_t 对齐）：
+//   ucontext_t: uc_flags@0, uc_link@8, uc_stack@16(24B), uc_sigmask@40(128B),
+//               uc_mcontext@168 (gregs[64] 512B, pc@+512)  => 688 字节
+//   siginfo_t @688（128 字节）；整帧 816 字节（16 字节对齐）。
+constexpr size_t kUcSize = 688;
+constexpr size_t kSiSize = 128;
+constexpr size_t kSigFrameSize = kUcSize + kSiSize;  // 816
+constexpr size_t kUcSigMaskOff = 40;
+constexpr size_t kUcMcontextOff = 168;
+// rmsim 的 restorer trampoline（模拟内核给 handler 的返回地址 __restore_rt）：
+//   lu12i r28, 0 ; addi r28, r28, 139 ; ecall
+constexpr uint64_t kSigRestorer = 0xFFF000;
 constexpr int kMaxStepsDefault = 2000000000;
 
 //===----------------------------------------------------------------------===//
@@ -240,7 +253,21 @@ struct Sim {
   bool halt = false;
   int exitCode = 0;
 
-  Sim() : mem(kMemSize, 0) {}
+  // ---- 信号（用户态模拟）----
+  // Linux ABI 的 rt_sigaction / rt_sigprocmask / rt_sigreturn + kill / tkill /
+  // tgkill。信号帧布局见 docs/RM-ABI-v1.md §8.3。
+  uint64_t sigHandler[65] = {};  // 0 = SIG_DFL，1 = SIG_IGN，其它 = handler 地址
+  uint64_t sigFlags[65] = {};
+  uint64_t sigSaMask[65] = {};   // sa_mask（内核 sigset：8 字节）
+  uint64_t sigBlocked = 0;       // bit(sig-1) = 当前被阻塞
+  uint64_t sigPending = 0;       // bit(sig-1) = 待处理
+
+  Sim() : mem(kMemSize, 0) {
+    // restorer trampoline：handler 返回时跳到它，执行 SYS_rt_sigreturn。
+    store32(kSigRestorer + 0, 0x72000008u);  // lu12i r28, 0
+    store32(kSigRestorer + 4, 0x71C008B4u);  // addi r28, r28, 139
+    store32(kSigRestorer + 8, 0x02800008u);  // ecall
+  }
 
   inline void checkMem(uint64_t addr, unsigned n) const {
     // 注意：addr 来自 64 位寄存器，可能是"负数"（极大 uint64）。用 addr+n 判断会溢出回绕，
@@ -690,6 +717,98 @@ static bool decodeInsn(uint32_t w, Insn &d, bool withAsm) {
 //===----------------------------------------------------------------------===//
 // 执行
 //===----------------------------------------------------------------------===//
+
+//===----------------------------------------------------------------------===//
+// 信号投递（用户态模拟）
+//===----------------------------------------------------------------------===//
+
+// 投递一个信号：按 ABI 在用户栈上构造信号帧，跳到 handler。
+// 返回 true 表示已经跳到用户 handler（调用方应停止继续投递）。
+static bool deliverSignal(Sim &s, int sig) {
+  if (sig <= 0 || sig > 64) return false;
+  const uint64_t handler = s.sigHandler[sig];
+  const uint64_t flags = s.sigFlags[sig];
+  if (handler == 1) return false;  // SIG_IGN
+  if (handler == 0) {              // SIG_DFL
+    // 默认忽略的：SIGCHLD/SIGCONT/SIGURG/SIGWINCH；其它终止进程（128+sig）。
+    if (sig == 17 || sig == 18 || sig == 23 || sig == 28) return false;
+    s.halt = true;
+    s.exitCode = 128 + sig;
+    return false;
+  }
+
+  const uint64_t sp = (s.r[18] - kSigFrameSize) & ~uint64_t(0xF);
+  if (sp + kSigFrameSize > kMemSize) {
+    std::fprintf(stderr, "rmsim: signal %d: stack overflow building frame\n", sig);
+    s.halt = true;
+    s.exitCode = 139;
+    return false;
+  }
+  char *f = reinterpret_cast<char *>(s.mem.data() + sp);
+  std::memset(f, 0, kSigFrameSize);
+
+  // ucontext_t：保存被中断时的全部 GPR + pc；gregs[18] = 压帧前的 sp。
+  uint64_t *gregs = reinterpret_cast<uint64_t *>(f + kUcMcontextOff);
+  for (int i = 0; i < 64; i++) gregs[i] = s.r[i];
+  std::memcpy(f + kUcMcontextOff + 512, &s.pc, 8);
+  std::memcpy(f + kUcSigMaskOff, &s.sigBlocked, 8);
+
+  // siginfo_t：SI_USER。
+  const int32_t signo = sig, err = 0, code = 0, pid = 1, uid = 0;
+  std::memcpy(f + kUcSize + 0, &signo, 4);
+  std::memcpy(f + kUcSize + 4, &err, 4);
+  std::memcpy(f + kUcSize + 8, &code, 4);
+  std::memcpy(f + kUcSize + 16, &pid, 4);
+  std::memcpy(f + kUcSize + 20, &uid, 4);
+
+  // 进入 handler 的寄存器：a0 = signo；SA_SIGINFO 时 a1 = &siginfo,
+  // a2 = &ucontext；ra = restorer（模拟内核放置的返回地址）。
+  s.r[16] = kSigRestorer;
+  s.r[18] = sp;
+  s.r[21] = static_cast<uint64_t>(sig);
+  if (flags & 0x4u /* SA_SIGINFO */) {
+    s.r[22] = sp + kUcSize;
+    s.r[23] = sp;
+  } else {
+    s.r[22] = 0;
+    s.r[23] = 0;
+  }
+  // 屏蔽集：当前阻塞 ∪ sa_mask ∪ {sig}（SA_NODEFER 时不含 sig）。
+  uint64_t m = s.sigBlocked | s.sigSaMask[sig];
+  if (!(flags & 0x40000000u /* SA_NODEFER */))
+    m |= uint64_t(1) << (sig - 1);
+  s.sigBlocked = m;
+  s.pc = handler;
+  return true;
+}
+
+// 投递所有"未阻塞且未决"的信号（在 sigprocmask 解阻塞 / rt_sigreturn 之后调用）。
+static void deliverPending(Sim &s) {
+  for (;;) {
+    if (s.halt) return;
+    const uint64_t pend = s.sigPending & ~s.sigBlocked;
+    if (!pend) return;
+    const int sig = __builtin_ctzll(pend) + 1;
+    s.sigPending &= ~(uint64_t(1) << (sig - 1));
+    if (deliverSignal(s, sig)) return;  // 已跳进 handler
+  }
+}
+
+// 进程给自己发信号（kill/tkill/tgkill 共用；单进程单线程，pid/tid 忽略）。
+static void raiseSignal(Sim &s, int sig) {
+  if (sig <= 0 || sig > 64) {
+    s.r[21] = static_cast<uint64_t>(-22);  // -EINVAL
+    return;
+  }
+  s.r[21] = 0;
+  const uint64_t bit = uint64_t(1) << (sig - 1);
+  if (s.sigBlocked & bit) {
+    s.sigPending |= bit;
+    return;
+  }
+  if (deliverSignal(s, sig)) return;
+  deliverPending(s);
+}
 
 static bool execute(Sim &s) {
   const uint64_t pc = s.pc;
@@ -1272,12 +1391,103 @@ static bool execute(Sim &s) {
           // 条件并再次 wait，所以这对单线程程序是正确且安全的；真正的阻塞
           // 语义需要线程支持，这里明确不支持。
           s.r[21] = 0;
-        } else if (nr == 134) {  // rt_sigaction
-          s.r[21] = 0;
-        } else if (nr == 135) {  // rt_sigprocmask
-          s.r[21] = 0;
-        } else if (nr == 139) {  // rt_sigreturn
-          s.r[21] = 0;
+        } else if (nr == 134) {  // rt_sigaction(sig, act, oldact, sigsetsize)
+          // 内核 struct k_sigaction（arch/rm 没有 SA_RESTORER）：
+          //   handler@0, flags@8, mask@16（8 字节）, unused@24；共 32 字节。
+          const int sig = static_cast<int>(s.r[21]);
+          const uint64_t act = s.r[22], oldact = s.r[23];
+          const uint64_t setsize = s.r[24];
+          if (sig < 1 || sig > 64 || setsize != 8) {
+            s.r[21] = static_cast<uint64_t>(-22);  // -EINVAL
+          } else if ((act && act + 32 > kMemSize) ||
+                     (oldact && oldact + 32 > kMemSize)) {
+            s.r[21] = static_cast<uint64_t>(-14);  // -EFAULT
+          } else {
+            if (oldact) {
+              char *o = reinterpret_cast<char *>(s.mem.data() + oldact);
+              std::memset(o, 0, 32);
+              std::memcpy(o + 0, &s.sigHandler[sig], 8);
+              std::memcpy(o + 8, &s.sigFlags[sig], 8);
+              std::memcpy(o + 16, &s.sigSaMask[sig], 8);
+            }
+            if (act) {
+              const char *a = reinterpret_cast<const char *>(s.mem.data() + act);
+              std::memcpy(&s.sigHandler[sig], a + 0, 8);
+              std::memcpy(&s.sigFlags[sig], a + 8, 8);
+              std::memcpy(&s.sigSaMask[sig], a + 16, 8);
+            }
+            s.r[21] = 0;
+          }
+        } else if (nr == 135) {  // rt_sigprocmask(how, set, oldset, sigsetsize)
+          const uint64_t how = s.r[21], set = s.r[22], oldset = s.r[23];
+          const uint64_t setsize = s.r[24];
+          if (setsize != 8 || (set && set + 8 > kMemSize) ||
+              (oldset && oldset + 8 > kMemSize)) {
+            s.r[21] = static_cast<uint64_t>(-22);
+          } else {
+            if (oldset) std::memcpy(s.mem.data() + oldset, &s.sigBlocked, 8);
+            bool badhow = false;
+            if (set) {
+              uint64_t m = 0;
+              std::memcpy(&m, s.mem.data() + set, 8);
+              if (how == 0) s.sigBlocked |= m;        // SIG_BLOCK
+              else if (how == 1) s.sigBlocked &= ~m;   // SIG_UNBLOCK
+              else if (how == 2) s.sigBlocked = m;     // SIG_SETMASK
+              else badhow = true;
+            }
+            if (badhow) s.r[21] = static_cast<uint64_t>(-22);
+            else {
+              s.r[21] = 0;
+              deliverPending(s);  // 解阻塞后投递未决信号
+            }
+          }
+        } else if (nr == 136) {  // rt_sigpending(set, sigsetsize)
+          const uint64_t set = s.r[21], setsize = s.r[22];
+          if (setsize != 8 || (set && set + 8 > kMemSize)) {
+            s.r[21] = static_cast<uint64_t>(-22);
+          } else {
+            if (set) std::memcpy(s.mem.data() + set, &s.sigPending, 8);
+            s.r[21] = 0;
+          }
+        } else if (nr == 129) {  // kill(pid, sig)（单进程：pid 忽略）
+          raiseSignal(s, static_cast<int>(s.r[22]));
+        } else if (nr == 130) {  // tkill(tid, sig)
+          raiseSignal(s, static_cast<int>(s.r[22]));
+        } else if (nr == 131) {  // tgkill(tgid, tid, sig)
+          raiseSignal(s, static_cast<int>(s.r[23]));
+        } else if (nr == 132) {  // sigaltstack(ss, old_ss)：不支持备用栈
+          const uint64_t oss = s.r[22];
+          if (oss) {
+            if (oss + 24 > kMemSize) {
+              s.r[21] = static_cast<uint64_t>(-14);
+            } else {
+              std::memset(s.mem.data() + oss, 0, 24);
+              const int32_t d = 2;  // SS_DISABLE
+              std::memcpy(s.mem.data() + oss + 8, &d, 4);
+              s.r[21] = 0;
+            }
+          } else {
+            s.r[21] = 0;
+          }
+        } else if (nr == 178) {  // gettid
+          s.r[21] = 1;
+        } else if (nr == 139) {  // rt_sigreturn：从 sp 指向的 ucontext 恢复
+          const uint64_t sp = s.r[18];
+          if (sp + kSigFrameSize > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-14);
+          } else {
+            const char *f = reinterpret_cast<const char *>(s.mem.data() + sp);
+            uint64_t m = 0;
+            std::memcpy(&m, f + kUcSigMaskOff, 8);
+            uint64_t saved[64];
+            std::memcpy(saved, f + kUcMcontextOff, sizeof saved);
+            std::memcpy(&s.r, saved, sizeof saved);
+            uint64_t newpc = 0;
+            std::memcpy(&newpc, f + kUcMcontextOff + 512, 8);
+            s.pc = newpc;
+            s.sigBlocked = m;
+            deliverPending(s);
+          }
         } else if (nr == 80) {  // fstat(fd, statbuf)
           const uint64_t fd = s.r[21], buf = s.r[22];
           auto it = s.fdtab.find(static_cast<int>(fd));
