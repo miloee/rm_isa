@@ -280,12 +280,42 @@ struct k_sigaction {          /* 32 字节；sigsetsize = 8 */
   直接返回 `-EINTR` / `-EAGAIN`。
 * `SIGSTKSZ` / `MINSIGSTKSZ` = 8192 / 2048 字节。
 
+## 8.4 线程（clone / futex / 调度）
+
+`tp = r17` 是**每线程**的：线程切换时保存/恢复 64 个 GPR（含 tp、sp、ra）与 PC。
+
+- `clone(220)`：参数 `(flags, stack, ptid, tls, ctid)`（与 RISC-V / x86-64 的
+  clone 参数顺序一致）。
+  * 支持 `CLONE_VM|CLONE_THREAD`（musl 的 `pthread_create` 用
+    `CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|CLONE_DETACHED`）；
+  * 子线程：复制父线程寄存器，`sp = stack`，`CLONE_SETTLS` 时 `tp = tls`，
+    `a0 = 0`，`pc = ecall 之后`；父线程返回子线程 tid；
+  * `CLONE_PARENT_SETTID` 写 `*ptid = tid`；`CLONE_CHILD_CLEARTID` 记下
+    `ctid`，线程退出时写 `*ctid = 0` 并 futex-wake（供 `pthread_join`）；
+  * 不支持非 `CLONE_VM`（fork 语义）→ `-ENOSYS`。
+- `futex(98)`：`FUTEX_WAIT`(0) / `FUTEX_WAKE`(1)，忽略 `FUTEX_PRIVATE`(128)
+  与 `FUTEX_CLOCK_REALTIME`(256) 位；`FUTEX_WAIT` 值不等返回 `-EAGAIN`，
+  否则阻塞并让出 CPU；`FUTEX_WAKE` 唤醒至多 `val` 个等待者。其余命令
+  （`REQUEUE`/`WAKE_OP`/`WAIT_BITSET` 等）返回 `-ENOSYS`。
+- `exit(93)`：结束当前线程；最后一个线程退出 = 进程退出（退出码 `a0 & 0xff`）。
+  `exit_group(94)` 结束所有线程。
+- `gettid(178)`、`set_tid_address(96)`：每线程 tid（主线程 1，新线程从 2 递增）。
+- `sched_yield(124)`：让出 CPU（round-robin）。
+- `kill(129)`/`tkill(130)`/`tgkill(131)`：`tkill`/`tgkill` 按 tid 投递；发给
+  别的线程时记为它的 pending 信号，等它被调度时在它的上下文里投递。
+- 调度：协作式 + 抢占点——每 4096 条指令、`sched_yield`、阻塞或退出时切到下一个
+  可运行线程（round-robin）；全阻塞时视为结束（无阻塞等待）。
+- **限制**（rmsim）：信号处理函数表与掩码仍是进程级（未做每线程掩码）；
+  robust futex 清理（`set_robust_list`）未实现；`futex` 超时不生效（无时钟）；
+  不支持 `fork`/`execve`。
+
 ## 9. 待办
 
 1. `e_flags` 写入 ABI 版本（等内核侧需求）。
 2. 动态库里的 local-exec（DSO 请用 GD 或 IE；LE 的偏移由链接器静态给出，
    对运行时分配 TLS 偏移的 DSO 不成立）。
 3. 信号投递的内核实现（用户态布局与 rmsim 模拟已就绪，见 §8.3；内核侧未实现）。
+4. 线程的内核实现（rmsim 已模拟 clone/futex/调度，见 §8.4；内核侧未实现）。
 
 ## 10. 变更记录
 

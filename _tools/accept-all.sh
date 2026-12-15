@@ -67,6 +67,8 @@ echo '--- M9: 动态链接'
 run 'M9 dynamic' bash _tools/m9-dynamic.sh
 echo '--- M10: 信号投递（rmsim 用户态信号帧）'
 run 'M10 signal' bash _tools/m10-signal.sh
+echo '--- M11: 多线程（pthread：clone + futex + 调度）'
+run 'M11 pthread' bash _tools/m11-pthread.sh
 
 elapsed=$(( $(date +%s) - start_all ))
 echo '===================================='

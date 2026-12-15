@@ -115,6 +115,10 @@ bash _tools/m5-embench-llc.sh      # 16/16
   128B，`mcontext_t` = 64 GPR + PC）已定（ABI §8.3），**rmsim 已实现用户态投递**
   （`rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn` + `kill`/`tkill`/`tgkill`，
   `_tools/m10-signal.sh` 验收）；没有内核构造信号帧。
+- **线程的内核侧**未实现：rmsim 已实现 `clone`/`futex`/协作式调度，pthread
+  （create/join、mutex、condvar、barrier、detached、pthread_once）可用
+  （`_tools/m11-pthread.sh` 验收）；限制：信号掩码仍是进程级、无 `fork`/`exec`、
+  futex 超时不生效（见 ABI §8.4）。
 - 动态库里的 **local-exec** 不适用（DSO 的 TLS 偏移由 ldso 在加载时分配）；
   可执行文件/静态链接可用 local-exec；DSO 里请用 global-dynamic 或 initial-exec。
 - 向量/矩阵扩展只在编码空间预留（逃逸区 `0x78`–`0x7F`），未定义。
@@ -127,6 +131,7 @@ bash _tools/m5-embench-llc.sh      # 16/16
 bash _tools/m9-dynamic.sh   # 动态可执行 + 自定义 .so（PLT 调用 / GOT 变量）
 bash _tools/m8-tls.sh       # __thread（local-exec / initial-exec / global-dynamic / local-dynamic）
 bash _tools/m10-signal.sh   # 信号：sigaction/raise/sigprocmask/sigsetjmp（rmsim 信号帧）
+bash _tools/m11-pthread.sh  # pthread：create/join、mutex、condvar、barrier、detached
 ```
 
 - **PIC**：`-fPIC` 下可抢占的全局地址走 GOT（`R_RM_GOT_PCREL` + `ld`），
