@@ -267,6 +267,7 @@ struct Sim {
   // tgkill。信号帧布局见 docs/RM-ABI-v1.md §8.3。
   uint64_t sigHandler[65] = {};  // 0 = SIG_DFL，1 = SIG_IGN，其它 = handler 地址
   uint64_t sigFlags[65] = {};
+  uint64_t sigRestorer[65] = {}; // SA_RESTORER：libc 提供的 rt_sigreturn 跳板
   uint64_t sigSaMask[65] = {};   // sa_mask（内核 sigset：8 字节）
   uint64_t sigBlocked = 0;       // bit(sig-1) = 当前被阻塞
   uint64_t sigPending = 0;       // bit(sig-1) = 待处理
@@ -821,8 +822,9 @@ static bool deliverSignal(Sim &s, int sig) {
   }
 
   // 进入 handler 的寄存器：a0 = signo；SA_SIGINFO 时 a1 = &siginfo,
-  // a2 = &ucontext；ra = restorer（模拟内核放置的返回地址）。
-  s.r[16] = kSigRestorer;
+  // a2 = &ucontext；ra = restorer（SA_RESTORER 时用 libc 传下来的 sa_restorer；
+  // 没装 restorer 时退回 rmsim 的固定 trampoline）。
+  s.r[16] = s.sigRestorer[sig] ? s.sigRestorer[sig] : kSigRestorer;
   s.r[18] = sp;
   s.r[21] = static_cast<uint64_t>(sig);
   if (flags & 0x4u /* SA_SIGINFO */) {
@@ -1627,8 +1629,9 @@ static bool execute(Sim &s) {
             s.r[21] = static_cast<uint64_t>(-38);  // -ENOSYS（REQUEUE 等不支持）
           }
         } else if (nr == 134) {  // rt_sigaction(sig, act, oldact, sigsetsize)
-          // 内核 struct k_sigaction（arch/rm 没有 SA_RESTORER）：
-          //   handler@0, flags@8, mask@16（8 字节）, unused@24；共 32 字节。
+          // 内核 struct k_sigaction（arch/rm 定义了 SA_RESTORER，同 aarch64/
+          // x86-64/powerpc/s390x 的布局）：
+          //   handler@0, flags@8, restorer@16, mask@24（8 字节）；共 32 字节。
           const int sig = static_cast<int>(s.r[21]);
           const uint64_t act = s.r[22], oldact = s.r[23];
           const uint64_t setsize = s.r[24];
@@ -1643,13 +1646,15 @@ static bool execute(Sim &s) {
               std::memset(o, 0, 32);
               std::memcpy(o + 0, &s.sigHandler[sig], 8);
               std::memcpy(o + 8, &s.sigFlags[sig], 8);
-              std::memcpy(o + 16, &s.sigSaMask[sig], 8);
+              std::memcpy(o + 16, &s.sigRestorer[sig], 8);
+              std::memcpy(o + 24, &s.sigSaMask[sig], 8);
             }
             if (act) {
               const char *a = reinterpret_cast<const char *>(s.mem.data() + act);
               std::memcpy(&s.sigHandler[sig], a + 0, 8);
               std::memcpy(&s.sigFlags[sig], a + 8, 8);
-              std::memcpy(&s.sigSaMask[sig], a + 16, 8);
+              std::memcpy(&s.sigRestorer[sig], a + 16, 8);
+              std::memcpy(&s.sigSaMask[sig], a + 24, 8);
             }
             s.r[21] = 0;
           }
@@ -2346,10 +2351,46 @@ static uint64_t buildStack(Sim &s, const std::vector<std::string> &args,
     std::memcpy(s.mem.data() + p, a.c_str(), need);
     addrs.push_back(p);
   }
+  // AT_RANDOM 的 16 字节（固定种子 → 模拟可重复；__stack_chk_guard 用）。
+  p = (p - 16) & ~uint64_t(15);
+  if (p < 0x1000) return 0;
+  const uint64_t randomAddr = p;
+  {
+    uint64_t x = 0x9E3779B97F4A7C15ull ^ static_cast<uint64_t>(av.size() * 0x100000001B3ull);
+    for (int i = 0; i < 2; i++) {
+      x ^= x >> 12;
+      x ^= x << 25;
+      x ^= x >> 27;
+      std::memcpy(s.mem.data() + p + 8 * i, &x, 8);
+    }
+  }
   p &= ~uint64_t(15);
   const uint64_t n = av.size();
-  // argc + argv[] + NULL + envp NULL + auxv(7 对 = 14 words)
-  p -= (n + 3) * 8 + 14 * 8;
+  // auxv：按 Linux 惯例提供（musl 的 __init_libc 读 AT_PAGESZ/AT_RANDOM/
+  // AT_UID…/AT_SECURE/AT_HWCAP/AT_EXECFN；glibc 也依赖 AT_RANDOM 等）。
+  const struct { uint64_t k, v; } auxv[] = {
+      {3, aux.phdr},           // AT_PHDR
+      {4, aux.phent},          // AT_PHENT
+      {5, aux.phnum},          // AT_PHNUM
+      {6, 4096},               // AT_PAGESZ
+      {7, aux.base},           // AT_BASE（动态解释器基址；静态程序为 0）
+      {9, aux.entry},          // AT_ENTRY（主程序入口）
+      {11, 0},                 // AT_UID
+      {12, 0},                 // AT_EUID
+      {13, 0},                 // AT_GID
+      {14, 0},                 // AT_EGID
+      {16, 0},                 // AT_HWCAP（无扩展位）
+      {17, 100},               // AT_CLKTCK
+      {23, 0},                 // AT_SECURE
+      {25, randomAddr},        // AT_RANDOM
+      {31, addrs[0]},          // AT_EXECFN
+      {0, 0},                  // AT_NULL
+  };
+  const size_t naux = sizeof(auxv) / sizeof(auxv[0]);
+  // argc + argv[] + NULL + envp NULL + auxv；整体 16 字节对齐 → 入口 sp 16 对齐。
+  uint64_t total = (n + 3) * 8 + naux * 16;
+  total = (total + 15) & ~uint64_t(15);
+  p -= total;
   if (p < 0x1000) return 0;
   const uint64_t sp = p;
   auto wr64 = [&](uint64_t off, uint64_t v) {
@@ -2359,22 +2400,10 @@ static uint64_t buildStack(Sim &s, const std::vector<std::string> &args,
   for (size_t i = 0; i < n; i++) wr64((i + 1) * 8, addrs[i]);
   wr64((n + 1) * 8, 0);  // argv NULL
   wr64((n + 2) * 8, 0);  // envp NULL
-  // auxv：musl 的 __init_libc 从 envp 之后读它来拿 AT_PAGESZ（libc.page_size）。
-  // 缺了它 page_size=0，mallocng 的 mmap 长度算成 0 → EINVAL → malloc 全失败。
-  wr64((n + 3) * 8, 3);   // AT_PHDR
-  wr64((n + 4) * 8, aux.phdr);
-  wr64((n + 5) * 8, 4);   // AT_PHENT
-  wr64((n + 6) * 8, aux.phent);
-  wr64((n + 7) * 8, 5);   // AT_PHNUM
-  wr64((n + 8) * 8, aux.phnum);
-  wr64((n + 9) * 8, 6);   // AT_PAGESZ
-  wr64((n + 10) * 8, 4096);
-  wr64((n + 11) * 8, 7);  // AT_BASE（动态解释器基址；静态程序为 0）
-  wr64((n + 12) * 8, aux.base);
-  wr64((n + 13) * 8, 9);  // AT_ENTRY（主程序入口）
-  wr64((n + 14) * 8, aux.entry);
-  wr64((n + 15) * 8, 0);  // AT_NULL
-  wr64((n + 16) * 8, 0);
+  for (size_t i = 0; i < naux; i++) {
+    wr64((n + 3) * 8 + i * 16 + 0, auxv[i].k);
+    wr64((n + 3) * 8 + i * 16 + 8, auxv[i].v);
+  }
   return sp;
 }
 

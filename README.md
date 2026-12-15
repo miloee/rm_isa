@@ -65,7 +65,8 @@ cd RM-Tools/sim && g++ -O2 -std=c++17 -o rmsim sim.cpp
 | `RM-ISA-Manual.adoc` | 标量卷：编程模型、编码、指令分类、ABI、扩展路线 |
 | `RM-Encoding-Table.adoc` | 完整编码表，逐条含语义与示例编码 |
 | `RM-Test-Vectors.csv` | 编码测试向量（416 条） |
-| `docs/RM-ABI-v1.md` | **ABI 规范**：寄存器角色、调用约定、syscall、信号帧、TLS |
+| `docs/RM-ABI-v1.md` | **ABI 规范**：寄存器角色、调用约定、syscall、信号帧、TLS、线程 |
+| `docs/RM-ABI-对比评审.md` | **ABI 对比评审**：与 RISC-V / AArch64 / x86-64 / POWER+s390x / LoongArch 逐项对比与问题清单 |
 | `llvm-target/RM-mc/` | LLVM 后端（TableGen + CodeGen + MC + lld 移植 + clang 集成） |
 | `RM-Tools/sim/` | C++ 功能模拟器 `rmsim`（推荐） |
 | `RM-Tools/asm.mjs`, `iss.cjs` | JS 汇编器与 ISS（作为参考实现/oracle） |

@@ -14,7 +14,8 @@
 //
 //   * 指针/长整型 64 位，LP64 布局；
 //   * 只有一套寄存器类，所以 GCCRegNames 就是 r0..r63；
-//   * MaxAtomicInlineWidth = 64（ISA 有 amo*.d，但没有 CAS/LR-SC）。
+//   * MaxAtomicInlineWidth = 64（ISA 有 amo*.w/.d 与 cas.w/cas.d，没有 LR/SC；
+//     编译器侧目前只把 i64 atomicrmw 选到 AMO，cmpxchg 尚未下沉）。
 //
 //===----------------------------------------------------------------------===//
 

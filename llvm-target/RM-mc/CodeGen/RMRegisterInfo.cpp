@@ -42,7 +42,8 @@ BitVector RMRegisterInfo::getReservedRegs(const MachineFunction &MF) const {
   // 不保存：跨调用、跨 syscall、跨信号都必须保持不变，所以没进 CSR_RM
   // （否则每个函数都会白存一次），也不在调用指令的 Defs 里。
   Reserved.set(RM::R17);  // tp
-  // r63 作为"编译器零寄存器"：由 emitPrologue 在入口清零，之后只读。
+  // r63 作为"编译器零寄存器"：进程入口（crt/内核/模拟器复位）保证为 0，之后只读
+  // （emitPrologue 不再清零；见 docs/RM-ABI-v1.md §2）。
   // RM 的 r0 不是硬连零，但编译器可以自己保留一个恒为零的寄存器，
   // 让 li rd, small 变成一条 addi rd, r63, imm（而不是 lu12i+addi 两条）。
   Reserved.set(RM::R63);

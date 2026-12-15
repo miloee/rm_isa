@@ -15,7 +15,8 @@ implemented as a software convention on an otherwise general-purpose register.
    `_start` (or whatever the platform's entry point is) must clear r63 before
    transferring control to any compiled function. If a bootloader or hand-written
    entry sequence cannot guarantee this, it must explicitly execute
-   `addi r63, r0, 0` (or equivalent) before calling compiled code.
+   `lu12i r63, 0` (or equivalent) before calling compiled code. Note: `r0` is **not** a zero
+   register — `addi r63, r0, 0` would copy r0, not clear r63.
 
 2. **All publicly visible functions may assume `r63 == 0` on entry.** Compiler-generated
    code treats r63 as read-only: it never writes r63, and uses it wherever a zero

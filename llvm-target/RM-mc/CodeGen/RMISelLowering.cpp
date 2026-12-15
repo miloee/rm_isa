@@ -129,9 +129,10 @@ RMTargetLowering::RMTargetLowering(const TargetMachine &TM,
   // 表项少于 8 个时比较链几乎总是更便宜。
   setMinimumJumpTableEntries(8);
 
-  // C11 atomics：ISA 有 AMO/fence，但当前选择走"IR 级展开成 libatomic 调用"
-  // 的路线（见 RMISelLowering.h），因此这里声明支持 64 位以内的原子访问，
-  // 由 AtomicExpand pass 把它们变成 __atomic_* 调用。
+  // C11 atomics：ISA 有 AMO（amo*.w/.d）、cas.w/cas.d 与 fence，没有 LR/SC。
+  // 现状：i64 atomicrmw 在选择器里直接用 AMO_D；i32 atomicrmw 与 cmpxchg 仍由
+  // AtomicExpand 按 NotAtomic 展开（单核正确、多核不安全）。见
+  // docs/RM-ABI-对比评审.md §原子性。
   setMaxAtomicSizeInBitsSupported(64);
   setMinCmpXchgSizeInBits(32);
 

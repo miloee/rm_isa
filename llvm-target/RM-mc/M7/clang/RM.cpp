@@ -58,8 +58,11 @@ void RMTargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("__rm_fdiv");
   Builder.defineMacro("__rm_fsqrt");
 
-  // 有 amo*.d，但没有 CAS/LR-SC：只声明 64 位原子读改写的可用性，
-  // 不定义 __GCC_HAVE_SYNC_COMPARE_AND_SWAP_*（那会让 libstdc++ 以为有 CAS）。
+  // ISA 有 amo*.w/.d 与 cas.w/cas.d（静态 CAS），没有 LR/SC。
+  // 后端目前只为 i64 atomicrmw 生成 AMO_D；i32 atomicrmw 与 cmpxchg 仍按
+  // NotAtomic 展开，所以暂不定义 __GCC_HAVE_SYNC_COMPARE_AND_SWAP_*（等后端
+  // 实现 CAS/cmpxchg 选择后再加）。musl 的 a_cas 用内联汇编 cas.w/cas.d，
+  // 不依赖这个宏。
   Builder.defineMacro("__rm_atomic");
 
   // 小代码模型（与 llc 的默认 code model 一致）。

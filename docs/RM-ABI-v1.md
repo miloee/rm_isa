@@ -62,14 +62,38 @@ callee-saved 合计 **16 个**（r8–r14、r19、r29–r36）+ sp。
 
 | 项 | 约定 |
 |---|---|
-| 前 8 个标量参数 | r21…r28，整数/指针/f16/f32/f64 共用 |
+| 前 8 个标量参数 | r21…r28，整数/指针/f16/f32/f64 共用；f16/bf16/f32/f64 放 GPR 低位（高 bits 未定义） |
 | 第 9 个起 | 调用者栈，`sp+0, sp+8, …`，每槽 8 字节、8 字节对齐 |
-| 返回值 | r21；第二返回值 r22；结构体按标量拆分依次放入 |
-| i32 形态 | 寄存器里恒为符号扩展（高 32 位 = bit31），调用者负责 |
+| 窄整数 | i8/i16 按源码类型扩展；**i32 在寄存器里恒为符号扩展**（高 32 位 = bit31，调用者负责） |
+| `__int128` | 占连续 2 个参数寄存器（低 64 位在低号寄存器）；返回 r21(低)/r22(高) |
+| 返回值 | r21；第二返回值 r22 |
+| 聚合（结构体/联合体） | **按引用传**（`byval` 指针占 1 个参数寄存器）；结构体返回走隐藏 sret 指针（占 r21）——现状按 s390x 风格，见下 |
+| varargs | 实参走 r21…r28 + 寄存器保存区；`va_list` 是**单个指针**（指向下一个参数；保存区之后接栈溢出区） |
 | 栈方向 | 向下增长 |
-| 栈对齐 | **8 字节**（保持现状，不引入 16 字节要求） |
+| 栈对齐 | **16 字节**（进程入口与每次调用边界；叶函数也保持 16） |
 | 帧指针 | 无（省略） |
 | red zone | 无：叶函数也不得在 sp 之下写数据 |
+
+说明（与实现一致；与 RV/ARM/x86-64/POWER/s390x/LoongArch 的对照见
+[`RM-ABI-对比评审.md`](RM-ABI-对比评审.md) §3）：
+
+* **聚合按引用**：clang 侧没有 RM 的 ABIInfo，走默认 ABIInfo——**所有**结构体/联合体（哪怕
+  8/16 字节）以 `byval` 指针传（占 1 个参数寄存器），返回结构体以 sret 隐藏指针返回（占 r21）。
+  这是 **s390x 风格**。本文早先写过"结构体按标量拆分依次放入"（RISC-V/AArch64/x86-64/
+  LoongArch 风格，≤16B 放 2 个寄存器），**与实现不符**。两条路线都可行，需要定案：
+  * 路线 A（推荐，对齐多数派）：≤16 字节聚合放 2 个参数寄存器 / 返回 r21+r22，>16 字节按引用；
+  * 路线 B：保持现状（全按引用），把本节改成明确的 s390 风格描述。
+  定案前，手写汇编调用 C 函数传聚合必须按**指针**传；sret 隐藏指针占 r21，其余参数顺延。
+* **varargs / `va_list`**：实参（含变参）照常走 r21…r28，被调用者在序言把参数寄存器溢出到
+  寄存器保存区；`va_list` 是**单个指针**（`__builtin_va_list` 在 clang 是
+  `VoidPtrBuiltinVaList`），指向"下一个参数"：保存区内按序，之后接栈上溢出区。与 **ARM32
+  AAPCS** 同构；因为 FP 也在 GPR 里，不需要独立的 FP 保存区/偏移字段（RISC-V/AArch64/
+  LoongArch/x86-64/POWER/s390x 的 va_list 都是多字段结构）。变参默认提升按 C 标准
+  （`float` → `double` 等）。
+* **`__int128`**：实测 r21=低、r22=高；第二参数 r23/r24；返回 r21/r22（与 RV/x86-64/
+  POWER/LoongArch 一致）。16 字节对齐（DataLayout `i128:128`），依赖栈 16 字节对齐。
+* **对齐**：`long`/指针 8 字节，`__int128` 16 字节；`max_align_t` = 16
+  （`SuitableAlign=128`）。
 
 ## 4. syscall 契约
 
@@ -79,13 +103,12 @@ callee-saved 合计 **16 个**（r8–r14、r19、r29–r36）+ sp。
 |---|---|
 | 系统调用号 | **r28** |
 | 参数 | **r21–r26**（最多 6 个，更多走指针） |
-| 返回 | **r21**；第二返回值 r22 |
-| 错误 | r21 为负数 = `-errno` |
-| 编号空间 | 沿用 Linux RISC-V 编号（write=64、exit=93、read=63、openat=56、close=57、lseek=62、brk=214…） |
+| 返回 | **r21**（64 位）；错误时 r21 = `-errno`（-4095…-1）；**不设第二返回值** |
+| 编号空间 | 沿用 Linux asm-generic 编号（同 RISC-V/AArch64/LoongArch：write=64、exit=93、read=63、openat=56、close=57、lseek=62、brk=214…） |
 
 ### 内核的保留义务
 
-> **syscall 返回时，除 r21（及 r22）之外的所有寄存器必须与进入时相同。**
+> **syscall 返回时，除 r21 之外的所有寄存器必须与进入时相同**（含 r22、r27/r28、tp、sp、r63）。
 
 这包括全部 callee-saved、sp、tp、r63。内核内部用哪些 scratch 是内核自己存栈
 的事，与用户态无关。
@@ -93,25 +116,28 @@ callee-saved 合计 **16 个**（r8–r14、r19、r29–r36）+ sp。
 这条契约让用户态的 syscall 包装只需要声明 `r21` 被破坏，不必在每次 syscall
 前把活值落栈。musl 的 `arch/rm/syscall_arch.h` 就是按这个假设写的。
 
+对照：RISC-V（a0）、AArch64（x0）、LoongArch（a0）、s390x（r2）同样只改写返回寄存器；
+x86-64 额外破坏 rcx/r11（`syscall` 指令），POWER 破坏 r0/r4–r12 与 cr0。RM 属于"保留全部"
+这一档，对用户态最友好。早期 `docs/RM-ABI-syscall.md`（v0）写的"除 r16/r18 外全破坏"
+描述的是 **libc 包装函数**（按 CC_RM 是调用破坏），不是内核契约；已在该文标注被本节取代。
+
 ## 5. 信号与 ucontext
 
-统一寄存器文件让上下文非常简单——**FP 寄存器就是 GPR**，所以只有一组 64 个
-64 位字：
+统一寄存器文件让上下文非常简单——**FP 寄存器就是 GPR**，没有独立的 FP/SIMD 状态，
+也没有标志寄存器（条件位就在 r0–r15 的 bit0 里），所以只需要一组 64 个 64 位字加 PC：
 
 ```c
-typedef struct {
-    uint64_t gregs[64];   /* r0..r63，含 sp/ra/tp/r63 */
-    uint64_t pc;          /* 被打断的 PC */
-    uint64_t flags;       /* 将来扩展用，必须可判版本 */
-} rm_mcontext_t;
-
-typedef struct {
-    rm_mcontext_t mcontext;
-    sigset_t      sigmask;
-} rm_ucontext_t;
+typedef struct mcontext_t {
+    unsigned long __gregs[64];  /* r0..r63（含 ra=r16 / tp=r17 / sp=r18 / r63） */
+    unsigned long __pc;         /* 被打断的 PC */
+} mcontext_t;
 ```
 
-`sigreturn` 走 `rt_sigreturn` syscall，内核从该帧恢复全部 64 个 GPR + pc。
+`ucontext_t` 的字段顺序沿用 Linux RISC-V：`uc_flags, uc_link, uc_stack, uc_sigmask
+（128 字节，内核只写前 8 字节）, uc_mcontext`。**完整布局以 §8.3 与
+`arch/rm/bits/signal.h` 为准**（此前本节另有一份 `rm_mcontext_t{gregs[64]; pc; flags;}`
+草案，与实现冲突，已删除）。`rt_sigreturn`(139) 从 `sp` 指向的 ucontext 恢复全部
+64 个 GPR、pc 与信号掩码。
 
 ## 6. TLS
 
@@ -121,6 +147,9 @@ typedef struct {
   `{DTPMOD64, DTPREL64}` 槽对，`R_RM_TLS_GD_PCREL`）。
 - 编译器侧 TLS lowering 与链接器重定位已实现（M8/M9 验收覆盖静态、动态可执行、
   共享库三种场景，含共享库的 initial-exec）。
+- 布局是 **ELF TLS Variant 2**（TLS 块在 `tp` 下方、`TP_ADJ(p) = p`）：同 x86-64/s390x；
+  RISC-V/AArch64/POWER/LoongArch 是 Variant 1（TLS 在 tp 上方）。`TPOFF_K = 0`、
+  `DTP_OFFSET = 0`（无偏移魔术；RISC-V 是 0x800，POWER 是 0x8000 / -0x7000）。
 
 ## 7. ELF 标记
 
@@ -133,9 +162,22 @@ typedef struct {
 | 9 | 是否使用硬件浮点（统一寄存器文件下恒为 1） |
 | 10–31 | 保留，必须为 0 |
 
-实现状态：**尚未写入** `e_flags`，等内核侧需要区分时再加。
+实现状态：**尚未写入** `e_flags`（当前所有产物 `e_flags = 0`）。**在写入之前，约定
+`e_flags == 0` 即 ABI v1**，v2 起必须非 0；或者干脆现在就写 1。另：
+
+- `e_machine = EM_RM = 0x4D52`（'RM'）是自定义值，不在 IANA 官方已分配表里。ELF 规范把
+  `0x8000+` 留给处理器特定用途（如 Alpha 0x9026）；**建议**改用 `0x8000+` 区间，或公开前
+  向 IANA 登记，避免将来与官方分配撞车。
+- **无 vDSO**：不提供 `AT_SYSINFO_EHDR`；时间/时钟类 syscall 直接走 `ecall`。
+- 进程入口：`sp` 16 字节对齐，`sp → argc, argv[], NULL, envp[] NULL, auxv[]`（同 Linux）。
+  内核至少应提供 auxv：AT_PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY、AT_UID/EUID/GID/EGID、
+  AT_HWCAP(0，无扩展位)、AT_CLKTCK(100)、AT_SECURE(0)、AT_RANDOM(16 字节)、AT_EXECFN、
+  AT_NULL。rmsim 已按此提供（`AT_RANDOM` 供 `__stack_chk_guard`）。
 
 ## 8. 与 RISC-V / AArch64 的差异摘要
+
+> 六家（RISC-V / AArch64 / x86-64 / POWER / s390x / LoongArch）完整对比见
+> [RM-ABI-对比评审.md](RM-ABI-对比评审.md)。
 
 | 项 | RM | RISC-V | AArch64 |
 |---|---|---|---|
@@ -237,23 +279,32 @@ sp + 688    siginfo_t（128 字节；si_signo@0、si_errno@4、si_code@8、si_pi
 sp + 816    帧尾（816 = 51×16，`sp` 16 字节对齐）
 ```
 
-### `rt_sigaction` 的内核结构（`arch/rm` 没有 `SA_RESTORER`）
+### `rt_sigaction` 的内核结构（`arch/rm` 定义了 `SA_RESTORER`）
+
+`arch/rm/bits/signal.h` 定义 **`SA_RESTORER 0x04000000`**（与 aarch64/arm/x86-64/powerpc/
+s390x 一致）。RM 没有 vDSO，不能像 riscv64/loongarch64 那样由内核 vDSO 提供
+`__kernel_rt_sigreturn`；改为由 libc 通过 `sa_restorer` 提供，内核把 `sa_restorer` 写进
+handler 的 `ra`。musl 的 `src/signal/rm/restore.s` 提供 `__restore`/`__restore_rt`
+（`li r28,139; ecall`）。
 
 ```c
 struct k_sigaction {          /* 32 字节；sigsetsize = 8 */
     void (*handler)(int);     /* +0 */
     unsigned long flags;      /* +8 */
-    unsigned mask[2];         /* +16：内核 sigset，8 字节 */
-    void *unused;             /* +24 */
+    void (*restorer)(void);   /* +16：libc 的 rt_sigreturn 跳板（SA_RESTORER） */
+    unsigned mask[2];         /* +24：内核 sigset，8 字节 */
 };
 ```
+
+> 旧版本（无 `SA_RESTORER`）布局是 `handler@0, flags@8, mask@16, unused@24`；rmsim 已同步为
+> 带 restorer 的布局，并在投递时优先用 `sa_restorer`（为 0 时退回固定跳板 `0xFFF000`）。
 
 ### 进入 handler 时的寄存器
 
 | 项 | 值 |
 |---|---|
 | `pc` | `handler` |
-| `ra`（r16） | restorer（真实内核放 `rt_sigreturn` 跳板；rmsim 用固定 trampoline `0xFFF000`：`lu12i r28,0; addi r28,r28,139; ecall`） |
+| `ra`（r16） | `sa_restorer`（musl 的 `__restore_rt`：`li r28,139; ecall`）；未设置时 rmsim 回退到固定跳板 `0xFFF000` |
 | `sp`（r18） | 信号帧首（`ucontext_t`） |
 | `a0`（r21） | `signo` |
 | `a1`（r22） | `SA_SIGINFO` 时 = `&siginfo`，否则 0 |
@@ -284,8 +335,9 @@ struct k_sigaction {          /* 32 字节；sigsetsize = 8 */
 
 `tp = r17` 是**每线程**的：线程切换时保存/恢复 64 个 GPR（含 tp、sp、ra）与 PC。
 
-- `clone(220)`：参数 `(flags, stack, ptid, tls, ctid)`（与 RISC-V / x86-64 的
-  clone 参数顺序一致）。
+- `clone(220)`：参数 `(flags, stack, ptid, tls, ctid)`（与 **RISC-V / AArch64** 一致；
+  x86-64 和 LoongArch 是 `(flags, stack, ptid, ctid, tls)`，POWER/s390x 更特殊）。
+  新代码建议用 `clone3`(435)（结构体传参，不依赖寄存器顺序；rmsim 尚未实现）。
   * 支持 `CLONE_VM|CLONE_THREAD`（musl 的 `pthread_create` 用
     `CLONE_VM|CLONE_FS|CLONE_FILES|CLONE_SIGHAND|CLONE_THREAD|CLONE_SYSVSEM|CLONE_SETTLS|CLONE_PARENT_SETTID|CLONE_CHILD_CLEARTID|CLONE_DETACHED`）；
   * 子线程：复制父线程寄存器，`sp = stack`，`CLONE_SETTLS` 时 `tp = tls`，
@@ -305,9 +357,29 @@ struct k_sigaction {          /* 32 字节；sigsetsize = 8 */
   别的线程时记为它的 pending 信号，等它被调度时在它的上下文里投递。
 - 调度：协作式 + 抢占点——每 4096 条指令、`sched_yield`、阻塞或退出时切到下一个
   可运行线程（round-robin）；全阻塞时视为结束（无阻塞等待）。
-- **限制**（rmsim）：信号处理函数表与掩码仍是进程级（未做每线程掩码）；
-  robust futex 清理（`set_robust_list`）未实现；`futex` 超时不生效（无时钟）；
+- **限制**（rmsim）：信号处理函数表与掩码仍是进程级（POSIX 语义上掩码应按线程，
+  见 §8.5）；robust futex 清理（`set_robust_list`）未实现；`futex` 超时不生效（无时钟）；
   不支持 `fork`/`execve`。
+- **原子性/内存模型**（与线程相关）：ISA 有 `amo*.w/.d` + `cas.w/cas.d` + `fence`
+  （无 LR/SC）。musl 的 `a_cas`/`a_cas_p` 用 `cas.w/cas.d`（`arch/rm/atomic_arch.h`）；
+  但**编译器**目前只把 i64 atomicrmw 下沉到 AMO，i32 atomicrmw 与全部 cmpxchg 仍按 NotAtomic
+  展开（单核可跑、多核不安全）。完整分析与修复建议见
+  [RM-ABI-对比评审.md](RM-ABI-对比评审.md) §10。
+
+## 8.5 与其它架构的关系（摘要）
+
+完整六家对比（RISC-V / AArch64 / x86-64 / POWER / s390x / LoongArch，含寄存器角色、调用
+约定、syscall、信号、TLS、动态链接、重定位、ELF、线程、原子性）见
+[`RM-ABI-对比评审.md`](RM-ABI-对比评审.md)。要点：
+
+* 与 **RISC-V/AArch64/LoongArch** 最接近：8 参数寄存器、r21 返回、asm-generic 编号、
+  信号帧/mcontext 结构、"syscall 只改写返回寄存器"的契约、16 字节栈对齐（本轮修正后）。
+* 与其他家的有意差异：聚合传参目前是 **s390x 风格**（全按引用）；varargs/`va_list` 是
+  **ARM32 风格**（单指针）；TLS 是 **x86-64/s390x 的 Variant 2**；`long double` 是
+  **ARM32 风格 64 位**（其余六家 ≥80 位）；无 vDSO（六家都有）。
+* 统一寄存器文件让信号帧（816 B；RV ~2 KB、AArch64 ~9 KB）和 varargs 显著更简单。
+* 主要待补：编译器 CAS/i32 原子、ABI 版本 `e_flags` / `EM_RM`、聚合传参定案、
+  auxv/内存模型入文档。
 
 ## 9. 待办
 
@@ -316,8 +388,22 @@ struct k_sigaction {          /* 32 字节；sigsetsize = 8 */
    对运行时分配 TLS 偏移的 DSO 不成立）。
 3. 信号投递的内核实现（用户态布局与 rmsim 模拟已就绪，见 §8.3；内核侧未实现）。
 4. 线程的内核实现（rmsim 已模拟 clone/futex/调度，见 §8.4；内核侧未实现）。
+5. 结构体/聚合传参定案（路线 A：≤16B 进寄存器；路线 B：保持 s390 风格并文档化，见 §3）。
+6. 补写 ABI：内存模型/原子、auxv 必备集与 HWCAP、无 vDSO/无 `_GLOBAL_OFFSET_TABLE_`、
+   重定位多指令修补语义（大部分已在 §3/§7/§8.4 补，见评审文档）。
+7. `e_flags` 写 ABI 版本（或明示 `0 = v1`）；`EM_RM` 改 `0x8000+` 或登记。
+8. 编译器原子：i32 atomicrmw → `amo*.w`、cmpxchg → `cas.w/cas.d`，再定义
+   `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4/8`（评审文档 §10）。
+9. 线程级信号掩码；`clone3`、robust futex（`set_robust_list`）。
 
 ## 10. 变更记录
+
+- 2026-12-15：**ABI 对比评审**（[`RM-ABI-对比评审.md`](RM-ABI-对比评审.md)：与 RISC-V/
+  AArch64/x86-64/POWER+s390x/LoongArch 逐项对比）。据此修正：栈对齐 8→**16**（含叶函数
+  transient，`RMFrameLowering`）、rmsim 入口栈恒 16 对齐 + 补齐 auxv、**定义
+  `SA_RESTORER`**（`k_sigaction` 改为 handler/flags/restorer/mask，`ra = sa_restorer`）、
+  musl `a_cas` 改用硬件 `cas.w`/`cas.d`、文档一致性修正（§3 聚合/varargs/i128、
+  §4 syscall 破坏集、§5 ucontext 单一定义、§8.4 clone 顺序、§7 e_flags/EM_RM/auxv）。
 
 - 2026-12-14：`long double` 从 128 位改为 64 位；明确不支持严格浮点
   （`HasStrictFP = false`）。这样 musl 的 printf/malloc 等不依赖软浮点 f128，

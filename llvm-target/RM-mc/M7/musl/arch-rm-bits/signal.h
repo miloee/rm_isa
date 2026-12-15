@@ -68,6 +68,11 @@ typedef struct __ucontext
 #define SA_RESTART   0x10000000
 #define SA_NODEFER   0x40000000
 #define SA_RESETHAND 0x80000000
+/* 与 aarch64/arm/x86-64/powerpc/s390x 一致：libc 通过 sa_restorer 提供
+ * rt_sigreturn 跳板（musl 的 __restore/__restore_rt 在 src/signal/rm/restore.s），
+ * 内核在投递时把 sa_restorer 写进 ra。RM 没有 vDSO，所以不像 riscv64/
+ * loongarch64 那样由内核 vDSO 提供 __kernel_rt_sigreturn。 */
+#define SA_RESTORER  0x04000000
 
 #endif
 

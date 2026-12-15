@@ -12,8 +12,12 @@ class RMFrameLowering : public TargetFrameLowering {
 
 public:
   explicit RMFrameLowering(const RMSubtarget &Subtarget)
-      : TargetFrameLowering(StackGrowsDown, /*StackAlignment=*/Align(8),
-                            /*LocalAreaOffset=*/0),
+      // ABI v1：sp 在过程入口 16 字节对齐（与 DataLayout 的 S128、RISC-V/
+      // AArch64/x86-64/POWER/LoongArch 一致；s390x 是 8）。叶函数也必须保持
+      // （TransientStackAlignment），否则 sp 会掉到 1/2/4 字节对齐。
+      : TargetFrameLowering(StackGrowsDown, /*StackAlignment=*/Align(16),
+                            /*LocalAreaOffset=*/0,
+                            /*TransientStackAlignment=*/Align(16)),
         STI(Subtarget) {}
 
   void processFunctionBeforeFrameFinalized(MachineFunction &MF,
