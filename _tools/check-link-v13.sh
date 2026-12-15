@@ -4,7 +4,7 @@
 #   llvm-mc / llc  -> RM ELF objects (e_machine = EM_RM) -> ld.lld -> prog.elf
 #
 # Verified:
-#   * e_machine = EM_RM (0x4D52), ELF64 little-endian, ET_EXEC, entry = _start
+#   * e_machine = EM_RM (0xCD52), e_flags = 0x301, ELF64 little-endian, ET_EXEC, entry = _start
 #   * executable PT_LOAD program headers cover the entry point
 #   * no .rela.* sections remain (all relocations resolved)
 #   * the linker patched every auipc + addi (PC-relative, 8 bytes) address

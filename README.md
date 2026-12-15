@@ -87,7 +87,7 @@ cd RM-Tools/sim && g++ -O2 -std=c++17 -o rmsim sim.cpp
 ## 验收
 
 ```bash
-bash _tools/accept-all.sh --full   # 22 项全量验收
+bash _tools/accept-all.sh --full   # 24 项全量验收
 ```
 
 嵌入式基准（需先跑 `_tools/bench-fetch-*.sh` 拉取源码）：
@@ -108,6 +108,9 @@ bash _tools/m5-embench-llc.sh      # 16/16
 - **成对访存。** 相邻的 `ld`/`sd` 折叠成 `ldp`/`stp`。
 - **软件零寄存器。** `r63` 由进程入口清零、编译代码只读；没有硬件零寄存器，
   这条不变量由 ABI 明确规定各方的义务（见 `docs/RM-ABI-v1.md` 第 2 节）。
+- **ABI 标记。** ELF `e_machine = EM_RM = 0xCD52`（0x8000+ 处理器特定区 + `'RM'`），
+  `e_flags = 0x301`（ABI v1 | 入口 r63=0 | 硬件浮点，lld 写入；`.o` 暂为 0）；
+  `e_flags == 0` 的旧产物按 v0。`_start` 执行 `lu12i r63, 0`。
 
 ## 已知缺口
 
@@ -116,16 +119,20 @@ bash _tools/m5-embench-llc.sh      # 16/16
   128B，`mcontext_t` = 64 GPR + PC）已定（ABI §8.3），**rmsim 已实现用户态投递**
   （`rt_sigaction`/`rt_sigprocmask`/`rt_sigreturn` + `kill`/`tkill`/`tgkill`，
   `_tools/m10-signal.sh` 验收）；没有内核构造信号帧。
-- **原子**：32/64 位 `atomicrmw` 已下沉到 `amo*.w/.d`、32/64 位 `cmpxchg` 到
-  `cas.w/cas.d`（`_tools/m12-abi.sh` 验收；clang 定义 `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4/8`）；
-  8/16 位原子、不支持的 RMW 操作、以及 RMW/CAS 的 `seq_cst`/`acq_rel` 自动 `fence`
-  排序仍是缺口；ABI 还没有内存模型章节（见 `docs/RM-ABI-对比评审.md` §10）。
+- **原子**：全宽度真原子——32/64 位 `atomicrmw` → `amo*.w/.d`、`cmpxchg` → `cas.w/cas.d`；
+  8/16 位 `cmpxchg` → 对齐 32 位 CAS 循环（`cas.w`，不破坏同字邻字节）、8/16 位 `atomicrmw`
+  → 带掩码 `amo*.w` 或 CAS 循环；`Sub`/`Nand`/`FAdd` 等 → `cmpxchg` 循环；原子 load/store
+  按 ordering 在前后插 `fence`（release 前 / acquire 后 / `acq_rel`·`seq_cst` 两者；
+  `monotonic`/`relaxed` 不插）；clang 定义 `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1/2/4/8`
+  （`_tools/m12-abi.sh`、`_tools/m13-abi2.sh` 验收）。内存模型见 `docs/RM-ABI-v1.md` §8.5。
+  残留（非阻塞）：`seq_cst` 用前后全屏障（保守、略慢）；子字 RMW 走 CAS 循环。
 - **结构体/聚合 ABI**：≤16 字节走 2 个寄存器（返回 r21/r22）、>16 字节按引用 + sret
   （与 RISC-V/AArch64/x86-64/LoongArch 一致；原先是 s390x 式全按引用）。
-- **线程的内核侧**未实现：rmsim 已实现 `clone`/`futex`/协作式调度，pthread
-  （create/join、mutex、condvar、barrier、detached、pthread_once）可用
-  （`_tools/m11-pthread.sh` 验收）；限制：信号掩码仍是进程级、无 `fork`/`exec`、
-  futex 超时不生效（见 ABI §8.4）。
+- **线程的内核侧**未实现：rmsim 已实现 `clone`/`clone3`/`futex`/协作式调度/每线程信号掩码/
+  虚拟时钟 + futex 超时/robust list，pthread（create/join、mutex、condvar、barrier、detached、
+  pthread_once、robust mutex）可用（`_tools/m11-pthread.sh`、`_tools/m14-rmsim.sh` 验收）；
+  限制：无 `fork`/`execve`/`wait4`（多进程模型）、`mprotect`/`munmap` 为空实现（无页保护）、
+  无 vDSO（见 ABI §8.4）。
 - 动态库里的 **local-exec** 不适用（DSO 的 TLS 偏移由 ldso 在加载时分配）；
   可执行文件/静态链接可用 local-exec；DSO 里请用 global-dynamic 或 initial-exec。
 - 向量/矩阵扩展只在编码空间预留（逃逸区 `0x78`–`0x7F`），未定义。
@@ -140,6 +147,8 @@ bash _tools/m8-tls.sh       # __thread（local-exec / initial-exec / global-dyna
 bash _tools/m10-signal.sh   # 信号：sigaction/raise/sigprocmask/sigsetjmp（rmsim 信号帧）
 bash _tools/m11-pthread.sh  # pthread：create/join、mutex、condvar、barrier、detached
 bash _tools/m12-abi.sh      # 原子（cas/amo）与聚合 ABI（<=16B 进寄存器、>16B 按引用/sret）
+bash _tools/m13-abi2.sh     # ABI 第三轮：EM_RM=0xCD52/e_flags=0x301、子字原子、fence 顺序
+bash _tools/m14-rmsim.sh    # rmsim 第三轮：每线程信号掩码、虚拟时钟/futex 超时、clone3、robust
 ```
 
 - **PIC**：`-fPIC` 下可抢占的全局地址走 GOT（`R_RM_GOT_PCREL` + `ld`），

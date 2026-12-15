@@ -16,7 +16,7 @@ diff -ruN of-before/llvm/include/llvm/BinaryFormat/ELF.h of-after/llvm/include/l
    EM_VE = 251,            // NEC SX-Aurora VE
    EM_CSKY = 252,          // C-SKY 32-bit processor
    EM_LOONGARCH = 258,     // LoongArch
-+  EM_RM = 0x4D52,         // RISC-V MILO (RM), custom machine id
++  EM_RM = 0xCD52,         // RISC-V MILO (RM): processor-specific range (0x8000+) + 'RM'
  };
  
  // Object file classes.

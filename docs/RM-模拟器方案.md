@@ -24,7 +24,7 @@
 
 ## 3. ELF 与运行
 
-- 直接加载 RM ELF（e_machine=EM_RM=0x4D52，小端 ELF32/64），与 M4 的 lld 产物对接；平面镜像模式保留用于快速测试。
+- 直接加载 RM ELF（e_machine=EM_RM=0xCD52，小端 ELF32/64），与 M4 的 lld 产物对接；平面镜像模式保留用于快速测试。
 - 退出约定：ecall（SYS 类 imm18=0）按 HTIF/退出码约定返回；仿真器输出寄存器/trace 供差分测试。
 
 ## 4. 验收

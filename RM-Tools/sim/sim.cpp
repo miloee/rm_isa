@@ -261,6 +261,9 @@ struct Sim {
   uint64_t steps = 0;
   bool halt = false;
   int exitCode = 0;
+  uint64_t virtNs = 0;           // 虚拟时钟（ns）：clock_gettime/gettimeofday 读它，
+                                 // nanosleep/clock_nanosleep 推进它，futex 超时
+                                 // 在全阻塞时把它推进到最早 deadline
 
   // ---- 信号（用户态模拟）----
   // Linux ABI 的 rt_sigaction / rt_sigprocmask / rt_sigreturn + kill / tkill /
@@ -269,8 +272,6 @@ struct Sim {
   uint64_t sigFlags[65] = {};
   uint64_t sigRestorer[65] = {}; // SA_RESTORER：libc 提供的 rt_sigreturn 跳板
   uint64_t sigSaMask[65] = {};   // sa_mask（内核 sigset：8 字节）
-  uint64_t sigBlocked = 0;       // bit(sig-1) = 当前被阻塞
-  uint64_t sigPending = 0;       // bit(sig-1) = 待处理
   bool inExec = false;           // 正在执行用户指令（fault → 信号）
   uint64_t sigFaultAddr = 0;     // 硬件异常时的 si_addr / si_code
   int sigFaultCode = 0;
@@ -284,11 +285,15 @@ struct Sim {
     uint64_t r[64] = {};
     uint64_t pc = 0;
     uint64_t clearTid = 0;    // CLONE_CHILD_CLEARTID：退出时写 0 + futex wake
-    uint64_t pendingSig = 0;  // 待投递给该线程的信号位
+    uint64_t sigBlocked = 0;  // 每线程信号掩码：bit(sig-1) = 被阻塞
+    uint64_t sigPending = 0;  // 每线程待处理信号：bit(sig-1) = 待投递
+    uint64_t robustHead = 0;  // set_robust_list 注册的 head 指针
+    uint64_t robustLen = 0;
     int tid = 0;
     bool alive = false;
     bool blocked = false;
-    uint64_t waitAddr = 0;    // futex 等待地址
+    uint64_t waitAddr = 0;      // futex 等待地址
+    uint64_t waitDeadline = 0;  // futex 超时（虚拟时钟 ns；0 = 无超时）
   };
   std::vector<Thread> threads;
   int curThread = 0;
@@ -795,7 +800,7 @@ static bool deliverSignal(Sim &s, int sig) {
   uint64_t *gregs = reinterpret_cast<uint64_t *>(f + kUcMcontextOff);
   for (int i = 0; i < 64; i++) gregs[i] = s.r[i];
   std::memcpy(f + kUcMcontextOff + 512, &s.pc, 8);
-  std::memcpy(f + kUcSigMaskOff, &s.sigBlocked, 8);
+  std::memcpy(f + kUcSigMaskOff, &s.threads[s.curThread].sigBlocked, 8);
   // uc_stack：备用栈信息（uc_stack@16：ss_sp@16, ss_flags@24, ss_size@32）。
   if (s.altSize) {
     std::memcpy(f + 16, &s.altSp, 8);
@@ -834,11 +839,12 @@ static bool deliverSignal(Sim &s, int sig) {
     s.r[22] = 0;
     s.r[23] = 0;
   }
-  // 屏蔽集：当前阻塞 ∪ sa_mask ∪ {sig}（SA_NODEFER 时不含 sig）。
-  uint64_t m = s.sigBlocked | s.sigSaMask[sig];
+  // 屏蔽集：当前线程的阻塞集 ∪ sa_mask ∪ {sig}（SA_NODEFER 时不含 sig）。
+  Sim::Thread &sth = s.threads[s.curThread];
+  uint64_t m = sth.sigBlocked | s.sigSaMask[sig];
   if (!(flags & 0x40000000u /* SA_NODEFER */))
     m |= uint64_t(1) << (sig - 1);
-  s.sigBlocked = m;
+  sth.sigBlocked = m;
   s.pc = handler;
   return true;
 }
@@ -847,10 +853,11 @@ static bool deliverSignal(Sim &s, int sig) {
 static void deliverPending(Sim &s) {
   for (;;) {
     if (s.halt) return;
-    const uint64_t pend = s.sigPending & ~s.sigBlocked;
+    Sim::Thread &th = s.threads[s.curThread];
+    const uint64_t pend = th.sigPending & ~th.sigBlocked;
     if (!pend) return;
     const int sig = __builtin_ctzll(pend) + 1;
-    s.sigPending &= ~(uint64_t(1) << (sig - 1));
+    th.sigPending &= ~(uint64_t(1) << (sig - 1));
     if (deliverSignal(s, sig)) return;  // 已跳进 handler
   }
 }
@@ -873,20 +880,22 @@ static void raiseSignalTo(Sim &s, int tid, int sig) {
       }
   }
   if (target == s.curThread) {
+    Sim::Thread &ct = s.threads[s.curThread];
     const uint64_t bit = uint64_t(1) << (sig - 1);
-    if (s.sigBlocked & bit) {
-      s.sigPending |= bit;
+    if (ct.sigBlocked & bit) {
+      ct.sigPending |= bit;
       return;
     }
     if (deliverSignal(s, sig)) return;
     deliverPending(s);
     return;
   }
-  Sim::Thread &t = s.threads[target];
-  t.pendingSig |= uint64_t(1) << (sig - 1);
-  if (t.blocked) {  // 正在 futex 等：唤醒它，调度到它时投递
-    t.blocked = false;
-    t.waitAddr = 0;
+  Sim::Thread &tg = s.threads[target];
+  tg.sigPending |= uint64_t(1) << (sig - 1);
+  if (tg.blocked) {  // 正在 futex 等：唤醒它，调度到它时投递
+    tg.blocked = false;
+    tg.waitAddr = 0;
+    tg.waitDeadline = 0;
   }
 }
 
@@ -925,22 +934,6 @@ static void yieldThread(Sim &s) {
   if (pickNext(s)) loadCurrent(s);
 }
 
-// 当前线程阻塞在 futex 地址 addr 上并切走；没有其它可运行线程时返回 false
-//（此时不阻塞，调用方按"无等待者"处理）。
-static bool blockCurrent(Sim &s, uint64_t addr) {
-  saveCurrent(s);
-  Sim::Thread &t = s.threads[s.curThread];
-  t.blocked = true;
-  t.waitAddr = addr;
-  if (pickNext(s)) {
-    loadCurrent(s);
-    return true;
-  }
-  t.blocked = false;
-  t.waitAddr = 0;
-  return false;
-}
-
 // 唤醒最多 n 个阻塞在 addr 上的线程；返回唤醒数。
 static int wakeFutex(Sim &s, uint64_t addr, int n) {
   int woken = 0;
@@ -949,10 +942,105 @@ static int wakeFutex(Sim &s, uint64_t addr, int n) {
     if (t.alive && t.blocked && t.waitAddr == addr) {
       t.blocked = false;
       t.waitAddr = 0;
+      t.waitDeadline = 0;
       woken++;
     }
   }
   return woken;
+}
+
+// 全阻塞（没有可运行线程）时：把所有带 futex 超时的阻塞线程里最早的那个
+// 以 -ETIMEDOUT 唤醒——推进虚拟时钟到它的 deadline，切到它并让它的 futex
+// 调用返回 -ETIMEDOUT（Linux 语义）。没有定时等待者时返回 false（调用方按
+// 死锁/结束处理）。
+static bool wakeNextTimeout(Sim &s) {
+  int best = -1;
+  uint64_t bestDl = ~uint64_t(0);
+  for (size_t i = 0; i < s.threads.size(); i++) {
+    const Sim::Thread &th = s.threads[i];
+    if (th.alive && th.blocked && th.waitDeadline && th.waitDeadline < bestDl) {
+      bestDl = th.waitDeadline;
+      best = static_cast<int>(i);
+    }
+  }
+  if (best < 0) return false;
+  s.virtNs = bestDl;
+  Sim::Thread &bt = s.threads[best];
+  bt.blocked = false;
+  bt.waitAddr = 0;
+  bt.waitDeadline = 0;
+  s.curThread = best;
+  loadCurrent(s);
+  s.r[21] = static_cast<uint64_t>(-110);  // -ETIMEDOUT
+  return true;
+}
+
+// 创建一个线程（clone(220) / clone3(435) 共用）。父线程 r21 = 子 tid；
+// 子线程 r21 = 0、pc = ecall 之后、sp = stack、tp = tls（CLONE_SETTLS），
+// 继承父线程的信号掩码（POSIX）。
+static void doCloneThread(Sim &s, uint64_t flags, uint64_t stack, uint64_t ptid,
+                          uint64_t tls, uint64_t ctid) {
+  if (!(flags & 0x100 /* CLONE_VM */)) {
+    // 没有独立地址空间（不支持 fork 语义）
+    s.r[21] = static_cast<uint64_t>(-38);  // -ENOSYS
+    return;
+  }
+  Sim::Thread t;
+  std::memcpy(t.r, s.r, sizeof t.r);
+  t.r[18] = stack;  // 新栈（musl 已在栈顶留好 func/arg）
+  if (flags & 0x80000 /* CLONE_SETTLS */) t.r[17] = tls;
+  t.r[21] = 0;      // 子线程 clone 返回 0
+  t.pc = s.pc;      // ecall 之后
+  t.tid = s.nextTid++;
+  t.alive = true;
+  t.sigBlocked = s.threads[s.curThread].sigBlocked;
+  if (flags & 0x200000 /* CLONE_CHILD_CLEARTID */) t.clearTid = ctid;
+  if ((flags & 0x100000 /* CLONE_PARENT_SETTID */) && ptid &&
+      ptid + 4 <= kMemSize) {
+    const int32_t tid32 = t.tid;
+    std::memcpy(s.mem.data() + ptid, &tid32, 4);
+  }
+  s.r[21] = static_cast<uint64_t>(t.tid);  // 父线程返回子 tid
+  saveCurrent(s);                          // 保存父线程（含新 r21）
+  s.threads.push_back(t);
+}
+
+// robust futex：线程退出时把仍持有的健壮锁标记 FUTEX_OWNER_DIED 并唤醒等待者
+// （Linux 内核 do_exit -> exit_robust_list 的模拟）。musl 的 pthread_exit 会先在
+// 用户态走一遍链表并把 head 置空，所以这里主要覆盖非 musl / 异常退出路径。
+// 布局（内核 ABI；musl 的 struct robust_list 同构）：
+//   head: { next@0, futex_offset@8, list_op_pending@16 }
+//   node: { next@0 }；futex 地址 = node + futex_offset（有符号字节偏移）
+static void robustCleanup(Sim &s, Sim::Thread &t) {
+  const uint64_t head = t.robustHead;
+  if (!head || head + 24 > kMemSize) return;
+  uint64_t next = 0, pend = 0;
+  int64_t off = 0;
+  std::memcpy(&next, s.mem.data() + head + 0, 8);
+  std::memcpy(&off, s.mem.data() + head + 8, 8);
+  std::memcpy(&pend, s.mem.data() + head + 16, 8);
+  auto die = [&](uint64_t node) {
+    if (!node || node + 8 > kMemSize) return;
+    const uint64_t futex = static_cast<uint64_t>(static_cast<int64_t>(node) + off);
+    if (futex + 4 > kMemSize) return;
+    int32_t v = 0;
+    std::memcpy(&v, s.mem.data() + futex, 4);
+    if ((static_cast<uint32_t>(v) & 0x3fffffffu) !=
+        static_cast<uint32_t>(t.tid))
+      return;
+    const int32_t nv = static_cast<int32_t>(
+        (static_cast<uint32_t>(v) & 0x80000000u) | 0x40000000u);
+    std::memcpy(s.mem.data() + futex, &nv, 4);
+    wakeFutex(s, futex, 1);
+  };
+  for (int it = 0; it < 2048; it++) {
+    if (!next || next == head || next + 8 > kMemSize) break;
+    uint64_t nxt = 0;
+    std::memcpy(&nxt, s.mem.data() + next, 8);
+    die(next);
+    next = nxt;
+  }
+  die(pend);
 }
 
 // 执行期硬件异常 → 信号：有 handler 就投递，否则还原旧诊断并退出。
@@ -1444,6 +1532,7 @@ static bool execute(Sim &s) {
           s.r[21] = len;
         } else if (nr == 93) {  // exit(code)：结束当前线程（最后一个 = 进程退出）
           Sim::Thread &t = s.threads[s.curThread];
+          robustCleanup(s, t);  // 健壮锁：置 FUTEX_OWNER_DIED + wake
           if (t.clearTid && t.clearTid + 4 <= kMemSize) {
             // CLONE_CHILD_CLEARTID：清 tid 并唤醒 futex 等待者（pthread_join）
             const int32_t zero = 0;
@@ -1458,12 +1547,13 @@ static bool execute(Sim &s) {
           if (!any) {
             s.halt = true;
             s.exitCode = static_cast<int>(s.r[21] & 0xff);
-          } else if (!pickNext(s)) {
-            s.halt = true;  // 其它线程全被阻塞 → 视为结束
-            s.exitCode = static_cast<int>(s.r[21] & 0xff);
-          } else {
+          } else if (pickNext(s)) {
             loadCurrent(s);
+          } else if (!wakeNextTimeout(s)) {
+            s.halt = true;  // 其它线程全被阻塞且无超时 → 视为结束
+            s.exitCode = static_cast<int>(s.r[21] & 0xff);
           }
+          // else: 已切到超时线程（其 futex 返回 -ETIMEDOUT）继续跑
         } else if (nr == 63) {  // read(fd, buf, len)
           const uint64_t fd = s.r[21], buf = s.r[22], len = s.r[23];
           auto it = fd == 0 ? s.fdtab.end() : s.fdtab.find(static_cast<int>(fd));
@@ -1530,33 +1620,44 @@ static bool execute(Sim &s) {
           // brk 区不得越过 mmap 区起点，否则两套分配器会重叠。
           if (s.r[21] != 0 && s.r[21] < s.mmapTop) s.brk = s.r[21];
           s.r[21] = s.brk;
-        } else if (nr == 94) {  // exit_group(code)
+        } else if (nr == 94) {  // exit_group(code)：结束所有线程
+          for (auto &th : s.threads)
+            if (th.alive) robustCleanup(s, th);
+          for (auto &th : s.threads) {
+            th.alive = false;
+            th.blocked = false;
+          }
           s.halt = true;
           s.exitCode = static_cast<int>(s.r[21] & 0xff);
         } else if (nr == 220) {  // clone(flags, stack, ptid, tls, ctid)：线程创建
-          const uint64_t flags = s.r[21], stack = s.r[22], ptid = s.r[23];
-          const uint64_t tls = s.r[24], ctid = s.r[25];
-          if (!(flags & 0x100 /* CLONE_VM */)) {
-            // 没有独立地址空间（不支持 fork 语义）
-            s.r[21] = static_cast<uint64_t>(-38);  // -ENOSYS
+          doCloneThread(s, s.r[21], s.r[22], s.r[23], s.r[24], s.r[25]);
+        } else if (nr == 435) {  // clone3(cl_args, size)：结构体版线程创建
+          // struct clone_args（前 64 字节 = 8 个 u64）：
+          //   flags@0 pidfd@8 child_tid@16 parent_tid@24 exit_signal@32
+          //   stack@40 stack_size@48 tls@56 ...
+          const uint64_t ap = s.r[21], sz = s.r[22];
+          if (ap + 64 > kMemSize) {
+            s.r[21] = static_cast<uint64_t>(-14);  // -EFAULT
+          } else if (sz < 64 || sz > 4096) {
+            s.r[21] = static_cast<uint64_t>(sz > 4096 ? -7 : -22);  // -E2BIG/-EINVAL
           } else {
-            Sim::Thread t;
-            std::memcpy(t.r, s.r, sizeof t.r);
-            t.r[18] = stack;  // 新栈（musl 已在栈顶留好 func/arg）
-            if (flags & 0x80000 /* CLONE_SETTLS */) t.r[17] = tls;
-            t.r[21] = 0;      // 子线程 clone 返回 0
-            t.pc = s.pc;      // ecall 之后
-            t.tid = s.nextTid++;
-            t.alive = true;
-            if (flags & 0x200000 /* CLONE_CHILD_CLEARTID */) t.clearTid = ctid;
-            if ((flags & 0x100000 /* CLONE_PARENT_SETTID */) && ptid &&
-                ptid + 4 <= kMemSize) {
-              const int32_t tid32 = t.tid;
-              std::memcpy(s.mem.data() + ptid, &tid32, 4);
+            uint64_t f[8] = {};
+            for (unsigned i = 0; i < 8; i++)
+              std::memcpy(&f[i], s.mem.data() + ap + i * 8, 8);
+            const uint64_t flags = f[0], ctid = f[2], ptid = f[3];
+            const uint64_t stackBase = f[5], stackSize = f[6], tls = f[7];
+            if (stackBase && (stackBase > kMemSize ||
+                              stackSize > kMemSize - stackBase)) {
+              s.r[21] = static_cast<uint64_t>(-14);
+            } else if (!(flags & 0x100 /* CLONE_VM */)) {
+              s.r[21] = static_cast<uint64_t>(-38);  // 不支持 fork 语义
+            } else if (!stackBase) {
+              s.r[21] = static_cast<uint64_t>(-22);  // CLONE_VM 需要新栈
+            } else {
+              // clone3 的栈是 (base, size)：子线程 sp = base + size（向下取 16 对齐）。
+              uint64_t sp = (stackBase + stackSize) & ~uint64_t(0xf);
+              doCloneThread(s, flags, sp, ptid, tls, ctid);
             }
-            s.r[21] = static_cast<uint64_t>(t.tid);  // 父线程返回子 tid
-            saveCurrent(s);                          // 保存父线程（含新 r21）
-            s.threads.push_back(t);
           }
         } else if (nr == 222) {  // mmap(addr,len,prot,flags,fd,off)
           // 支持：匿名映射、文件映射（musl 的 map_library 用 mmap(fd) 加载 .so）、
@@ -1617,9 +1718,49 @@ static bool execute(Sim &s) {
             if (cur != static_cast<int32_t>(val)) {
               s.r[21] = static_cast<uint64_t>(-11);  // -EAGAIN
             } else {
-              s.r[21] = 0;  // 被唤醒后返回 0
-              // 没有其它可运行线程时不死等（返回 0，调用方会重新检查条件）
-              blockCurrent(s, uaddr);
+              // timeout = r24，相对时间 struct timespec*（虚拟时钟）；0 = 无限等。
+              const uint64_t to = s.r[24];
+              uint64_t deadline = 0;
+              bool bad = false;
+              if (to) {
+                if (to + 16 > kMemSize) {
+                  bad = true;
+                } else {
+                  int64_t sec = 0, nsec = 0;
+                  std::memcpy(&sec, s.mem.data() + to, 8);
+                  std::memcpy(&nsec, s.mem.data() + to + 8, 8);
+                  if (sec < 0 || nsec < 0 || nsec >= 1000000000) {
+                    bad = true;
+                  } else {
+                    deadline = s.virtNs +
+                               static_cast<uint64_t>(sec) * 1000000000ull +
+                               static_cast<uint64_t>(nsec);
+                    if (!deadline) deadline = 1;  // 0 留作"无超时"
+                  }
+                }
+              }
+              if (bad) {
+                s.r[21] = static_cast<uint64_t>(-14);  // -EFAULT
+              } else {
+                s.r[21] = 0;  // 被正常唤醒时返回 0；超时由 wakeNextTimeout 改 -ETIMEDOUT
+                Sim::Thread &t = s.threads[s.curThread];
+                t.blocked = true;
+                t.waitAddr = uaddr;
+                t.waitDeadline = deadline;
+                saveCurrent(s);
+                if (pickNext(s)) {
+                  loadCurrent(s);
+                } else if (wakeNextTimeout(s)) {
+                  // 没有可运行线程：已推进虚拟时钟并切到最早的定时等待者，
+                  // 它的 futex 返回 -ETIMEDOUT；当前线程保持阻塞。
+                } else {
+                  // 全阻塞且无人设超时：按旧行为不死等（不阻塞，返回 0，
+                  // 调用方会重新检查条件）。
+                  t.blocked = false;
+                  t.waitAddr = 0;
+                  t.waitDeadline = 0;
+                }
+              }
             }
           } else if (cmd == 1) {  // FUTEX_WAKE
             const int cnt = static_cast<int>(val);
@@ -1665,14 +1806,15 @@ static bool execute(Sim &s) {
               (oldset && oldset + 8 > kMemSize)) {
             s.r[21] = static_cast<uint64_t>(-22);
           } else {
-            if (oldset) std::memcpy(s.mem.data() + oldset, &s.sigBlocked, 8);
+            Sim::Thread &ct = s.threads[s.curThread];
+            if (oldset) std::memcpy(s.mem.data() + oldset, &ct.sigBlocked, 8);
             bool badhow = false;
             if (set) {
               uint64_t m = 0;
               std::memcpy(&m, s.mem.data() + set, 8);
-              if (how == 0) s.sigBlocked |= m;        // SIG_BLOCK
-              else if (how == 1) s.sigBlocked &= ~m;   // SIG_UNBLOCK
-              else if (how == 2) s.sigBlocked = m;     // SIG_SETMASK
+              if (how == 0) ct.sigBlocked |= m;        // SIG_BLOCK
+              else if (how == 1) ct.sigBlocked &= ~m;   // SIG_UNBLOCK
+              else if (how == 2) ct.sigBlocked = m;     // SIG_SETMASK
               else badhow = true;
             }
             if (badhow) s.r[21] = static_cast<uint64_t>(-22);
@@ -1686,7 +1828,9 @@ static bool execute(Sim &s) {
           if (setsize != 8 || (set && set + 8 > kMemSize)) {
             s.r[21] = static_cast<uint64_t>(-22);
           } else {
-            if (set) std::memcpy(s.mem.data() + set, &s.sigPending, 8);
+            if (set)
+              std::memcpy(s.mem.data() + set,
+                          &s.threads[s.curThread].sigPending, 8);
             s.r[21] = 0;
           }
         } else if (nr == 129) {  // kill(pid, sig)（单进程：pid 忽略）
@@ -1740,7 +1884,7 @@ static bool execute(Sim &s) {
           } else {
             uint64_t m = 0;
             if (set) std::memcpy(&m, s.mem.data() + set, 8);
-            s.sigBlocked = m;
+            s.threads[s.curThread].sigBlocked = m;
             s.r[21] = static_cast<uint64_t>(-4);  // -EINTR
             deliverPending(s);
           }
@@ -1753,12 +1897,13 @@ static bool execute(Sim &s) {
           } else {
             uint64_t m = 0;
             if (set) std::memcpy(&m, s.mem.data() + set, 8);
-            const uint64_t hit = s.sigPending & m;
+            Sim::Thread &ct = s.threads[s.curThread];
+            const uint64_t hit = ct.sigPending & m;
             if (!hit) {
               s.r[21] = static_cast<uint64_t>(-11);  // -EAGAIN（无阻塞等待）
             } else {
               const int sig = __builtin_ctzll(hit) + 1;
-              s.sigPending &= ~(uint64_t(1) << (sig - 1));
+              ct.sigPending &= ~(uint64_t(1) << (sig - 1));
               if (info) {
                 char *b = reinterpret_cast<char *>(s.mem.data() + info);
                 std::memset(b, 0, 128);
@@ -1774,6 +1919,25 @@ static bool execute(Sim &s) {
           }
         } else if (nr == 178) {  // gettid
           s.r[21] = static_cast<uint64_t>(s.threads[s.curThread].tid);
+        } else if (nr == 99) {  // set_robust_list(head, len)（asm-generic）
+          Sim::Thread &t = s.threads[s.curThread];
+          if (s.r[22] != 24) {  // sizeof(struct robust_list_head) = 3*sizeof(long)
+            s.r[21] = static_cast<uint64_t>(-22);  // -EINVAL
+          } else {
+            t.robustHead = s.r[21];
+            t.robustLen = s.r[22];
+            s.r[21] = 0;
+          }
+        } else if (nr == 100) {  // get_robust_list(pid, head_ptr, len_ptr)
+          const uint64_t hp = s.r[22], lp = s.r[23];
+          Sim::Thread &t = s.threads[s.curThread];
+          if ((hp && hp + 8 > kMemSize) || (lp && lp + 8 > kMemSize)) {
+            s.r[21] = static_cast<uint64_t>(-14);
+          } else {
+            if (hp) std::memcpy(s.mem.data() + hp, &t.robustHead, 8);
+            if (lp) std::memcpy(s.mem.data() + lp, &t.robustLen, 8);
+            s.r[21] = 0;
+          }
         } else if (nr == 139) {  // rt_sigreturn：从 sp 指向的 ucontext 恢复
           const uint64_t sp = s.r[18];
           if (sp + kSigFrameSize > kMemSize) {
@@ -1788,7 +1952,7 @@ static bool execute(Sim &s) {
             uint64_t newpc = 0;
             std::memcpy(&newpc, f + kUcMcontextOff + 512, 8);
             s.pc = newpc;
-            s.sigBlocked = m;
+            s.threads[s.curThread].sigBlocked = m;
             deliverPending(s);
           }
         } else if (nr == 80) {  // fstat(fd, statbuf)
@@ -1891,7 +2055,35 @@ static bool execute(Sim &s) {
         } else if (nr == 124) {  // sched_yield
           s.r[21] = 0;
           yieldThread(s);
-        } else if (nr == 115) {  // clock_nanosleep
+        } else if (nr == 101) {  // nanosleep(req, rem)：musl 的 nanosleep 走这个号
+          const uint64_t req = s.r[21];
+          if (req && req + 16 <= kMemSize) {
+            int64_t sec = 0, nsec = 0;
+            std::memcpy(&sec, s.mem.data() + req, 8);
+            std::memcpy(&nsec, s.mem.data() + req + 8, 8);
+            if (sec >= 0 && nsec >= 0 && nsec < 1000000000) {
+              s.virtNs += static_cast<uint64_t>(sec) * 1000000000ull +
+                          static_cast<uint64_t>(nsec);
+            }
+          }
+          s.r[21] = 0;
+        } else if (nr == 115) {  // clock_nanosleep(clk, flags, req, rem)
+          // 虚拟时钟：睡眠直接推进 virtNs（无真实计时器；顺序执行即可）。
+          const uint64_t req = s.r[23];
+          if (req && req + 16 <= kMemSize) {
+            int64_t sec = 0, nsec = 0;
+            std::memcpy(&sec, s.mem.data() + req, 8);
+            std::memcpy(&nsec, s.mem.data() + req + 8, 8);
+            if (sec >= 0 && nsec >= 0 && nsec < 1000000000) {
+              const uint64_t d = static_cast<uint64_t>(sec) * 1000000000ull +
+                                 static_cast<uint64_t>(nsec);
+              if (s.r[22] & 1 /* TIMER_ABSTIME */) {
+                if (d > s.virtNs) s.virtNs = d;
+              } else {
+                s.virtNs += d;
+              }
+            }
+          }
           s.r[21] = 0;
         } else if (nr == 216) {  // mremap：不支持，返回 -ENOSYS 让 musl 走回退路径
           s.r[21] = static_cast<uint64_t>(-38);
@@ -1900,7 +2092,10 @@ static bool execute(Sim &s) {
           if (ts + 16 > kMemSize) {
             s.r[21] = static_cast<uint64_t>(-14);
           } else {
-            std::memset(s.mem.data() + ts, 0, 16);
+            const int64_t sec = static_cast<int64_t>(s.virtNs / 1000000000ull);
+            const int64_t nsec = static_cast<int64_t>(s.virtNs % 1000000000ull);
+            std::memcpy(s.mem.data() + ts, &sec, 8);
+            std::memcpy(s.mem.data() + ts + 8, &nsec, 8);
             s.r[21] = 0;
           }
         } else if (nr == 169) {  // gettimeofday(tv, tz)
@@ -1908,7 +2103,10 @@ static bool execute(Sim &s) {
           if (tv + 16 > kMemSize) {
             s.r[21] = static_cast<uint64_t>(-14);
           } else {
-            std::memset(s.mem.data() + tv, 0, 16);
+            const int64_t sec = static_cast<int64_t>(s.virtNs / 1000000000ull);
+            const int64_t usec = static_cast<int64_t>((s.virtNs % 1000000000ull) / 1000);
+            std::memcpy(s.mem.data() + tv, &sec, 8);
+            std::memcpy(s.mem.data() + tv + 8, &usec, 8);
             s.r[21] = 0;
           }
         } else if (nr == 278) {  // getrandom(buf,len,flags)：a0=buf, a1=len, a2=flags
@@ -2292,7 +2490,7 @@ static uint64_t loadElf(Sim &s, const char *path, ElfAuxInfo &aux,
   // 只接受 RM 的 ELF（e_machine = EM_RM）。避免把别的架构的 ELF 当 RM 跑，
   // 得到"看起来跑通但结果无意义"的假象。
   const uint16_t machine = rd16(18);
-  if (machine != 0x4d52) return ~0ull;  // 'RM'
+  if (machine != 0xcd52) return ~0ull;  // 'RM'
   const uint64_t entry = rd64(24);
   const uint64_t phoff = rd64(32);
   const uint16_t phentsize = rd16(54);
@@ -2519,11 +2717,12 @@ int main(int argc, char **argv) {
         s.threads[s.curThread].alive)
       yieldThread(s);
     // 发给当前线程的待处理信号：在它的上下文里投递
-    if (s.syscallMode && s.threads[s.curThread].pendingSig) {
-      const uint64_t p = s.threads[s.curThread].pendingSig & ~s.sigBlocked;
+    if (s.syscallMode && s.threads[s.curThread].sigPending) {
+      Sim::Thread &ct = s.threads[s.curThread];
+      const uint64_t p = ct.sigPending & ~ct.sigBlocked;
       if (p) {
         const int sig = __builtin_ctzll(p) + 1;
-        s.threads[s.curThread].pendingSig &= ~(uint64_t(1) << (sig - 1));
+        ct.sigPending &= ~(uint64_t(1) << (sig - 1));
         deliverSignal(s, sig);
       }
     }

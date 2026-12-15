@@ -9,7 +9,7 @@ readobj.txt is `llvm-readobj --file-header --program-headers --sections
 llvm-objcopy.
 
 Checks:
-  * ELF64 little-endian ET_EXEC with e_machine = EM_RM (0x4D52)
+  * ELF64 little-endian ET_EXEC with e_machine = EM_RM (0xCD52), e_flags = 0x301
   * entry == _start, and a PT_LOAD (executable) covers it
   * no .rela.* sections remain
   * every auipc+addi (PC-relative, 8 bytes) / lu12i+2xaddi (absolute, 12 bytes)
@@ -27,7 +27,8 @@ Exit status 0 iff all checks passed.
 import re
 import sys
 
-EM_RM = 0x4D52
+EM_RM = 0xCD52
+EF_EXPECTED = 0x301
 readobj, textbin = sys.argv[1], sys.argv[2]
 
 fail = []
@@ -60,6 +61,10 @@ if machine is None or int(machine, 16) != EM_RM:
     bad("e_machine is 0x%s, expected EM_RM 0x%X" % (machine, EM_RM))
 if etype != "Executable":
     bad("ELF type is %r, expected Executable" % etype)
+eflags = field(r"^\s*Flags \[ \(0x([0-9A-Fa-f]+)\)")
+if eflags is None or int(eflags, 16) != EF_EXPECTED:
+    bad("e_flags is %r, expected 0x%X (ABI v1 | r63=0 | hw-fp)"
+        % (eflags, EF_EXPECTED))
 
 # --- sections --------------------------------------------------------------
 sections = {}

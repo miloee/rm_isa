@@ -29,9 +29,9 @@
 | 15 | TLS | Variant 2（TLS 在 tp 下方）；TPOFF_K 0、DTP_OFFSET 0 | x86-64/s390x Variant 2；RV/AArch64/POWER/LoongArch Variant 1 | 合理；比 RV（DTP_OFFSET 0x800）、POWER（0x8000 / -0x7000）更干净 |
 | 16 | 动态链接 | PLT 16B（auipc+addi+ld+jalr）；无 GOT 头；无 lazy；无松弛 | PLT 16B（RV/ARM/x86/LoongArch）；GOT 头/多保留槽各异 | 自洽的简化；代价见 §8 |
 | 17 | 重定位 | 一条重定位覆盖 2–3 条指令（R_RM_ADDR / PCREL_ADDR / GOT_PCREL / TLS_*） | 一条重定位一个字段（RV HI20/LO12 分离、AArch64 ADRP+ADD 分离、PPC HA/LO、MIPS HI/LO 成对） | **可工作但非主流**：不能做链接期松弛；工具（objdump/objcopy/--emit-relocs）需特判；见 §8 |
-| 18 | ELF 头 | EM_RM=0x4D52（'RM'）；e_flags=0；无 vDSO | 官方 EM 值（RV 243、ARM64 183、x86-64 62、PPC64 21、s390 22、LoongArch 258）；POWER 用 e_flags=2 区分 ABI 版本 | **两个小隐患**：0x4D52 在 IANA 官方区间里未分配（将来可能撞车）；e_flags 没写 ABI 版本（见 §7） |
-| 19 | 原子性 | ISA 有 amo*.w/.d + cas.w/cas.d；**本轮后**：i32/i64 atomicrmw → amo*.w/.d、i32/i64 cmpxchg → cas.w/cas.d；8/16 位 RMW/cmpxchg 与不支持的 RMW 仍 NotAtomic；musl a_cas 用 cas.w/cas.d | 六家都由硬件原子指令（lr/sc、ldxr/stxr、lock cmpxchg、cs、ll/sc）实现 | 原为最大实现缺口（P0）→ **本轮已修**；残留：8/16 位原子、seq_cst 未自动插 fence（见 §10） |
-| 20 | 线程 | clone 参数 (flags,stack,ptid,tls,ctid)；futex WAIT/WAKE；协作式调度 | RV/AArch64 同顺序；x86-64/LoongArch 是 (flags,stack,ptid,ctid,tls) | 合理；文档"与 x86-64 一致"写错 → 已改；clone3 未实现（建议） |
+| 18 | ELF 头 | **EM_RM=0xCD52**（0x8000+ 处理器特定区 + 'RM'）；**e_flags=0x301**（ABI v1 | 入口 r63=0 | 硬件浮点）；无 vDSO | 官方 EM 值（RV 243、ARM64 183、x86-64 62、PPC64 21、s390 22、LoongArch 258）；POWER 用 e_flags=2 区分 ABI 版本 | **第三轮已修**：原 0x4D52 落在 IANA 官方未分配段、e_flags=0；现改用 0x8000+ 区并写入 0x301（见 §7）；`.o` 的 e_flags 暂为 0 |
+| 19 | 原子性 | ISA 有 amo*.w/.d + cas.w/cas.d + fence；**第三轮后**：32/64 位 RMW→amo*.w/.d、cmpxchg→cas.w/cas.d；8/16 位 RMW/cmpxchg → 32 位 CAS 循环或带掩码 amo*.w；Sub/Nand/FAdd → cmpxchg 循环；原子 load/store + release/acquire/acq_rel/seq_cst 前后 fence；musl a_cas 用 cas.w/cas.d | 六家都由硬件原子指令（lr/sc、ldxr/stxr、lock cmpxchg、cs、ll/sc）实现 | 原为最大实现缺口（P0）→ **已修**（见 §10）；残留仅性能（SC 用前后全屏障、子字 RMW 走 CAS 循环）、128 位/向量原子 |
+| 20 | 线程 | clone 参数 (flags,stack,ptid,tls,ctid)；futex WAIT/WAKE；协作式调度 | RV/AArch64 同顺序；x86-64/LoongArch 是 (flags,stack,ptid,ctid,tls) | 合理；文档"与 x86-64 一致"写错 → 已改；clone3、每线程信号掩码、robust list 第三轮已实现 |
 
 **总评**：RM 的 ABI 骨架（LP64、8 参数寄存器、callee-saved、r21 返回、-errno、asm-generic 编号、
 信号帧、TLS、PLT）与 RISC-V/AArch64/LoongArch 的主流 Linux 惯例高度一致，设计是**成立的**；
@@ -240,8 +240,8 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
 | 项 | RM | 主流 | 评价/建议 |
 |---|---|---|---|
 | EI_CLASS/DATA | ELF64、小端 | 全部 ELF64 LE（除部分 BE 变体） | ✓ |
-| e_machine | **EM_RM = 0x4D52**（'RM'） | IANA 官方：RV 243、AArch64 183、x86-64 62、PPC64 21、s390 22、LoongArch 258 | **0x4D52 落在 IANA 官方未分配段**：将来若 IANA 把该值分给别的厂商会撞车。ELF 规范把 **0x8000 以上**留给处理器特定用途（`EM_ALPHA` 0x9026 是先例），建议改到 0x8000+ 区间，或至少在 psABI 文档声明并在公开前注册。当前 LLVM 补丁/ldso/musl 都只认 `EM_RM` 符号，改常量代价小 |
-| e_flags | **0** | 多数 0；RISC-V 用它表达 RVC/浮点 ABI；**POWER 用 e_flags=2 区分 ELFv1/v2** | 文档提议 bits0–7 存 ABI 主版本，但**现在不写**→将来 v2 如何区分"v1 的 0"和"未设版本"？建议二选一：(a) 现在就写 `e_flags=1`（lld 一处设置；ldso 检查）；(b) 文档明示"e_flags=0 即 ABI v1，v2 起必须非 0"。POWER 的教训是别留模糊 |
+| e_machine | **EM_RM = 0x4D52 → 0xCD52**（0x8000+ 处理器特定区 + 'RM'） | IANA 官方：RV 243、AArch64 183、x86-64 62、PPC64 21、s390 22、LoongArch 258 | **第三轮已改**：原 0x4D52 落在 IANA 官方未分配段，将来可能与官方分配撞车；现改为 `0x8000 | 'RM'` = 0xCD52（处理器特定区，`EM_ALPHA` 0x9026 先例），低 16 位仍含 'RM'。`ELF.h`/补丁/`RMELFObjectWriter`/rmsim/检查脚本/`spike-rm` 加载器已同步；公开前可向 IANA 登记正式值 |
+| e_flags | **0x301**（bits0–7 = 1 ABI v1；bit8 = 入口 r63=0；bit9 = 硬件浮点） | 多数 0；RISC-V 用它表达 RVC/浮点 ABI；**POWER 用 e_flags=2 区分 ELFv1/v2** | **第三轮已写**：`RM::calcEFlags()` 返回 0x301，可执行/共享库统一写 0x301（`e_flags==0` 的旧产物按 v0）；`.o` 暂为 0（对象级需 `TargetStreamer`，见 §11）；内核/加载器可校验 `(e_flags & 0xff) == 1` |
 | auxv | 现提供：AT_PHDR/PHENT/PHNUM/PAGESZ/BASE/ENTRY + **本轮补齐** AT_UID/EUID/GID/EGID(0)、AT_HWCAP(0)、AT_CLKTCK(100)、AT_SECURE(0)、AT_RANDOM(16B)、AT_EXECFN；**无 AT_SYSINFO_EHDR**（无 vDSO） | Linux 常规集：上述 + AT_HWCAP/2、AT_PLATFORM、AT_RANDOM、AT_EXECFN、AT_SECURE 等 | 补齐后与 musl/glibc 的期望一致（`AT_RANDOM` 之前缺失，`__init_ssp` 只能拿到 0 → stack canary 弱）。**建议把"内核必须提供的 auxv 项"写进 ABI**，并定义 HWCAP 位（无扩展时 0） |
 | 进程入口栈 | `sp → argc, argv[], NULL, envp[] NULL, auxv`（与 RISC-V/Linux 一致） | 全部 Linux 相同 | ✓；文档已写（`RM-ABI-syscall.md` 的初始栈小节 ✓，建议搬进 v1） |
 | vDSO | **无** | 六家都有 vDSO（至少 clock_gettime/gettimeofday/time） | 无 vDSO 是简化：时间类全部 syscall（慢但正确）。**建议在 ABI 明确写"无 vDSO"**，并预留 AT_SYSINFO_EHDR=0 的语义；将来若要加（时钟/时间性能），需按 Linux 惯例定义 vDSO 符号表与版本 |
@@ -266,15 +266,18 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
 - **clone 参数顺序**：RM = `(flags, stack, ptid, tls, ctid)`。对照实测：**RISC-V、AArch64 相同**；
   **x86-64、LoongArch 是 `(flags, stack, ptid, ctid, tls)`**（tls 在最后）；POWER/s390x 更特殊
   （函数指针/参数在寄存器/栈传递）。文档原写"与 RISC-V / x86-64 一致"——x86-64 写错，已改。
-- **clone3**：asm-generic 编号表里 `__NR_clone3=435` 存在，但 rmsim/内核还没实现；现代新架构
-  应把 clone3 作为推荐路径（结构体传参，避免 5 寄存器参数顺序分歧）。建议 ABI 注明"新代码
-  用 clone3；clone 的 5 参数顺序按本文"。
+- **clone3**：asm-generic 编号表里 `__NR_clone3=435` 存在；**rmsim 第三轮已实现**（`struct
+  clone_args` 前 64 字节、子线程 sp = stack+size、错误码 EINVAL/E2BIG/ENOSYS；M14 验收）；
+  内核侧未实现。现代新架构应把 clone3 作为推荐路径（结构体传参，避免 5 寄存器参数顺序分歧）。
+  ABI 已注明"新代码用 clone3；clone 的 5 参数顺序按本文"。
 - **futex**：musl 只用 `FUTEX_WAIT/FUTEX_WAKE`（带 `FUTEX_PRIVATE` 位）；RM 只需 32 位 futex
-  ✓；与所有对照一致。robust futex（`set_robust_list`）未实现：健壮锁在线程异常退出时不会
-  释放——建议内核侧支持后启用。
+  ✓；与所有对照一致。robust list（asm-generic 99/100）第三轮已在 rmsim 实现：`set_robust_list`/
+  `get_robust_list` + 线程退出清理（`FUTEX_OWNER_DIED` + wake）；`pthread_mutexattr_setrobust`
+  可用，持锁线程退出后 `lock` 返回 `EOWNERDEAD`（M14 验收）；内核侧未实现。
 - **TLS 变体**见 §7：各线程 `tp` 不同，`__tls_get_addr` 用 `dtv` ✓。
-- **信号掩码**：POSIX 要求线程级信号掩码（`pthread_sigmask`）；ABI 应写"内核/线程库按线程
-  维护掩码"，并注明 rmsim 目前是进程级（限制）。
+- **信号掩码**：POSIX 要求线程级信号掩码（`pthread_sigmask`）；ABI 已写"内核/线程库按线程
+  维护掩码"；rmsim 第三轮已改为每线程（`rt_sig*` 按调用线程、clone 继承掩码、`pthread_kill`
+  走目标线程；M14 验收）；内核侧未实现。
 
 ## 10. 原子性与内存模型（**原为最大实现缺口 P0 — 本轮已修主要部分**）
 
@@ -282,6 +285,12 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
 > `atomicrmw` → `amo*.w/.d`、32/64 位 `cmpxchg` → `cas.w/cas.d`（`CAS_W`/`CAS_D`
 > 的 rd 改为"期望值输入/旧值输出"的读写绑定，`ATOMIC_CMP_SWAP` 在 ISel 里选成 cas），
 > clang 定义 `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4/8`。下面保留原分析，并标出剩余缺口。
+>
+> **第三轮补齐（2026-12-16）**：8/16 位 RMW/cmpxchg 真原子（AtomicExpand partword →
+> 对齐 32 位 CAS 循环 / 带掩码 `amo*.w`；`Sub`/`Nand`/`FAdd` → cmpxchg 循环）；原子
+> load/store 保留到后端按 MemoryVT 选择；按 ordering 在操作前后插 `fence`（release 前、
+> acquire 后、`acq_rel`/`seq_cst` 两者；monotonic 不插）；
+> `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1/2/4/8`；ABI 新增 **§8.5 内存模型与原子**；M13 验收。
 
 - ISA：有 `amo*.w/.d`（add/swap/and/or/xor/min/max/minu/maxu）与 `cas.w/cas.d`（class 0
   group 4），以及 `fence`；**没有 LR/SC**。与 RISC-V（LR/SC，Zacas 才有 CAS）不同，但能力足够
@@ -302,16 +311,11 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
   `AMOCAS` 的写法——`(outs GPR:$rd_wb), (ins GPR:$rd, ...)` + `Constraints = "$rd_wb = $rd"`；
   `ISD::ATOMIC_CMP_SWAP`（由默认 Expand 的 `ATOMIC_CMP_SWAP_WITH_SUCCESS` 拆出）在选择器里
   按 `(cmp, swap, ptr)` 建节点。测试 M12 反汇编确认 `cas.w/cas.d/amo*.w/.d` 已出现。
-- **剩余缺口（按优先级）**：
-  1. **8/16 位 RMW/cmpxchg 仍按 NotAtomic 展开**（RM 的 shouldExpand 对 <32 位返回
-     NotAtomic）。做法：用 32 位 CAS + 掩码/对齐扩展实现，或引入 libatomic（当前没有）。
-  2. **排序**：`amo`/`cas` 没有 aq/rl 位（ISA 只定义了单形式），顺序语义靠 `fence`。
-     目前 atomicrmw/cmpxchg 的 `seq_cst`/`acq_rel` 不会自动插 `fence`（显式
-     `__atomic_thread_fence` → `fence` 已支持）。要做对：在 shouldExpand 里走自定义展开
-     加 fence 序列，或给 amo/cas 的 flags 字段定义 aq/rl 编码（ISA 扩展，需改 RTL）。
-  3. **ABI 文档仍缺"内存模型"一节**：应写明 single-copy atomic 的 32/64 位对齐访问、`fence`
-     的顺序一致语义（对照 RISC-V `fence rw,rw` / ARM64 DMB ISH）、CAS 返回值语义
-     （`rd = 旧值`，无论成功失败）、以及"编译器当前不保证 RMW 的 release/seq_cst 顺序"。
+- **剩余（非阻塞，性能/范围）**：
+  1. `seq_cst` 用"操作前后全屏障"实现（正确但保守、略慢）；ISA 若不定义 aq/rl 位，这就是等价于
+     RISC-V `fence rw, rw` 的标准做法；将来若加 aq/rl 编码可优化。
+  2. `<32` 位 RMW 与 `Sub`/`Nand`/`FAdd` 走 CAS 循环（性能低于原生指令）。
+  3. 无 128 位/向量原子；无 libatomic（不需要）；C++ 标准库未验证。
 - 注意 `cas.w` 的语义是"`rd = 期望（输入）/旧值（输出）`、`rs2 = 新值`、`rs1 = 地址`"
   ——与 RISC-V Zacas `amocas` / x86 `cmpxchg`（rax 隐式）一致，很自然；用它写 `a_cas` 只需
   `old = t; cas.w old, s, (p)` 一条内联汇编 ✓。
@@ -344,27 +348,24 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
 - **验收**：新增 M12（`_tools/m12-abi.sh`）——CAS/AMO 指令、`__sync_*`、pthread 原子计数；
   ≤16B/>16B 结构体传参/返回/变参/栈溢出/函数指针/`ldiv_t`（静态+动态）。
 
+**已修（第三轮：ABI 收尾 + 真原子 + rmsim 用户态补齐）**
+- **e_flags/EM_RM**（§7）：`e_flags = 0x301`（`RM::calcEFlags()`）；`EM_RM = 0x4D52 → 0xCD52`
+  （`ELF.h`/补丁/`RMELFObjectWriter`/rmsim/检查脚本/`spike-rm` 加载器）；musl
+  `crt_arch.h` 补 `lu12i r63, 0`。
+- **剩余原子**（§10）：8/16 位 RMW/cmpxchg、`Sub`/`Nand`/`FAdd`、原子 load/store、ordering
+  `fence`；`__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1/2/4/8`；ABI §8.5 内存模型；`_tools/m13-abi2.sh`。
+- **线程级信号掩码 / clone3 / robust list / 虚拟时钟 + futex 超时**：rmsim 全部落地；
+  `_tools/m14-rmsim.sh` 验收。
+- **文档/脚本一致性**：ABI §2/§7/§8.4/§8.5/§9、README 缺口表、`check-elf-v13.py`/
+  `check-linked-elf.py`/`check-link-v13.sh` 的 EM_RM 值、`spike-rm` 构建脚本（含旧 0x4D52
+  补丁升级）。
+
 **待修 / 待定（建议按序）**
-1. **ABI 补写**：i128（§3.3）、varargs/va_list（§3.5）、f16/bf16/i8/i16（§3.4）、sret 占 r21（§3.6）、
-   内存模型/原子（§10）、auxv 必备集合与 HWCAP（§7）、"无 vDSO/无 `_GLOBAL_OFFSET_TABLE_`"（§7/§8）、
-   重定位多指令修补语义（§8）。
-2. **e_flags/EM_RM**（§7）：0x4D52 改 0x8000+ 或登记；e_flags 写 1 或明示 0=v1。
-3. **剩余原子**（§10）：8/16 位 RMW/cmpxchg；不支持的 RMW 操作；`seq_cst/acq_rel` 自动 `fence`；
-   内存模型入 ABI 文档。
-4. **线程级信号掩码**：rmsim 现状进程级（ABI 应写"按线程"，实现标限制）。
-5. **clone3** 路线、robust futex、`set_robust_list`。
-6. 清理 `llvm-target/RM-mc/clang/`（旧副本，与 `M7/clang/` 不一致）；`arch/rm` 源文件
+1. 内核侧实现（特权架构、信号、clone/futex）；rmsim 的 `fork`/`execve`/`wait4`、vDSO、页保护。
+2. `.o` 的 `e_flags`（当前链接产物 0x301、对象 0；需目标流/`TargetStreamer`，RISC-V 同款路径）。
+3. 清理 `llvm-target/RM-mc/clang/`（旧副本，与 `M7/clang/` 不一致）；`arch/rm` 源文件
    只在 `M7/musl/` 维护（避免"改错副本"）。
-1. **结构体传参规则定案**（§3.2）：实现 ≤16B in regs（写 `RMABIInfo`）或文档改 s390 风格。
-2. **ABI 补写**：i128（§3.3）、varargs/va_list（§3.5）、f16/bf16/i8/i16（§3.4）、sret 占 r21（§3.6）、
-   内存模型/原子（§10）、auxv 必备集合与 HWCAP（§7）、"无 vDSO/无 `_GLOBAL_OFFSET_TABLE_`"（§7/§8）、
-   重定位多指令修补语义（§8）。
-3. **e_flags/EM_RM**（§7）：0x4D52 改 0x8000+ 或登记；e_flags 写 1 或明示 0=v1。
-4. **编译器原子**（§10）：i32 atomicrmw / cmpxchg 下沉到 AMO/CAS + `__GCC_HAVE_SYNC_COMPARE_AND_SWAP_*`。
-5. **线程级信号掩码**：rmsim 现状进程级（ABI 应写"按线程"，实现标限制）。
-6. **clone3** 路线、robust futex、`set_robust_list`。
-7. 清理 `llvm-target/RM-mc/clang/`（旧副本，与 `M7/clang/` 不一致）；`arch/rm` 源文件
-   只在 `M7/musl/` 维护（避免"改错副本"）。
+4. C++ 标准库 / compiler-rt / sanitizer；向量扩展；公开前向 IANA 登记 `EM_*`。
 
 ## 12. 附：评审中落的修正与验证
 
@@ -383,6 +384,19 @@ RM 是唯一"用 ABI 契约让 r63 恒为 0"的设计。
 - 重建：LLVM 工具链、musl（ABI 变，全部重编）、rmsim。
 - 验证：`accept-all --full`（M1–M12 全绿）、Malardalen 29/29、TACLe 20/20、BEEBS 16/16、
   Embench 16/16；M12 反汇编确认 cas.w/cas.d/amo*.w/.d 与 IR 签名（见提交说明）。
+
+- **第三轮**：`llvm/include/llvm/BinaryFormat/ELF.h`（EM_RM 0xCD52）、`M4/lld/ELF/Arch/RM.cpp`
+  （`calcEFlags()=0x301`）、`CodeGen/RMISelLowering.h`（原子策略：全宽 cmpxchg/RMW/load/store
+  保留 + CmpXChg 循环）、`CodeGen/RMISelDAGToDAG.cpp`（AMO/CAS/LOAD/STORE + ordering fence，
+  fence 链逐结果 `ReplaceUses`）、`M7/clang/RM.cpp`（CAS 宏 1/2/4/8）、`M7/musl/arch-rm/crt_arch.h`
+  （入口 r63）、rmsim（`RM-Tools/sim/sim.cpp`：每线程信号掩码/待处理、虚拟时钟、futex 超时、
+  clone3、robust list、EM_RM 0xCD52、`__NR_nanosleep=101`）、`_tools/m13-abi2.sh`（新）、
+  `_tools/m14-rmsim.sh`（新）、`_tools/check-elf-v13.py`/`check-linked-elf.py`/
+  `check-link-v13.sh`/`spike-rm/build-rm-spike.sh`（EM_RM 值与 e_flags 检查）。
+  * 重建：LLVM 工具链（`llc clang lld llvm-mc llvm-readobj llvm-objdump llvm-nm`）、musl（crt +
+  全量重编）、`spike-rm`、rmsim。
+  * 验证：`accept-all --full`（M1–M14 全绿）、Mälardalen 29/29、TACLe 20/20、BEEBS 16/16、
+    Embench 16/16；M13/M14 全部断言通过。
 
 ## 13. 参考数据来源（本机）
 

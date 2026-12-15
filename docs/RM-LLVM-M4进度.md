@@ -17,7 +17,7 @@
 
 | 项 | 内容 |
 |---|---|
-| ELF 机器号 | `EM_RM = 0x4D52`（自定义未分配值；llvm/BinaryFormat/ELF.h） |
+| ELF 机器号 | `EM_RM = 0xCD52`（0x8000+ 处理器特定区 + 'RM'；第三轮由 0x4D52 改来；llvm/BinaryFormat/ELF.h）；可执行/共享库 `e_flags = 0x301` |
 | ELF 形状 | **ELF64、小端、RELA 重定位**（与现有 DataLayout `e-m:e-p:64:64`、64 位统一寄存器一致；lld 对 EM_RM 打开 isRela） |
 | 重定位类型 | `llvm/BinaryFormat/ELFRelocs/RM.def`（注册进 `llvm/lib/Object/ELF.cpp`，llvm-readobj 可打印名字） |
 | 目标文件 | `RMELFObjectWriter` 映射 fixup→R_RM_*；`RMAsmBackend` 负责本地可解析 fixup 与常量数据 |

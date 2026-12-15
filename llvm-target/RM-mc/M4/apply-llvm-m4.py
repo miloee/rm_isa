@@ -26,8 +26,8 @@ def edit(rel, old, new, marker):
 edit("llvm/include/llvm/BinaryFormat/ELF.h",
      "  EM_LOONGARCH = 258,     // LoongArch\n};",
      "  EM_LOONGARCH = 258,     // LoongArch\n"
-     "  EM_RM = 0x4D52,         // RISC-V MILO (RM), custom machine id\n};",
-     "EM_RM = 0x4D52")
+     "  EM_RM = 0xCD52,         // RISC-V MILO (RM): processor-specific (0x8000+) + 'RM'\n};",
+     "EM_RM = 0xCD52")
 
 edit("llvm/include/llvm/BinaryFormat/ELF.h",
      "// ELF Relocation types for Xtensa\nenum {",

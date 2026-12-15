@@ -17,7 +17,7 @@ node _tools/spike-rm/mkimg.mjs _tools/spike-rm/tests/t_int.s /tmp/t_int.img
 
 # 3) 运行（与 rmsim --image 同语义）
 $SPIKE --image /tmp/t_int.img --dump-regs --stats
-$SPIKE prog.elf --dump-regs            # RM ELF (EM_RM=0x4D52, ET_EXEC)
+$SPIKE prog.elf --dump-regs            # RM ELF (EM_RM=0xCD52, ET_EXEC)
 
 # 4) 与 rmsim 差分
 wsl -e bash -lc 'cd /mnt/d/dsh_workspace && bash _tools/spike-rm/diff-test.sh /tmp/t_int.img'

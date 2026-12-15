@@ -97,7 +97,7 @@ tar -xf llvm-project-23.1.7.src.tar.xz -C /home/milo/rvv-alt/llvm-official
 | `llvm/include/llvm/TargetParser/Triple.h` | `ArchType` 增加 `rm`（`LastArchType = rm`） | `-triple=rm` / `-mtriple=rm` 解析 |
 | `llvm/lib/TargetParser/Triple.cpp` | `rm` 的 arch 名、prefix、LLVM name、parseArch、默认 ELF 格式、指针位宽、32/64 位变体、默认异常处理 | 同上 |
 | `llvm/lib/TargetParser/TargetDataLayout.cpp` | `case Triple::rm` → `e-m:e-p:64:64-i64:64-i128:128-n32:64-S128` | RM 数据布局 |
-| `llvm/include/llvm/BinaryFormat/ELF.h` | `EM_RM = 0x4D52`；在 Xtensa 之前加 `#include "ELFRelocs/RM.def"` 的枚举 | RM 目标文件 e_machine + 重定位枚举 |
+| `llvm/include/llvm/BinaryFormat/ELF.h` | `EM_RM = 0xCD52`（0x8000+ 处理器特定区 + 'RM'）；在 Xtensa 之前加 `#include "ELFRelocs/RM.def"` 的枚举 | RM 目标文件 e_machine + 重定位枚举 |
 | `llvm/lib/Object/ELF.cpp` | 重定位名 `case ELF::EM_RM` | `llvm-readobj -r` 显示 `R_RM_*` 名称 |
 | `llvm/include/llvm/Object/ELFObjectFile.h` | `getArch()` → `Triple::rm`；`getFileFormatName()` → `"elf64-rm"` | `llvm-objdump` 识别 RM 目标文件（否则 `unknown--`） |
 

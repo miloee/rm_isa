@@ -71,6 +71,10 @@ echo '--- M11: 多线程（pthread：clone + futex + 调度）'
 run 'M11 pthread' bash _tools/m11-pthread.sh
 echo '--- M12: 原子操作与聚合 ABI（cas/amo + 结构体传参）'
 run 'M12 abi' bash _tools/m12-abi.sh
+echo '--- M13: ABI round 3（EM_RM/e_flags、子字原子、fence 顺序）'
+run 'M13 abi2' bash _tools/m13-abi2.sh
+echo '--- M14: rmsim 收尾（每线程信号掩码、虚拟时钟/futex 超时、clone3、robust）'
+run 'M14 rmsim' bash _tools/m14-rmsim.sh
 
 elapsed=$(( $(date +%s) - start_all ))
 echo '===================================='

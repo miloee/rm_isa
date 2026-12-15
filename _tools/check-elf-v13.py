@@ -7,7 +7,7 @@ Checks (all through the freshly built WSL LLVM):
        - a global array load          -> R_RM_PCREL_ADDR (auipc + 2 x addi)
        - a call to an external func   -> R_RM_PCREL_21
        - a global pointer initialiser -> R_RM_64
-     and verifies e_machine = EM_RM (0x4D52), ELF64 little-endian, ET_REL,
+     and verifies e_machine = EM_RM (0xCD52), ELF64 little-endian, ET_REL,
      and the relocation symbols/addends.
   2. llvm-mc -filetype=obj on assembly using la / .word / .quad / branch / jal
      against undefined symbols, verifying every RM relocation type appears.
@@ -30,7 +30,7 @@ LLC = os.path.join(BIN, "llc")
 MC = os.path.join(BIN, "llvm-mc")
 READOBJ = os.path.join(BIN, "llvm-readobj")
 TRIPLE = "rm"
-EM_RM = 0x4D52
+EM_RM = 0xCD52
 
 failures = []
 

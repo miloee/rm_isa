@@ -6,6 +6,7 @@
 #include "llvm/CodeGen/SelectionDAGISel.h"
 #include "llvm/CodeGen/SelectionDAGNodes.h"
 #include "llvm/Support/MathExtras.h"
+#include "llvm/Support/AtomicOrdering.h"
 #include "llvm/CodeGen/MachineRegisterInfo.h"
 #include "llvm/IR/Intrinsics.h"
 #include "llvm/Support/Debug.h"
@@ -13,6 +14,19 @@
 using namespace llvm;
 
 namespace {
+
+// C11 顺序语义：amo/cas 指令没有 aq/rl 位，用 fence（顺序一致屏障）保守实现：
+// release 型在操作前发 fence，acquire 型在操作后发 fence；acq_rel/seq_cst 两者
+// 都发；monotonic/unordered 不发。load/store 同理（见 ATOMIC_LOAD/STORE）。
+static bool rmAtomicNeedsRelease(AtomicOrdering O) {
+  return O == AtomicOrdering::Release || O == AtomicOrdering::AcquireRelease ||
+         O == AtomicOrdering::SequentiallyConsistent;
+}
+static bool rmAtomicNeedsAcquire(AtomicOrdering O) {
+  return O == AtomicOrdering::Acquire || O == AtomicOrdering::AcquireRelease ||
+         O == AtomicOrdering::SequentiallyConsistent;
+}
+
 class RMDAGToDAGISel : public SelectionDAGISel {
 public:
   RMDAGToDAGISel(RMTargetMachine &TM, CodeGenOptLevel OptLevel)
@@ -1113,6 +1127,7 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   // C11 atomic RMW（i32/i64）：直接选择到 ISA 的 AMO 指令。
   // 节点形式：{chain, ptr, val} -> {value, chain}；AMO 指令操作数顺序是 (val, ptr)。
   // i32 用 amo*.w（硬件把旧值 SExt32 到 rd，正好是 RM 的 i32 规范形态）。
+  // 顺序：release 前/acquire 后插 fence（monotonic 不插）。
   case ISD::ATOMIC_LOAD_ADD:
   case ISD::ATOMIC_LOAD_AND:
   case ISD::ATOMIC_LOAD_OR:
@@ -1123,6 +1138,10 @@ void RMDAGToDAGISel::Select(SDNode *N) {
   case ISD::ATOMIC_LOAD_UMIN:
   case ISD::ATOMIC_SWAP: {
     const bool Is32 = N->getValueType(0) == MVT::i32;
+    auto *AN = cast<AtomicSDNode>(N);
+    const AtomicOrdering Succ = AN->getSuccessOrdering();
+    const bool FenceBefore = rmAtomicNeedsRelease(Succ);
+    const bool FenceAfter = rmAtomicNeedsAcquire(Succ);
     unsigned Opc = 0;
     switch (N->getOpcode()) {
     case ISD::ATOMIC_LOAD_ADD: Opc = Is32 ? RM::AMOADD_W : RM::AMOADD_D; break;
@@ -1138,25 +1157,122 @@ void RMDAGToDAGISel::Select(SDNode *N) {
     SDValue Chain = N->getOperand(0);
     SDValue Ptr = N->getOperand(1);
     SDValue Val = N->getOperand(2);
+    if (FenceBefore)
+      Chain = SDValue(CurDAG->getMachineNode(RM::FENCE, DL, MVT::Other, Chain), 0);
     SDValue Ops[] = {Val, Ptr, Chain};
     SDNode *AMO = CurDAG->getMachineNode(
         Opc, DL, {Is32 ? MVT::i32 : MVT::i64, MVT::Other}, Ops);
-    ReplaceNode(N, AMO);
+    SDValue OutChain = SDValue(AMO, 1);
+    if (FenceAfter)
+      OutChain = SDValue(
+          CurDAG->getMachineNode(RM::FENCE, DL, MVT::Other, OutChain), 0);
+    // 必须逐结果替换：若先 ReplaceNode(N, AMO) 再对 AMO:1 做 RAUW，会把新建
+    // end-fence 自己的 chain 操作数也换成自己（自环），导致链/指令被删。
+    ReplaceUses(SDValue(N, 0), SDValue(AMO, 0));
+    ReplaceUses(SDValue(N, 1), OutChain);
+    CurDAG->RemoveDeadNode(N);
     return;
   }
   case ISD::ATOMIC_CMP_SWAP: {
     // {chain, ptr, cmp, swap} -> {old, chain}；cas 的 rd 是"期望值输入 /
     // 旧值输出"（TableGen 里用 Constraints 把 $rd_wb 绑到 $rd），
     // 选择器操作数顺序是 (rd=cmp, rs2=swap, rs1=ptr)；结果 rd 即旧值。
+    // 顺序：成功 ordering 为 release 时前插 fence；成功或失败 ordering 为
+    // acquire 时后插 fence（保守：失败路径也发）。
+    auto *AN = cast<AtomicSDNode>(N);
+    const AtomicOrdering Succ = AN->getSuccessOrdering();
+    const AtomicOrdering Fail = AN->getFailureOrdering();
+    const bool FenceBefore = rmAtomicNeedsRelease(Succ);
+    const bool FenceAfter =
+        rmAtomicNeedsAcquire(Succ) || rmAtomicNeedsAcquire(Fail);
     SDValue Chain = N->getOperand(0);
     SDValue Ptr = N->getOperand(1);
     SDValue Cmp = N->getOperand(2);
     SDValue New = N->getOperand(3);
     EVT VT = N->getValueType(0);
     unsigned Opc = (VT == MVT::i32) ? RM::CAS_W : RM::CAS_D;
+    if (FenceBefore)
+      Chain = SDValue(CurDAG->getMachineNode(RM::FENCE, DL, MVT::Other, Chain), 0);
     SDValue Ops[] = {Cmp, New, Ptr, Chain};
     SDNode *CAS = CurDAG->getMachineNode(Opc, DL, {VT, MVT::Other}, Ops);
-    ReplaceNode(N, CAS);
+    SDValue OutChain = SDValue(CAS, 1);
+    if (FenceAfter)
+      OutChain = SDValue(
+          CurDAG->getMachineNode(RM::FENCE, DL, MVT::Other, OutChain), 0);
+    ReplaceUses(SDValue(N, 0), SDValue(CAS, 0));
+    ReplaceUses(SDValue(N, 1), OutChain);
+    CurDAG->RemoveDeadNode(N);
+    return;
+  }
+  case ISD::ATOMIC_LOAD: {
+    // {chain, ptr} -> {value, chain}。节点里带 MemoryVT 与 ordering。
+    // 8/16 位结果已被类型合法化提升成 i32（MemVT 仍是 i8/i16）；按 MemVT 选
+    // 载荷宽度、按 ExtType 选符号/零扩展。
+    auto *AN = cast<AtomicSDNode>(N);
+    MVT MemVT = AN->getMemoryVT().getSimpleVT();
+    EVT ResVT = N->getValueType(0);
+    const ISD::LoadExtType ET = AN->getExtensionType();
+    unsigned Opc = 0;
+    if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::LD;
+    else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::LW;
+    else if (MemVT == MVT::i16) Opc = (ET == ISD::SEXTLOAD) ? RM::LH : RM::LHU;
+    else if (MemVT == MVT::i8 || MemVT == MVT::i1)
+      Opc = (ET == ISD::SEXTLOAD) ? RM::LB : RM::LBU;
+    else break;
+    SDValue Chain = N->getOperand(0);
+    SDValue Ptr = AN->getBasePtr();
+    const AtomicOrdering Ord = AN->getSuccessOrdering();
+    if (rmAtomicNeedsRelease(Ord))
+      Chain = SDValue(CurDAG->getMachineNode(RM::FENCE, DL, MVT::Other, Chain), 0);
+    SDValue FoldedBase;
+    int64_t ImmOff;
+    unsigned MemBytes = (unsigned)(MemVT.getSizeInBits() / 8);
+    FoldMemAddress(Ptr, /*NodeOff=*/0, MemBytes, FoldedBase, ImmOff);
+    SDValue Base, Off;
+    MaterializeMemOperands(FoldedBase, ImmOff, MemBytes, Base, Off);
+    SDValue Ops[] = {Off, Base, Chain};
+    SDNode *LD = CurDAG->getMachineNode(Opc, DL, {ResVT, MVT::Other}, Ops);
+    SDValue OutChain = SDValue(LD, 1);
+    if (rmAtomicNeedsAcquire(Ord))
+      OutChain = SDValue(
+          CurDAG->getMachineNode(RM::FENCE, DL, MVT::Other, OutChain), 0);
+    ReplaceUses(SDValue(N, 0), SDValue(LD, 0));
+    ReplaceUses(SDValue(N, 1), OutChain);
+    CurDAG->RemoveDeadNode(N);
+    return;
+  }
+  case ISD::ATOMIC_STORE: {
+    // {chain, val, ptr} -> {chain}。按 MemoryVT 选存储宽度；8/16 位的值是
+    // 提升后的宽值，SB/SH 只写低 8/16 位，天然截断（与普通 STORE 相同）。
+    auto *AN = cast<AtomicSDNode>(N);
+    MVT MemVT = AN->getMemoryVT().getSimpleVT();
+    unsigned Opc = 0;
+    if (MemVT == MVT::i64 || MemVT == MVT::f64) Opc = RM::SD;
+    else if (MemVT == MVT::i32 || MemVT == MVT::f32) Opc = RM::SW;
+    else if (MemVT == MVT::i16) Opc = RM::SH;
+    else if (MemVT == MVT::i8 || MemVT == MVT::i1) Opc = RM::SB;
+    else break;
+    SDValue Chain = N->getOperand(0);
+    SDValue Val = AN->getVal();
+    SDValue Ptr = AN->getBasePtr();
+    const AtomicOrdering Ord = AN->getSuccessOrdering();
+    if (rmAtomicNeedsRelease(Ord))
+      Chain = SDValue(CurDAG->getMachineNode(RM::FENCE, DL, MVT::Other, Chain), 0);
+    SDValue FoldedBase;
+    int64_t ImmOff;
+    unsigned MemBytes = (unsigned)(MemVT.getSizeInBits() / 8);
+    FoldMemAddress(Ptr, /*NodeOff=*/0, MemBytes, FoldedBase, ImmOff);
+    SDValue Base, Off;
+    MaterializeMemOperands(FoldedBase, ImmOff, MemBytes, Base, Off);
+    SDValue Ops[] = {Off, Base, Val, Chain};
+    EVT ResTys[] = {MVT::Other};
+    SDNode *ST = CurDAG->getMachineNode(Opc, DL, ResTys, Ops);
+    SDValue OutChain = SDValue(ST, 0);
+    if (rmAtomicNeedsAcquire(Ord))
+      OutChain = SDValue(
+          CurDAG->getMachineNode(RM::FENCE, DL, MVT::Other, OutChain), 0);
+    ReplaceUses(SDValue(N, 0), OutChain);
+    CurDAG->RemoveDeadNode(N);
     return;
   }
   case ISD::ATOMIC_FENCE: {

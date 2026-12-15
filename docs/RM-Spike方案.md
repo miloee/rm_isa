@@ -40,11 +40,11 @@ RM 程序（asm.mjs / rmsim / 计划中的 RM 链接脚本）按 **0 基地址**
   可用 `--mem-base` 改）；链接到 `0x80000000` 的 ELF 不平移，直接用 Spike 的 DRAM 段。
 - HTIF 的 memif 读写同样平移，因此 ELF 装载、符号表、tohost 轮询都一致。
 
-### 1.2 ELF 加载（EM_RM = 0x4D52）
+### 1.2 ELF 加载（EM_RM = 0xCD52）
 
 - ET_EXEC/ET_DYN 走 `htif_t::start()` 的标准 ELF 加载（`fesvr/elfloader.cc`）；
   该文件原本只接受 `EM_RISCV`/`EM_NONE`，构建脚本会**幂等打一个小补丁**：
-  额外接受 `e_machine == 0x4D52`（M4 的 lld 产物），然后重建 `libfesvr.a`；
+  额外接受 `e_machine == 0xCD52`（M4 的 lld 产物；原为 0x4D52，第三轮随 EM_RM 改值），然后重建 `libfesvr.a`；
 - ET_REL（lld 就绪前的 llvm-mc 单目标文件）由 `rm_sim.cc` 自己装载：只装 `SHF_ALLOC` 段、
   不处理重定位（会打印提示）；入口取 `_start` 符号；
 - 链接到低地址（< `DRAM_BASE`）的 ELF 自动平移到 `kFlatMemBase`。
@@ -89,7 +89,7 @@ wsl -e bash -lc 'cd /mnt/d/dsh_workspace && bash _tools/spike-rm/build-rm-spike.
 build/rm-spike --image prog.img --dump-regs --stats
 build/rm-spike --image prog.img --entry 0x40 --out-addr 0x10000
 
-# 运行 RM ELF（EM_RM=0x4D52；ET_EXEC/ET_DYN；过渡期也支持 llvm-mc 的 ET_REL）
+# 运行 RM ELF（EM_RM=0xCD52；ET_EXEC/ET_DYN；过渡期也支持 llvm-mc 的 ET_REL）
 build/rm-spike prog.elf --dump-regs --out-addr 0x121c4
 
 # 差分回归（先跑 node 生成镜像，再在 WSL 里跑 bash）

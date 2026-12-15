@@ -59,10 +59,12 @@ void RMTargetInfo::getTargetDefines(const LangOptions &Opts,
   Builder.defineMacro("__rm_fsqrt");
 
   // ISA 有 amo*.w/.d 与 cas.w/cas.d（静态 CAS），没有 LR/SC。后端已把
-  // 32/64 位 atomicrmw 选到 amo*.w/.d、32/64 位 cmpxchg 选到 cas.w/cas.d，
-  // 因此声明 4/8 字节的比较交换能力（__sync_* 会内联成 cmpxchg，而不是
-  // 调 libatomic）。8/16 位 RMW/cmpxchg 仍未原子化，故不声明 1/2。
+  // 32/64 位 atomicrmw 选到 amo*.w/.d、32/64 位 cmpxchg 选到 cas.w/cas.d；
+  // 8/16 位 RMW/cmpxchg 由 AtomicExpand 扩成 32 位 CAS 循环（cas.w），因此
+  // 1/2/4/8 字节的 __sync_* 都能内联成 cmpxchg，不依赖 libatomic。
   Builder.defineMacro("__rm_atomic");
+  Builder.defineMacro("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_1");
+  Builder.defineMacro("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_2");
   Builder.defineMacro("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_4");
   Builder.defineMacro("__GCC_HAVE_SYNC_COMPARE_AND_SWAP_8");
 

@@ -46,6 +46,13 @@ using namespace lld::elf;
 namespace {
 class RM final : public TargetInfo {
 public:
+  // ELF e_flags（docs/RM-ABI-v1.md §7）：
+  //   bits 0-7 = ABI 主版本 1
+  //   bit  8   = 入口保证 r63 == 0（crt/_start 执行 lu12i r63, 0；内核清寄存器）
+  //   bit  9   = 使用硬件浮点（统一寄存器文件，恒为 1）
+  // 内核/加载器可据此拒绝不兼容的二进制；e_flags == 0 的旧产物视为 ABI v0。
+  uint32_t calcEFlags() const override { return 0x301; }
+
   RM(Ctx &ctx) : TargetInfo(ctx) {
     // 动态链接用的重定位类型。RM 没有 GOT 头（writeGotHeader 用默认空实现），
     // 所以只需要在这里登记 dynamic 段里要写的类型。

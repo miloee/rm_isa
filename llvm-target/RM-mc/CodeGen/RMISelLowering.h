@@ -24,35 +24,32 @@ public:
   SDValue LowerOperation(SDValue Op, SelectionDAG &DAG) const override;
   SDValue PerformDAGCombine(SDNode *N, DAGCombinerInfo &DCI) const override;
 
-  // C11 atomics（ABI 评审后，2026-12-15）：
-  //   * 32/64 位 atomicrmw 的常见操作 -> 直接用 ISA 的 amo*.w/.d
-  //     （RMISelDAGToDAG.cpp 里选择）；
-  //   * 32/64 位 cmpxchg -> 直接用 ISA 的 cas.w/cas.d：AtomicExpand 保留
-  //     cmpxchg，SelectionDAG 默认把 ATOMIC_CMP_SWAP_WITH_SUCCESS 展开成
-  //     ATOMIC_CMP_SWAP + 比较，选择器再把 ATOMIC_CMP_SWAP 选成 cas；
-  //   * 原子 load/store 仍是普通 ld/sd（RM 的对齐 32/64 位访存是
-  //     single-copy atomic 的）；8/16 位 RMW/cmpxchg 及不支持的 RMW 操作
-  //     仍按 NotAtomic 展开（单核正确，多核不安全）；
-  //   * 排序：amo/cas 指令没有 aq/rl 位，顺序语义由 ISA 的 fence 提供；
-  //     seq_cst/acq_rel 的 RMW/CAS 目前不会自动插 fence（见
-  //     docs/RM-ABI-对比评审.md §10）。
+  // C11 atomics（ABI 评审 round 3）：所有宽度都做成真原子。
+  //   * cmpxchg：一律保留给后端（None）。32/64 位 -> cas.w/cas.d；8/16 位由
+  //     AtomicExpand 的 expandPartwordCmpXchg 自动扩成对齐的 32 位 cmpxchg
+  //     循环（setMinCmpXchgSizeInBits(32)），再落到 cas.w；
+  //   * atomicrmw：32/64 位的 Add/And/Or/Xor/Max/Min/UMax/UMin/Xchg ->
+  //     amo*.w/.d；8/16 位与其余操作（Sub/Nand/FAdd…）-> CmpXChg：由
+  //     AtomicExpand 生成 cmpxchg 循环（位运算先扩到 32 位带掩码），全部原子；
+  //   * atomic load/store：保留给后端，选择器按 MemoryVT 选 ld/sd/lw/sw/lh/
+  //     lb… 并按 ordering 插 fence；
+  //   * 排序：amo/cas 没有 aq/rl 位，选择器按 ordering 在操作前后插 fence
+  //     （release 前、acquire 后；acq_rel/seq_cst 两者都插；monotonic 不插）。
   AtomicExpansionKind shouldExpandAtomicLoadInIR(LoadInst *) const override {
-    return AtomicExpansionKind::NotAtomic;
+    return AtomicExpansionKind::None;
   }
   AtomicExpansionKind shouldExpandAtomicStoreInIR(StoreInst *) const override {
-    return AtomicExpansionKind::NotAtomic;
+    return AtomicExpansionKind::None;
   }
   AtomicExpansionKind
-  shouldExpandAtomicCmpXchgInIR(const AtomicCmpXchgInst *CI) const override {
-    unsigned Size = CI->getCompareOperand()->getType()->getPrimitiveSizeInBits();
-    if (Size == 32 || Size == 64)
-      return AtomicExpansionKind::None;
-    return AtomicExpansionKind::NotAtomic;
+  shouldExpandAtomicCmpXchgInIR(const AtomicCmpXchgInst *) const override {
+    // 所有宽度都保留到后端：<32 位由 AtomicExpand 自动扩成 32 位 CAS 循环。
+    return AtomicExpansionKind::None;
   }
   AtomicExpansionKind
   shouldExpandAtomicRMWInIR(const AtomicRMWInst *RMW) const override {
     // i32/i64 的常见 RMW 直接用 ISA 的 AMO 指令（选择器里实现）；
-    // 其余宽度/操作走 NotAtomic 展开（单核正确）。
+    // 其余（8/16 位、Sub/Nand/FAdd 等）交给 AtomicExpand 生成 cmpxchg 循环。
     if (RMW->getType()->isIntegerTy(32) || RMW->getType()->isIntegerTy(64)) {
       switch (RMW->getOperation()) {
       case AtomicRMWInst::Add:
@@ -69,7 +66,7 @@ public:
         break;
       }
     }
-    return AtomicExpansionKind::NotAtomic;
+    return AtomicExpansionKind::CmpXChg;
   }
 
   SDValue LowerReturn(SDValue Chain, CallingConv::ID CallConv, bool IsVarArg,

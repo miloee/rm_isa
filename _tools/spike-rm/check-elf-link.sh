@@ -143,7 +143,7 @@ EOF
 "$LD" -m elf64rm -o "$WORK/a.elf" "$WORK/main.o" "$WORK/helper.o" || bad "ld.lld 失败"
 [ "$fail" -eq 0 ] || exit 1
 machine=$(elfinfo "$WORK/a.elf" machine)
-[ "$machine" = "19794" ] || bad "e_machine=$machine 不是 EM_RM(19794=0x4D52)"
+[ "$machine" = "52562" ] || bad "e_machine=$machine 不是 EM_RM(52562=0xCD52)"
 echo "   e_machine=$machine(0x$(printf %x "$machine")) entry=$(elfinfo "$WORK/a.elf" entry) lowest=$(elfinfo "$WORK/a.elf" lowest)"
 elf_to_flat "$WORK/a.elf" "$WORK/a.flat"
 compare_runs "$WORK/a.elf" "$WORK/a.flat" "A"

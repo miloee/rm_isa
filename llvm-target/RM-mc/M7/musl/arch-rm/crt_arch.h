@@ -21,6 +21,7 @@ __asm__(
 ".global " START "\n"
 ".type " START ",%function\n"
 START ":\n"
+"lu12i r63, 0\n"         /* 软件零寄存器：入口必须清零（ABI §2；e_flags bit8） */
 "mv r21, r18\n"          /* arg0 = sp -> argc/argv 指针 */
 #ifdef SHARED
 ".weak _DYNAMIC\n"

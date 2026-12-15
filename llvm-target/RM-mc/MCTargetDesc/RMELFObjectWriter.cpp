@@ -1,6 +1,7 @@
 //===- RMELFObjectWriter.cpp - RM ELF Writer --------------*- C++ -*-===//
 //
-// M4: RM object files are ELF64 little-endian with e_machine = EM_RM (0x4D52)
+// M4: RM object files are ELF64 little-endian with e_machine = EM_RM (0xCD52:
+// processor-specific range 0x8000+ with 'RM' = 0x4D52 in the low bits)
 // and RELA relocations (the M4 lld target reads addends from r_addend).
 //
 //===----------------------------------------------------------------------===//
