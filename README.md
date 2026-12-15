@@ -20,8 +20,8 @@
 （LLVM 全量编译）。
 
 ```bash
-git clone https://github.com/miloee/rm-isa.git
-cd rm-isa
+git clone https://github.com/miloee/rm_isa.git
+cd rm_isa
 
 bash _tools/fetch-deps.sh          # 1. 下载 LLVM 23.1.7 源码（约 130MB）
 bash _tools/build-toolchain.sh     # 2. 打补丁 + 编译 clang/llc/ld.lld + 重建模拟器
