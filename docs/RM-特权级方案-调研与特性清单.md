@@ -1,0 +1,319 @@
+# RM 特权级方案：调研与特性清单
+
+> 状态：调研稿 v0.1（2026-12-17），待选型。目的：为 RM 特权级/内核侧整理一份可勾选的特性清单，供明天拍板先做哪些。
+>
+> 输入：
+> - 现有 RM：标量卷 v1.3.1（class 4 SYSTEM：CSR 12 位 + SYS imm18 0–7；funct3 3–7 预留；class 7 整类 1024 槽预留；64 位空间预留）；ABI v1（已按 M/S/U 三级模型设计，`ecall`、r28/r21–r26 系统调用，r63 为软件零寄存器）。
+> - 可变页大小 MMU 规范（2026-12-13）：56 位 VA / 52 位 PA / 4KB–8TB 任意 2^k 页 / 变粒度 m 页表 / x86 同位 PTE / ASID / TLB 失效语义；其原生场景是云端 3D DRAM 推理加速器的单地址空间 MMU。
+> - RISC-V、Arm A-profile 与 M-profile、x86-64、LoongArch、MIPS、POWER、s390x 的特权模型，以及若干 RISC-V 厂商核的实际取舍。
+>
+> 读法：只想要结论看 §1；明天要拍板看 §6；挑特性看 §4（按编号）；想直接照做看 §5。§2/§3 是调研依据。
+
+## 1. 结论摘要
+
+1. **级数**：主流是 2–4 级。对「能跑 Linux」的 RM，**M/S/U 三级 + RISC-V 兼容的 CSR 分区与 trap 编码**是成本最低、可借鉴代码最多的选择。2 级（M+U 或 S+U）足够 MCU / 加速器 / 自制小内核，有 MIPS、s390x、x86 实际用法、ARMv8-M 的先例。4 级（+H 虚拟化、+安全世界）建议**只预留编码与 CSR 编号，v1 不实现**。
+2. **这份可变页 MMU 规范**的独有价值在「页大小写进 PTE + 每层项数可变（m 6–13）+ 一项一页 + x86 同位 PTE」，对加速器的大块很合适；但它的前提（**单地址空间、无进程切换、区域粒度 1GB**）与 Linux 多进程小页有硬冲突：4KB 页会占掉整个 1GB 区域号；全 4KB 映射的地址空间上限 256GB；64 组 × 16 路 TLB 按 1GB 步长索引时同一区域只能缓存 16 个 4KB 页；§12 允许的最小区域粒度 1MB 也只是把上限抬到 64GB。
+3. **给 CPU 用的最小改动**（我建议的默认路线，§3.2 路线②）：把**区域粒度从 1GB 降到 4KB**——区域号从 `VA[55:30]`（26 位）变为 `VA[55:12]`（44 位），walk 起点 26→44（叶项覆盖公式里的常数 30→12），`Σm` 上限 26→44；不变式 I3/I4 相应改为 `Σm ≤ 44−SZ` / `Σm ≤ 44`；其余几何、PTE、命中、失效语义全部保留。这样 4KB 页可以密集映射，任意 2^k（4KB–8TB）仍能一项一页、精确覆盖（4 级够：取 `Σm = 44 − SZ`，而 6–44 的整数都可由 ≤4 个 6–13 之和凑出；例：4KB=11+11+11+11，2MB=9+9+9+8，512MB=9+9+9，1GB=13+13，8TB=单层 13）。代价：4KB 页 walk 4 级；TLB 索引/大页复制需重新设计（规范 §A.3 的 64×16/1GB 步长只是加速器配置，不是架构约束）；规范文字要改（§1/§3/§5/§A 中「区域号 26 位」「低 18 位恒 0」「1GB 对齐」等）。
+4. **建议第一批**（「最小特权闭环」，约 2–3 天）：A1–A3（三级 + CSR 规则 + 状态 CSR）+ B1–B5、B6、B10、B11（cause / 入口 / 保存 / mret·sret / 基本异常 / r63 入口处理 / ecall）+ J1–J4（LLVM 编码、rmsim、spike-rm、M15 验收）。它把「ecall → 内核 → 返回」和权限检查跑通，不依赖 MMU。
+5. **第二批**（「内核就绪」，再约 2–3 天）：B8 委托 + E1–E4（本地 timer/IPI + 外部中断控制器 + 中断 CSR/入口）+ F1–F3（复位、M 固件、SBI 最小集）+ C1（PMP，可选）。没有 M 固件的自包含小内核可以省掉 SBI，由 S 直接管中断。
+6. **第三批**（「Linux 风格 MMU」，再约 4–6 天）：D1–D9、D11 落到 rmsim/spike-rm + A5 计数器 + J4 的 MMU 用例。至于「最小内核跑 musl」（J6）是另一个量级（+1–2 周）；真正的 Linux 移植（J7）是周–月级，要内核 `arch/rm`、驱动、DTS、内核构建工具链，应与「特权规范」分开估。
+7. **如果你的目标其实是加速器而不是 RM CPU**：这份 MMU 规范按原样（路线①）用就行，特权级不必上 M/S/U，走 §4.K 的轻量 profile（firmware/runtime/workload 隔离 + 配置锁 + 上下文 + fault 上报）；隔离靠 SoC 层 IOMMU/防火墙，而不是 trap 委托。**这是明天第一个要确认的问题。**
+
+## 2. 各家特权模型调研
+
+### 2.1 总表
+
+| 架构（代表厂商） | 特权级 | 当前态 / 切换 | 控制寄存器 | 陷阱入口 / 返回 | 内存保护 / MMU | 中断 | 虚拟化 / 安全 |
+|---|---|---|---|---|---|---|---|
+| **RISC-V**（SiFive、T-Head、Andes、Nuclei、StarFive、香山等） | M / S / U（+ H 可选、D 调试） | CSR 隐式当前态；MPP/SPP 记录遗留态；`mret`/`sret` | 12 位 CSR：`[9:8]` 最低特权、`[11:10]=11` 只读；mstatus/medeleg/mideleg/mtvec/mepc/mcause/mtval/mscratch/… | `mtvec`/`stvec`（direct/vectored），trap 写 epc/cause/tval+状态，不写 GPR；xRET 返回 | PMP（16/64 区，TOR/NA4/NAPOT，L 锁，M 绕过）；Sv32/39/48/57 页表（R/W/X/U/G/A/D/V，satp：MODE+ASID 16+PPN）；Svpbmt/Svnapot/Svadu/Svukte/Svvptc | CLINT（timer+IPI）+ PLIC；或 AIA（APLIC+IMSIC）；mip/mie/mideleg；SBI 由 M 固件代理 | H 扩展（VS/VU、hgatp 两阶段）；Smstateen、Smepmp、Smdbltrp/Ssdbltrp、Sstc、Zicntr；SBI 固件接口 |
+| **Arm A-profile**（Arm、高通、苹果、飞腾/鲲鹏等） | EL0 / EL1 / EL2 / EL3 | PSTATE.CurrentEL；SPSR_ELx 记录遗留；`ERET` | 系统寄存器（S3_… 编码）；VBAR_ELx、ELR_ELx、SPSR_ELx、ESR_ELx、FAR_ELx、SCR_EL3、HCR_EL2、TTBR0/1_EL1、TCR_EL1、MAIR_EL1、ASID | 异常向量表（VBAR + 偏移）；同步/中断/Serror；ERET 恢复 PSTATE | 4K/16K/64K 粒度；TTBR0/TTBR1 双根 + ASID；EL1&0 两阶段（stage1+stage2）；48/52 位 VA、52 位 PA；AP[2:1]、UXN/PXN、AF、nG、contiguous；硬件 A/D | GICv3/v4 + generic timer；DAIF 屏蔽位；中断路由到 EL；FIQ/IRQ/Serror | TrustZone（Secure/Non-secure）；RME（Root/Realm 世界）；MTE/PAC/BTI；PMU；RAS；调试/追踪 |
+| **Arm M-profile**（Cortex-M 等 MCU） | Thread（特权 / 非特权）+ Handler，共 2 级 | CONTROL.nPRIV；MSP/PSP；EXC_RETURN | 系统寄存器（xPSR、PRIMASK/FAULTMASK/BASEPRI、CONTROL、VTOR、SHPR…） | 向量表（VTOR + 偏移）；异常/中断自动压栈 + EXC_RETURN 返回 | 无 MMU；MPU（PMSA v7/v8，区域可配）；TrustZone-M（SAU/IDAU，Secure/Non-secure） | NVIC + SysTick；优先级/抢占 | TrustZone-M；可选 FPU 惰性压栈 |
+| **x86-64**（Intel、AMD、兆芯、海光） | ring 0–3（CPL = CS.RPL；门描述符 DPL 检查） | CS.RPL / CPL；SYSCALL/SYSRET、SYSENTER/SYSEXIT、中断门/陷阱门 | MSR（STAR/LSTAR/CSTAR/FMASK、EFER、GS_BASE/KERNEL_GS_BASE、CR0/CR3/CR4）；IDT；TSS/IST | IDT + 门；硬件压栈（SS/RSP/RFLAGS/CS/RIP，可切栈）；IRET；SYSCALL 不换栈、破坏 rcx/r11 | 4 级（PM L4）或 5 级（LA57）页表；4K/2M/1G；CR3 + PCID；PTE：P/RW/US/PWT/PCD/A/D/PAT/G/全局/NX/PK；硬件置 A/D；SMEP/SMAP/UMIP/PKU/CET | APIC/x2APIC（LAPIC + IOAPIC/MSI）；IDT；优先级；NMI/SMI/MCE | VMX/SVM（root/non-root + EPT/NPT）；SMM（ring −2）；TDX、SEV-SNP 机密 VM/TME 内存加密；IOMMU（VT-d/AMD-Vi） |
+| **LoongArch**（龙芯） | PLV0–PLV3（Linux 用 PLV0 内核 / PLV3 用户；PLV1/2 常规几乎不用） | CRMD.PLV / PRMD.PPLV；ERTN 返回 | CSR（CRMD、PRMD、ECFG、EENTRY、ERA、BADV、ASID、TLBIDX/TLBEHI/TLBELO0/1、PGDL/PGDH、DMW0–3…） | 异常入口（EENTRY）+ 每异常偏移；ERTN | TLB 式 MMU + **软件 refill**；TLB 项带 PS/页大小（大页）；ASID；DMW 直接映射窗；G 位 | 本地定时器、IPI、外部中断控制器（如 extioi/PCIe MSI） | LVZ 虚拟化（root/guest 模式、GSTAT 等） |
+| **MIPS**（MIPS / 龙芯早期） | Kernel / Supervisor / User（Status.KSU 2 位） | KSU + Status 的 UM/EXL/ERL；CP0 | CP0：Status、Cause、EPC、BadVAddr、EntryHi/Lo、Context/XContext、PageMask、Wired、Count/Compare… | 异常向量（BEV + 偏移，带偏移槽）；ERET | TLB 式 MMU，**软件 refill**；PageMask 可变页（4KB–256MB+）；TLB 项 G 位；ASID 8 位；无硬件 walk | CP0 Cause/Status 中断位；外部中断控制器（依 SoC） | VZ 虚拟化 |
+| **POWER**（IBM） | Problem state（MSR.PR=1）/ Privileged（含 Supervisor）/ Hypervisor（HV）/ Ultravisor（UV，POWER9+） | MSR.PR/HV/UV；SRR0/1 | SPR（MSR、SRR0/1、DAR、DSISR、HID、LPCR、PID、PTCR、…） | 异常向量（按中断类）；rfid 返回 | 哈希页表（HPT）或 radix 树 MMU（POWER9+）；段表/SLB；LPAR 分区 | XIVE（POWER9+）；IPI；timer | LPAR、PEF/ultravisor（安全 VM） |
+| **s390x**（IBM Z） | Problem state / Supervisor state（PSW 位） | PSW.problem bit；PSW 新/旧；LOAD PSW 类指令 | 控制寄存器 CR0–CR15（CR1=ASCE）、PSW、前缀寄存器、前缀区、访问寄存器 | PSW 新值（含中断码）+ 新 PSW 装载；SVC/Program 等中断 | DAT：region 3/2/1 表 + segment 表 + page 表（4KB 页、1MB/2GB 大页）；**storage keys**（4KB 块 4 位访问键 + fetch-protection + R/C 位）；访问寄存器/home space | 中断子类（I/O、外部、SVC、program、machine check…）；PSW 屏蔽位 | PR/SM、SIE（解释执行）；LPAR |
+| **加速器 / GPU**（NVIDIA、AMD、Intel、自研） | 无 M/S/U；firmware / host / workload（context）角色 | 配置阶段 → 运行阶段；context/stream 切换 | 控制寄存器 + 上下文页表指针；配置锁 | fault 上报（类型/VA/ASID/访问类型）→ 中断/消息队列 | 每 context 页表 + IOMMU/PASID + ATS；设备侧翻译缓存；权限位少（V/W/U/NX 类） | MSI/MSI-X、fault 中断 | SoC 防火墙/IOMMU；安全启动；机密计算（可选） |
+
+### 2.2 逐家要点与可借鉴处
+
+- **RISC-V**：把「CSR 地址自带最低特权和只读属性」做到最简洁，内核处理 CSR 越权只需查地址位；trap cause 编号与 Linux 映射成熟（0 取指未对齐、1 取指访问故障、2 非法指令、3 断点、4/6 未对齐、5/7 访问故障、8/9/11 ecall(U/S/M)、12/13/15 页故障；中断高位=1：1/3 软件、5/7 定时、9/11 外部、13 计数溢出）；`medeleg/mideleg` 委托是 Linux 的命脉。PMP 是 M 固件与 S 内核隔离的标准答案。近年扩展提醒我们哪些是「后补」的坑：A/D 位软件/硬件策略（Svadu）、Sstc、Smstateen（CSR 访问细粒度开关）、Smepmp（PMP 加强）、Smdbltrp/Ssdbltrp（双陷阱）。厂商核多数实现 M/S/U 子集 + PMP + PLIC/CLINT；MCU 级只做 M(+U)+PMP（如 Nuclei ECLIC、部分 SiFive E 系列）。
+- **Arm A-profile**：EL0–EL3 四级，但 Linux 只用 EL0/EL1（无虚拟化时 EL2/EL3 由固件/安全监控占据）；**TTBR0/TTBR1 双根**把用户/内核高半区天然分开，ASID 在 TTBR 里——对 RM「单根 + U 位」是一个替代设计；硬件 A/D 位 + AF（Access Flag）；GIC 的 distributor/redistributor 模型、generic timer（每核 timer + 虚拟 timer）；TrustZone/RME 说明「安全世界」是独立一级，不适合塞进 M/S/U 三级里。
+- **Arm M-profile**：证明 2 级（Thread/Handler + 特权/非特权）也能构成完整 OS 模型（RTOS）；MPU 是低成本保护；自动压栈/EXC_RETURN 简化了软件，但对 Linux 意义不大（Linux 期望软件保存上下文）。
+- **x86-64**：4 个 ring 里 1/2 无人用 → **少设级数不是问题**；IDT + 硬件压栈/切栈、SYSCALL/SYSRET 的无栈切换 + per-CPU scratch、swapgs 等是性能妥协，RM 的 ABI 已选择「syscall 不改寄存器」（比 x86 好）；PTE 位布局（A/D 硬件置位、U/S、NX、PCID、SMEP/SMAP）是 RM 可变页规范 PTE 的直接来源；SMM/TDX/SEV 说明安全/虚拟化是独立大块；**5 级页表**与 52 位 PA 证明可以扩到 56 位 VA。
+- **LoongArch**：PLV0–3 但 Linux 实际只用 0/3；TLB 式 + 软件 refill 是 MIPS 路线的延续，页表格式/分配器自由度大，但每个 TLB miss 都要进异常，Linux 移植复杂；DMW（直接映射窗）用于内核高半区固定映射——RM 若用可变页 MMU，内核 direct map 也可以参考；LVZ 用独立 guest/root 模式承载虚拟化。
+- **MIPS**：PageMask 是「TLB 内可变页大小」的鼻祖；软件 TLB refill 证明可变页可行，但也说明**硬件 walk + 规范定义覆盖/对齐**（可变页规范正是这样）更适合 Linux 风格内核。
+- **POWER**：problem state 与 privileged 二分 + hypervisor/ultravisor 叠加；radix 树（POWER9）替代哈希页表的历史说明「页表几何可以换代，但进程/地址空间接口要稳」；ultravisor 是「比 hypervisor 更高的可信层」——对应 ARM EL3/RME，说明将来如需机密计算，应该新增一级而非改 M/S/U 语义。
+- **s390x**：只有 problem/supervisor 两态，却支撑成熟多任务 OS；**storage keys** 按 4KB 块给访问键 + fetch-protection + reference/change 位，是在页表之外的第二层保护，启发了「页表权限之外还要有物理内存标签」的安全设计；访问寄存器/home space 是多地址空间切换的一种做法。
+- **加速器/GPU**：没有特权环，靠 context 页表 + IOMMU/PASID + fault 上报 + 固件/主机分工 + 配置只读锁做隔离。**这份可变页 MMU 规范的原生世界就是这里**；若给加速器设计「特权」，本质是角色/上下文隔离，而不是 M/S/U 三级。
+
+### 2.3 对 RM 的借鉴结论
+
+1. 实现 **M/S/U 三级**，编号沿用旧草案与 RISC-V：U=0、S=1、H=2（预留）、M=3；允许裁剪为 M/U 或只 M（MCU/加速器 profile 用 `mstatus` 能力位或单独 `mconfigid` 暴露）。
+2. 系统寄存器用 **12 位 CSR 地址 + RISC-V 分区**（0x000–0x0FF U、0x100–0x1FF S、0x200–0x2FF H、0x300–0x3FF M、0x800–0xBFF 自定义、0xC00–0xFFF 只读）；`[9:8]` 最低特权、`[11:10]=11` 只读；主要 CSR 编号照抄 RISC-V（mstatus=0x300、mtvec=0x305、mepc=0x341、mcause=0x342、mtval=0x343、medeleg=0x302、mideleg=0x303、mscratch=0x340、mip/mie=0x344/0x304、sstatus=0x100、stvec=0x105、sepc=0x141、scause=0x142、stval=0x143、sscratch=0x140、satp=0x180、mhartid=0xF14 等），便于直接对照 RISC-V 文档与 Linux 移植经验。
+3. trap cause 照抄 RISC-V 编号；trap 入口 `mtvec`/`stvec` 支持 direct/vectored；返回指令 `mret`/`sret` 放 SYSTEM 类（见 §4.J1 的编码建议）。
+4. 中断走「本地 timer + IPI + 外部控制器」的 RISC-V 路线（CLINT 风格 + PLIC 风格）；Linux 路线保留 **M 固件 + SBI**，小内核路线允许 S 直管。
+5. MMU 选可变页规范（或 CPU 化变体），不必重造字段风格；x86 同位 PTE 已足够 Linux 内核使用（Linux 对 x86 与 RISC-V 两套 PTE 语义都熟）。
+6. 旧 XJ64 特权草案（`_t/out-of-scope/XJ64-Privilege-Manual.adoc`，11-30）里的 M/S/U、CSR 编号、cause、mret/sret 思路仍可参考；但其 Sv39 页表与旧编码（major 0x04 等）已过时，本次以 v1.3.1 编码 + 可变页规范为准。
+
+## 3. 可变页 MMU 规范与特权级的关系
+
+### 3.1 规范已经给了什么、缺什么
+
+**可直接用**：地址划分（VA 56 / PA 52 / 区域号 26 位 / 区域内偏移 30 位）、任意 2^k 页大小（SZ 0–31 → 4KB–8TB）、变粒度 m 页表（m 6–13、最多 4 级、Σm≤26）、8B PTE（V/W/U/A/NX + L + SZ + PPN，与 x86 同位）、walk 与命中公式、F1–F9 fault 分类与上报要素、ASID（8 位，仅在 TLB）、根寄存器（PA + m_root + ASID + V）、TLB 失效语义（单页/范围/上下文/全失效）、页表修改/并发规则（8B 原子写或先非 V 后 V、屏障、失效后可见性）、软件不变量 I1–I9。
+
+**对 CPU / 多进程而言缺的（正是特权级方案要补的）**：
+
+1. **单地址空间、无进程切换** → 需要每进程根、ASID 扩展、全局映射、内核映射（变量规范只有一个 ROOT 寄存器，没有特权级概念）。
+2. **区域粒度 1GB** → 4KB 页占整个区域号（详见 §3.2）。
+3. **权限位**：只有 V/W/U/A/NX；没有 D（bit6 保留，原 x86 D 位）、没有 G（bit3 可选）、无 R/X 独立位（读=映射即可，取指由 NX 禁；与 x86 同构，可接受）。
+4. **TLB 维护指令只有语义，没有编码**；谁可执行（S/M vs U）、操作数怎么给（VA/ASID/范围）、与屏障的顺序都待定。
+5. **没有特权级/权限检查**：M/S/U 当前态、CSR 访问检查、M 模式访问、内核对用户页访问的 SUM/SMAP 类控制都不在规范里。
+6. **fault 细分码 ↔ trap cause/tval 的映射**未定义（F1–F9 需要落到 cause 12/13/15 或 1/5/7，并保留细分信息）。
+7. **中断、定时器、委托、启动、固件**——属于特权卷，不在这份 MMU 规范。
+
+### 3.2 CPU 化选项（明天最重要的选择之一）
+
+| 选项 | 做法 | 优点 | 代价/风险 | 适用 |
+|---|---|---|---|---|
+| **① 原样** | 区域粒度 1GB，单地址空间，其余照规范 | 零改动；加速器/单地址空间场景完全够用 | 4KB 页占 1 个 1GB 区域号；全 4KB 映射 ≤256GB；1GB 步长 TLB 下同一区域只能缓存 16 页；Linux 多进程 VA 布局与 TLB 抖动不可接受 | 加速器、单地址空间裸机/RTOS、推理芯片 |
+| **② 区域粒度 → 4KB（推荐用于 CPU）** | 区域号 = `VA[55:12]`（44 位）；walk 起点 `pos=44`（覆盖公式常数 30→12）；Σm 上限 44；不变式 I3/I4 改为 `Σm ≤ 44−SZ` / `Σm ≤ 44`；其余几何/PTE/命中/失效语义不变 | 4KB 页密集；任意 2^k（4KB–8TB）仍一项一页、精确覆盖；x86 同位 PTE；≤4 级 | 4KB 页 4 级 walk（比 3 级多一拍）；根表 m 需凑 Σm=44−SZ（6–44 都可凑，存在合法分解，但软件分配器要会拆）；TLB 索引/大页复制要重新设计；规范文字要改（§1/§3/§5/§A 的「区域号 26 位」「低 18 位恒 0」「1GB 对齐」）；Σm 可达 44 需 m 序列合法（如 11+11+11+11） | RM CPU / Linux 路线 |
+| **③ 双模式** | 根寄存器加 MODE：0=可变页（加速器/大块），1=标准 4 级 9 位 walk（Sv39/48 风格，小页密集、大页 2MB/1GB） | 兼容传统内核 mmap；大块映射仍可用可变页 | 两套 walk/PTE/TLB/失效；规范与验证翻倍；复杂 | 同时要 Linux 兼容与可变页卖点 |
+| **④ 暂不做 MMU** | 先把 M/S/U + trap + 中断做出来，内核用单地址空间/物理地址 | 最快跑起自包含内核/RTOS；先验证特权模型 | 没有页保护/进程隔离；mprotect/munmap 继续空实现；离 Linux 更远 | 包 0/1 阶段 |
+
+**② 的可行性验算**（按规范 §3/§5 原样推）：把区域粒度定为 4KB 后，区域号是 44 位，`Σm` 由 6–13 的 ≤4 个数相加；其可达集合为 `{0} ∪ [6,13] ∪ [12,26] ∪ [18,39] ∪ [24,44]`，即 6–44 连续。对 4KB–8TB 的每个 2^k（k=12+SZ），取 `Σm = 44 − SZ ∈ [13,44]`，叶项覆盖 `2^(56−Σm) = 2^(12+SZ)` 恰为页大小，页基址由路径高位决定并自然按 2^k 对齐；叶子项约束 `12+SZ ≤ 56−Σm` 取等号成立。例：
+
+| 页大小 | SZ | Σm=44−SZ | 一条合法 m 序列 | 层数 |
+|---|---|---|---|---|
+| 4 KB | 0 | 44 | 11+11+11+11 | 4 |
+| 64 KB | 4 | 40 | 10+10+10+10 | 4 |
+| 2 MB | 9 | 35 | 9+9+9+8 | 4 |
+| 8 MB | 11 | 33 | 11+11+11 | 3 |
+| 512 MB | 17 | 27 | 9+9+9 | 3 |
+| 1 GB | 18 | 26 | 13+13 | 2 |
+| 8 TB | 31 | 13 | 13 | 1 |
+
+TLB 命中公式原样可用：TAG 存 `VA[55:12]` 的 44 位，`hit = ((VA[55:12] ^ TAG) & ~((1<<SZ)-1)) == 0`，`PA = PA_BASE | (VA & ((1<<(12+SZ))-1))`；只是不再有「TAG 低 18 位恒 0」。索引步长/组数/相联度属实现，不应写进架构（CPU 的 TLB 可按 VA 低位索引，大页按组复制或分离大页 TLB）。
+
+**如果目标是加速器**（单地址空间、大块、27TB 级负载），请**保持路线 ①**：1GB 区域粒度正是为「块基址 1GB 对齐、一块一页、TLB 一项一块」服务的，改成 4KB 反而让 TLB 条目数/标签位不划算；此时特权级只需 §4.K。
+
+### 3.3 无论选哪条，CPU 化都要补的（对应 §4 的 D/H 项）
+
+- 根寄存器特权访问 + 每进程根 + ASID（D1/D2/D5）；
+- PTE 补 D 位（bit6，与 x86 同位）、可选 G 位（bit3）；U=0 仅 S/M 可访问；NX/SUM/SMAP（D3/H2）；
+- TLB 维护指令编码与特权（D6）；
+- fault F1–F9 → trap cause/tval 细分（D4/B7）；
+- A/D 位策略（D8：A 硬件置位 vs 不置；D 位硬件置位 vs 软件写保护）；
+- 内核映射/direct map/MMIO（D9/D12）；
+- 多核 TLB shootdown（G4）、SMP 内存模型确认（G3）。
+
+## 4. 特性清单（按编号挑）
+
+> 工作量：**S** ≤0.5 天，**M** 0.5–2 天，**L** 2–5 天，**XL** >1 周；按「规范 + LLVM + rmsim + spike-rm + 测试」估，不含 RTL 与完整内核移植。
+> 建议：**P0** 最小闭环必做，**P1** 内核就绪，**P2** 增强，**P3** 远期/仅预留。「参考」是主要可借鉴的厂商做法。
+
+### A. 特权级与系统状态
+
+| ID | 特性 | 要点 | 参考 | 工作量 | 建议 |
+|---|---|---|---|---|---|
+| A1 | 三级特权 M/S/U（可裁剪） | 编码 U=0、S=1、H=2 预留、M=3；当前特权 + 遗留特权；支持 M/U 二级或仅 M 的实现裁剪（用能力位/配置暴露）；H 只留编号 | RISC-V、LoongArch、旧 XJ64 草案 | S | P0 |
+| A2 | CSR 空间分区与访问规则 | 12 位 CSR=4096；`[9:8]` 最低特权、`[11:10]=11` 只读；越权或写只读 → 非法指令 trap；WARL/保留位写 0 或忽略；CSR 读写的原子/顺序语义 | RISC-V | S | P0 |
+| A3 | 状态 CSR：mstatus/sstatus | MIE/SIE、MPIE/SPIE、MPP/SPP、MPRV（M 代替 S/U 访存）、SUM（S 访问 U 页）、MXR（可选）、TVM/TW/TSR（可选）；中断使能栈由硬件在 trap/xRET 维护；sstatus 是 mstatus 的受限视图 | RISC-V | M | P0 |
+| A4 | 标识 CSR | mhartid、mvendorid、marchid、mimpid；多 hart 场景的 hart 编号来源 | RISC-V | S | P1 |
+| A5 | 计数器与 U 可读控制 | mcycle/minstret（M 可读写）、cycle/time/instret（S/U 受 mcounteren/scounteren 控制）；已有 rdcycle/rdtime 指令接入 CSR 并加权限；mcountinhibit | RISC-V Zicntr | M | P1 |
+| A6 | 能力/配置探测 | mconfigid 或 misa 风格位图：是否有 S/U/H/PMP/MMU/PMU/调试；给内核/驱动/DT 探测；也用于「实现裁剪」 | RISC-V misa + 自定义 | S | P2 |
+| A7 | 预留特权编码（H、Debug、安全世界） | 在 CSR 编号、cause/中断号、SYS 操作号、编码空间里留位；v1 不实现，文档写清楚 | RISC-V H/D、ARM EL2/EL3、POWER UV | S | P3（只预留） |
+
+### B. Trap / 异常模型
+
+| ID | 特性 | 要点 | 参考 | 工作量 | 建议 |
+|---|---|---|---|---|---|
+| B1 | 同步异常 cause 编码 | 照 RISC-V：0 取指地址未对齐、1 取指访问故障、2 非法指令、3 断点、4 load 未对齐、5 load 访问故障、6 store/AMO 未对齐、7 store/AMO 访问故障、8/9/11 ecall(U/S/M)、12/13/15 取指/load/store 页故障；48+ 留自定义 | RISC-V | S | P0 |
+| B2 | 中断 cause 编码 | 最高位=1 表示中断（或独立 CSR）；低位照 RISC-V：1 S 软件、3 M 软件、5 S 定时、7 M 定时、9 S 外部、11 M 外部、13 计数溢出；其余保留 | RISC-V | S | P0（编号先定） |
+| B3 | 陷阱入口 CSR：mtvec/stvec | BASE 4 字节对齐（RM 指令 32 位定长）+ MODE：0 direct、1 vectored；委托后走 stvec；写 mtvec/stvec 的权限 | RISC-V | S | P0 |
+| B4 | 陷阱保存 CSR | mepc/sepc、mcause/scause、mtval/stval、mscratch/sscratch；硬件只写 PC 与 CSR（不写任何 GPR）；tval 内容：非法指令=指令字、访存/页 fault=VA、ecall=0、断点=PC/0 约定 | RISC-V | M | P0 |
+| B5 | 返回指令 mret/sret | 恢复特权（MPP/SPP）、中断使能（MPIE/SPIE）与 PC（mepc/sepc）；权限：mret 仅 M，sret 仅 S（M 中是否允许由实现定，默认非法）；不修改 GPR；与 trap 入口成对约定 | RISC-V、旧 XJ64 草案 | M | P0 |
+| B6 | 基本同步异常 | 非法指令、ebreak、ecall、取指未对齐、未对齐 load/store；默认行为与优先级；未分配编码/越权 CSR 都落到非法指令 | RISC-V、ARM | S | P0 |
+| B7 | 访问故障与页故障 | 取指/load/store 访问故障（1/5/7）与页故障（12/13/15）；可变页 F1–F9 细分（V=0、m 非法、Σm 越界、层数超限、页大小超覆盖、PPN 未对齐、表未对齐、权限、跨页/页外 F9）→ cause + tval（+ 可选细分 CSR）；walk 自身访存故障 | RISC-V + 可变页规范 §6 | M | P1 |
+| B8 | 异常/中断委托 medeleg/mideleg | S 可处理 U 的异常/中断；委托后 cause、特权、tval 规则；S 不能再委托；M 保留拦截权（如 ecall from S 不委托给 S） | RISC-V | M | P1 |
+| B9 | 异常/中断优先级与嵌套 | 同步异常优先；中断间优先级；进入 trap 清当前级中断使能；S 中断在 M 的抢占策略（M 是否屏蔽 S）；异常优先级表 | RISC-V、ARM | S | P1 |
+| B10 | 陷阱入口与 r63 / 上下文（**RM 特有**） | RM 无硬件零寄存器：入口不得假设用户 r63=0 也不得破坏它——先保存全部 GPR（含 r63），再 `lu12i r63, 0` 进入编译内核代码；返回前恢复用户 r63；用 mscratch/sscratch 换 sp；与 ucontext/signal 帧（64 GPR + PC）一致 | RM ABI §2、§5 | M | P0 |
+| B11 | ecall 语义 | U→S cause 8（syscall）；S→M cause 9（SBI）；M→M cause 11；ecall 本身不改 GPR；保持 ABI 契约「syscall 只改写 r21，其余（含 r63）与进入时相同」 | RISC-V、ABI §4 | S | P0 |
+| B12 | 双陷阱/嵌套保护 | 每级 double-trap 标记（mmode/smode double trap）；二次 trap → 紧急入口/停机；防入口故障/栈溢出死循环 | RISC-V Smdbltrp/Ssdbltrp | M | P2 |
+| B13 | NMI / 严重错误 | 看门狗、ECC、总线致命错误；不可屏蔽（或最高优先）；可选 | ARM Serror、RISC-V NMI | M | P2 |
+| B14 | WFI 语义 | S/M 可执行；U 执行 → 非法指令（或 NOP，二选一并文档化）；唤醒条件：任意使能中断挂起；不保证一定睡下去；与 TW 位 | RISC-V WFI | S | P1 |
+| B15 | fence / fence.i 特权语义 | 已存在；U 可执行 fence.i（自修改代码/加载器）或按实现限制；M/S 可用；与 TLB/取指屏障的关系 | RISC-V Zifencei | S | P1 |
+
+### C. 物理内存保护与 M 模式约束（无 MMU 也能用）
+
+| ID | 特性 | 要点 | 参考 | 工作量 | 建议 |
+|---|---|---|---|---|---|
+| C1 | PMP 风格物理内存保护 | N=16 或 64（可配；更少也行）；OFF/TOR/NA4/NAPOT；R/W/X；L 锁（锁后 M 也受限）；M 默认绕过；违规 → 访问故障（1/5/7）或独立 cause；S/U 检查 | RISC-V PMP | L | P1（MCU/二级 profile 则 P0） |
+| C2 | 默认策略 | 未命中任何 PMP 区的 S/U 访问拒绝（默认拒绝）；M 模式默认放行仅 L 条目约束；取指也查 PMP | RISC-V | S | P1 |
+| C3 | M 模式访问用户/监管内存：MPRV/MPP | M 固件/内核代替 S/U 执行 load/store（如 copy_from_user）；受 PMP 检查；由 mstatus.MPRV + MPP 控制 | RISC-V | S | P1 |
+| C4 | PMA / 内存属性（可选） | Device vs Normal、可缓存性；MMIO 不可取指/不可投机；简单实现可按地址段静态属性；与 PTE 中 PWT/PCD 位配合 | x86 PAT/MTRR、RISC-V PMA | M | P2 |
+| C5 | 缓存维护（可选） | fence.i 已有；dcache clean/flush/invalidate 指令；DMA 一致性假设（若无硬件一致性，需要软件维护） | RISC-V Zicbom 类 | M | P2 |
+
+### D. MMU（可变页规范落地 + CPU 适配）
+
+| ID | 特性 | 要点 | 参考 | 工作量 | 建议 |
+|---|---|---|---|---|---|
+| D0 | 路线决策（§3.2） | ①原样 1GB/单地址空间；②区域粒度 4KB（推荐 CPU）；③双模式；④暂不做。**先拍板，后面的 D 项都依赖它** | 本文 §3.2 | — | P0（决策） |
+| D1 | 根寄存器（satp 风格） | 字段：MODE + PPN（40 位，PA[51:12]）+ m_root + ASID + V；S 可写、M 可读写；切根顺序（写 PA/m_root → 屏障 → 全失效 → 置 V → 屏障）；V=0 任何访问 fault；与 TVM | 可变页规范 §8、RISC-V satp | M | P0 |
+| D2 | 翻译使能与特权 | M 裸机（MPRV 时按 MPP 访问）；S 可裸/可译（satp=0 或 V=0）；U 必须翻译；S 写 satp 权限；取指/load/store 均受翻译 | RISC-V、ARM | S | P0 |
+| D3 | PTE 格式与权限 | V/W/U/A/NX + L + SZ + PPN（x86 同位）；保留位检查；**加 D 位（bit6，与 x86 D 同位）**；**G 位（bit3，可选，全局页）**；U=0 仅 S/M；读=映射即可读；NX=不可取指；W=写 | 可变页规范 §4、x86 PTE | M | P0 |
+| D4 | walk 引擎与 fault 映射 | 按规范 §5 的可变 m walk；层数/Σm/SZ 合法性检查；F1–F9 → cause/tval（可选细分 CSR）；页表读取本身访问故障；跨页访问 F9 与未对齐规则（软件不得产生，硬件可拆或 fault） | 可变页规范 §5/§6 | L | P0/P1 |
+| D5 | 上下文 / ASID / 内核映射 | ASID 8→16 位（§12 允许 4–16）；ASID 分配与失效；G 全局页；单根（内核 U=0 映射与用户同根）vs 双根；进程切换与 ASID 复用安全 | RISC-V ASID、ARM TTBR/ASID | M | P1 |
+| D6 | TLB 维护指令 | 四类：单页（ASID+VA）、范围（ASID+VA 区间）、上下文（ASID）、全失效；操作数/编码（SYSTEM SYS 或 class 7）；特权：S/M 可执行、U 越权 trap；语义：完成后新查询不命中旧项（规范 §9.3）；多核 shootdown 靠 IPI（G4） | 可变页规范 §9.3、RISC-V sfence.vma | M | P1 |
+| D7 | 页表修改 / 并发 / 原子性 | 8B 项原子写；无 8B 原子写时先写非 V 字段最后置 V；写后屏障；失效后可见性；软件不变量 I1–I9；页表行与数据同缓存时的可见性 | 可变页规范 §9/§10 | S | P1 |
+| D8 | A / D 位策略 | A：硬件置位 vs 永不更新（软件按已访问处理）；D：硬件写置位 vs 软件写保护（W=0 + fault）；超页 A/D 回写需校验 PPN；Linux 回收/写回需要 D | 规范 §4.5、x86 A/D、RISC-V Svadu | M | P1 |
+| D9 | 页表分配器与映射规则（软件） | 页大小/对齐/整页生命周期（不改变大小、不重映射）；超页选择（512MB/8MB 等不在档位的大块）；根表 m 选择与 Σm 分解；内核 direct map/MMIO 布局；mmap/栈/堆地址策略 | 可变页规范 §10、页表方案简介 | S | P1 |
+| D10 | TLB 微架构（实现层） | 组相联/组数/相联度/索引步长（**架构只定语义，不定 64×16/1GB 步长**）；大页按组复制或分离大页 TLB；ASID tag；与失效指令的配合；rmsim 可先做软件遍历的小 TLB | 规范 §A、RISC-V/ARM TLB | M | P2 |
+| D11 | 硬件 walk vs 软件 walk | rmsim/spike-rm 先用软件 walk 验证规范与页表；RTL 再决定硬件 walk（推荐，Linux 友好）；两者行为一致（fault 优先级、A/D） | RISC-V 硬件 walk、MIPS 软件 refill 对比 | M | P1（实现） |
+| D12 | 内存属性 / MMIO | MMIO 映射（V/W/NX、uncached、不可投机/不可取指）；PTE 中 x86 PWT/PCD/PAT 位在规范里被占用 → 用 PMA 或另定位；DMA 缓冲属性 | x86 PAT、RISC-V PMA/Svpbmt | M | P2 |
+| D13 | 两阶段翻译 / H 扩展 | hgatp 风格 stage2（G-stage）+ VS/VU；hedeleg/hideleg、vstvec/vsatp、两阶段 fault 区分；v1 只预留 | RISC-V H、ARM EL2 | XL | P3 |
+| D14 | IOMMU / 设备上下文 | 设备页表、PASID/上下文标识、ATS；SoC 系统级，不在核内；加速器协同时重要 | ARM SMMU、Intel VT-d、AMD-Vi | XL | P3 |
+
+### E. 中断、定时器与平台设备
+
+| ID | 特性 | 要点 | 参考 | 工作量 | 建议 |
+|---|---|---|---|---|---|
+| E1 | 本地 timer + 软件 IPI | 每 hart 的 64 位 mtime/mtimecmp + msip；CLINT 风格内存映射或 CSR；mtime 频率/位宽约定；与 rdtime 一致 | RISC-V CLINT | M | P1 |
+| E2 | 外部中断控制器 | PLIC 风格：源号、优先级、使能、claim/complete、target hart；或 APLIC direct 模式；IRQ 号/路由表/设备树绑定 | RISC-V PLIC/APLIC | L | P1 |
+| E3 | 中断 CSR 与委托 | mie/mip、sie/sip、mideleg；MIE/SIE 层级；挂起位语义（边沿/电平）；中断进入/退出流程；与 trap 委托配合 | RISC-V | M | P1 |
+| E4 | 中断入口 / 向量 | cause 高位；mtvec/stvec vectored 模式（中断号 → 偏移）；direct + 软件分派（Linux 风格） | RISC-V | S | P1 |
+| E5 | S 模式定时器（Sstc 风格） | stimecmp：S 直接设定时器不陷 M（减少 SBI 往返）；或只走 SBI 代理 | RISC-V Sstc | M | P2 |
+| E6 | AIA 风格扩展 | APLIC + IMSIC（MSI 直接进 hart 的中断文件）、虚拟中断；AIA 对 Linux 可选 | RISC-V AIA | L | P3 |
+| E7 | 中断亲和 / 路由 | 多 hart：外部中断指定目标 hart；PLIC target/优先级；IPI 目标选择；网关 | PLIC/GIC | S | P2 |
+| E8 | 平台最小设备 | UART（16550 或简单 MMIO，配 SBI console）、timer、IPI、poweroff/reboot；rmsim/spike 的 HTIF/syscall 模式保留 | RISC-V virt、ARM virt | M | P1 |
+| E9 | 设备树 / 平台描述 | DTB 节点：cpus、memory、interrupt-controller、timer、serial；compatible 字符串；DTB 放哪/怎么传；也可先自定义 boot info | Linux RISC-V DT | M | P2 |
+| E10 | 时间基准 / 墙钟 | timebase 频率（如 10MHz）；mtime 固定频率；墙钟（RTC/固件）；没有 vDSO 时 time 走 syscall | RISC-V timebase | S | P2 |
+
+### F. 固件、启动与 SBI
+
+| ID | 特性 | 要点 | 参考 | 工作量 | 建议 |
+|---|---|---|---|---|---|
+| F1 | 复位与启动约定 | 复位向量/ROM 位置；boot hart（如 hart0）从复位走，其余 hart 自旋等 IPI；入口参数 a0=hartid、a1=DTB/固件信息（或自定义）；复位特权级=M | RISC-V、ARM | S | P1 |
+| F2 | M 模式固件职责 + SBI 最小集 | timer 设置、IPI 发送、console 读写、关机/重启、hart 状态、远程 fence（可选）；S 用 ecall（cause 9）进 M；M 固件也可做 PMP 配置与委托设置 | RISC-V SBI | M | P1 |
+| F3 | SBI 调用约定 | EID/FID/参数/返回值/错误码；寄存器分配需明确（例如 r28=EID、r27=FID、r21–r26 参数、r21/r22 返回；或完全复用 syscall 的 r28/r21–r26，r21 返回），与用户态 syscall 约定分开写清；扩展号空间与版本 | RISC-V SBI | S | P1 |
+| F4 | 启动流程与模式选择 | M 固件 → S 内核 → U 程序；没有 M 固件时支持「直接 S 模式启动」的自包含内核（省 SBI，S 直管中断）；复位默认模式写清楚 | ARM Linux、RISC-V | S | P1 |
+| F5 | 启动信息 / DTB 传递与校验 | DTB 地址/大小/magic；无 DTB 时的最小平台描述；与 E9 配合；可选 ACPI（远期） | Linux RISC-V | S | P2 |
+| F6 | 电源管理 / 关机重启 | SBI shutdown/reset；WFI 深度；多核停机（hart 停止/启动协议） | SBI、PSCI | S | P2 |
+| F7 | 固件/内核 ABI 版本与能力协商 | SBI 版本探测；固件能力位；e_flags 可加「特权/ABI 版本」位（现在 bit10–31 保留） | SBI、ABI §7 | S | P2 |
+
+### G. 多核与同步
+
+| ID | 特性 | 要点 | 参考 | 工作量 | 建议 |
+|---|---|---|---|---|---|
+| G1 | 多 hart 与 hartid | mhartid；hart 数量来自 DTB/固件；hart 启动/停止状态 | RISC-V | S | P1 |
+| G2 | IPI（软件中断）接口 | 硬件源在 E1；本条指发送/接收接口：SBI send_ipi 或 S 直写 msip；目标 hart 集合 | RISC-V | S | P1 |
+| G3 | 多核内存模型确认 | 现有 AMO/CAS + fence（ABI §8.5）在 SMP 下是否足够；release/acquire/seq_cst 语义；LR/SC 不做，CAS 可用；文档明确「SMP 假设」 | RISC-V A 扩展、ABI §8.5 | S | P1 |
+| G4 | TLB shootdown 协议 | 修改映射后：写 PTE → fence → 本地 tlbi → 发 IPI 给其他 hart → 对端执行 tlbi/fence；ASID 复用安全；内核文档 + 测试 | Linux shootdown | S | P1 |
+| G5 | 缓存一致性假设 | I/D cache、DMA、MMIO 的假设；fence.i 与 I-cache；可选 cache 维护指令（C5）；无硬件一致性时的软件责任 | RISC-V Zicbom、ARM | M | P2 |
+
+### H. 安全 / 隔离
+
+| ID | 特性 | 要点 | 参考 | 工作量 | 建议 |
+|---|---|---|---|---|---|
+| H1 | 页级隔离（基本） | U=0 仅 S/M 可访问；U 页不可被 S 执行（若做 SMEP）；NX 禁取指；写保护；由 D3 权限检查统一实现 | RISC-V/ARM/x86 | S | P1（随 D3） |
+| H2 | SMEP / SMAP 类控制 | 内核态执行用户页/访问用户页的控制位（sstatus 位）；copy_from_user 打开 SMAP 的窗口；x86 CR4.SMEP/SMAP、RISC-V SUM 的演进版 | x86、RISC-V | M | P2 |
+| H3 | 内核访问用户内存的安全路径 | access_ok 检查 + 显式 user load/store 或 MPRV/SUM；缺页/越权处理；与 B7 配合 | Linux x86/RISC-V | M | P2 |
+| H4 | PMP 锁定 / 固件保护 | L 位锁条目；M 固件代码/数据不可被 S/U 改写；PMP 配置后锁定（与 C1 同实现） | RISC-V PMP | M | P2 |
+| H5 | 调试访问控制 | 仅 Debug/M 可访问调试 CSR；外部调试认证/安全生命周期（可选）；不暴露内核内存给非授权调试 | ARM/RISC-V Debug | M | P2 |
+| H6 | 高阶安全（远期） | 内存标记（MTE）、指针认证（PAC）、内存加密/TME、可信执行（TDX/SEV/RME 类）、RAS | ARM/x86/IBM | XL | P3 |
+
+### I. 调试、追踪与性能
+
+| ID | 特性 | 要点 | 参考 | 工作量 | 建议 |
+|---|---|---|---|---|---|
+| I1 | Debug 模式最小集 | debug 特权；dcsr/dpc/dscratch 等；ebreak 进 debug（或 trap）；单步；halt/resume；外部调试器经抽象命令接口（可选） | RISC-V Debug、ARM | L | P2 |
+| I2 | 硬件断点/观察点 | 2–4 个地址/范围匹配；取指/读/写触发；与 I1 配合 | ARM/RISC-V | M | P3 |
+| I3 | PMU | mhpmcounter/mhpmevent；事件：cycles/instret/cache/TLB miss/分支；mcountinhibit；S/U 可读控制（mcounteren） | RISC-V PMU、ARM PMU | M | P2 |
+| I4 | 追踪（trace） | trace encoder / ETrace / 指令流追踪；可选，成本高 | ARM ETM、RISC-V E-Trace | XL | P3 |
+
+### J. 工具链、模拟器、验证与文档
+
+| ID | 特性 | 要点 | 工作量 | 建议 |
+|---|---|---|---|---|
+| J1 | LLVM 编码与汇编 | 新指令：mret/sret、TLB 维护（tlbi/sfence 类）、可选 cache 指令；CSR 助记符与特权 CSR 名（可先用编号）；汇编/反汇编/编码表更新；内联汇编可用（内核/C 代码用）；**编码建议**：沿用 SYSTEM class 4 SYS（funct3=2）的 imm18=8.. 给 mret/sret/tlbi 等（示例：8 mret、9 sret、10–13 tlbi 四种、14+ cache/预留），或启用 funct3=3..；保留 funct3 3–7 给更大的系统族，由编码规范拍板；CSR 指令已支持，只需加 CSR 名表与权限语义 | M | P1 |
+| J2 | rmsim 特权 + MMU | 特权状态机（M/S/U、MPP/SPP）、CSR 权限、trap/委托/返回、walk/TLB、timer/IPI/PLIC、MPRV、SBI stub；保持现有 syscall 仿真与已有 30 项验收兼容（默认仍按 M/U 直跑模式工作） | L | P1 |
+| J3 | spike-rm（rm-spike）对齐 | 同上；独立实现交叉验证（diff-test 思路已有）；`cfg.priv=MSU` 已设置但无权限语义，需补 | L | P1 |
+| J4 | 验收 M15+ | trap 闭环（ecall→handler→mret）、CSR 越权/只读 trap、委托、异常优先级、timer/IPI/PLIC、页表 walk/F1–F9/超页（4KB/2MB/512MB/1GB/8TB）/ASID/TLB 失效、SBI 调用、多核 IPI；新增 accept-all 阶段与独立用例 | M | P1 |
+| J5 | 文档 | 《RM 特权架构手册》（或 RM-ISA-Manual 卷 II）；编码规范/预留表更新；ABI 更新（ecall 进 S、e_flags 特权位、内核保留 r63/信号帧状态）；可变页 MMU 规范 CPU 化修订或双模式说明；README/对比文档 | M | P1 |
+| J6 | 最小固件 + 最小内核 | M 固件（启动/中断/SBI）+ S 内核（启动、trap、委托、简单页表、syscall 转发到 musl ABI、信号/线程以 rmsim 模拟为先）；能跑 hello/printf/malloc/pthread；这是「自有内核」，不是 Linux | L–XL | P2 |
+| J7 | Linux 移植（远期） | `arch/rm` 全套（boot/trap/MMU/TLB/irq/timer/console/驱动/DTS/上下文切换/信号/原子）；内核构建工具链；周期级；与本清单分开估 | XL | P3 |
+| J8 | 随机/差分验证 | 随机特权状态机（CSR/委托/异常/trap 组合）与随机页表 walker fuzz；rmsim vs spike-rm 差分；可选形式化；防止边界 bug | M | P2 |
+
+### K. 加速器 / 单地址空间轻量 profile（若目标其实是加速器）
+
+> 这份可变页 MMU 规范的原生场景是加速器的单地址空间 MMU：没有进程切换、块级生命周期；此时「特权级」不需要 M/S/U，核心是角色隔离 + 配置锁定 + 上下文/fault 隔离。若要做「加速器特权方案」，建议只做下面 4 项（0.5–1 天）：
+
+| ID | 特性 | 要点 | 工作量 |
+|---|---|---|---|
+| K1 | 阶段与配置锁 | firmware 初始化阶段可写 MMU/根/权限配置，进入 runtime 后只读锁定（类似 PMP L 位）；可加安全启动校验（可选） | S |
+| K2 | 上下文隔离与 fault 上报 | 上下文/ASID 标识 + 页权限（V/W/U/NX）+ 越权 fault（类型/VA/ASID/访问类型）；fault 队列/中断；任务间上下文切换（ASID/根切换） | S–M |
+| K3 | 单地址空间 / 整页生命周期 | 保持规范：无换页、无进程切换；整页分配/释放、页生命周期内不改大小/不重映射（I7）；TLB 失效按 ASID/范围/全局 | S |
+| K4 | SoC 层隔离（系统级） | 设备/主机/加速器之间的防火墙、IOMMU/SMMU 类隔离；MMU 只做翻译；设备源 ID/过滤；DMA 范围限制 | M（系统级） |
+
+> 若加速器内部还带控制 CPU（RISC-V/RM 核），CPU 核本身照 M/S/U 走；MMU 用哪条路线取决于它是 CPU 核的 MMU 还是设备侧 MMU。
+
+## 5. 组合方案与建议顺序
+
+### 5.1 如果按推荐路线，v1 基线长这样
+
+- **级**：U=0、S=1、H=2 预留、M=3；v1 实现 M/S/U，可裁剪（M/U 或仅 M）。
+- **CSR**：12 位，RISC-V 分区与主要编号；mstatus/medeleg/mideleg/mtvec/mepc/mcause/mtval/mscratch/mie/mip/mcounteren/mcycle/minstret/mhartid/mvendorid/marchid/mimpid；S 模式 sstatus/stvec/sepc/scause/stval/sscratch/sie/sip/scounteren/satp/stimecmp（可选）。
+- **Trap**：cause 照 RISC-V；mtvec/stvec direct/vectored；mret/sret；tval 语义；不自动保存 GPR；入口先保存全部 GPR（含 r63）再清 r63。
+- **中断**：本地 timer + IPI（CLINT 风格）+ PLIC 风格外部控制器；M 固件 + SBI 最小集（Linux 路线）；S 直管作为无固件选项。
+- **MMU**：可变页规范 CPU 化（路线②：4KB 区域粒度）+ D 位（bit6）与 G 位（bit3）+ ASID 16 + TLB 维护指令；根寄存器在 S 模式；M 裸机/MPRV。
+- **先不做**：H 虚拟化、PMP（可选后加）、Debug、PMU、高阶安全。
+
+### 5.2 组合包（按「做完能解锁什么」分）
+
+| 包 | 包含特性 | 解锁什么 | 粗略估算 | 依赖/前提 |
+|---|---|---|---|---|
+| **包 0：最小特权闭环** | A1–A3、B1–B6、B10、B11、J1（mret/sret/CSR 名）、J2/J3（模式+CSR+trap）、J4（基本用例） | ecall→内核→mret/sret 跑通；CSR 越权/只读 trap；M/S/U 切换；给后续中断/MMU 一个可验证底座 | **约 2–3 天** | 无；不依赖 MMU |
+| **包 1：内核就绪** | 包 0 + B8、B9、B14、E1–E4、F1–F4、A4/A5（可选 C1/C2） | 定时器/外部中断/委托可用；M 固件 + S 内核最小骨架；能写「单地址空间小内核」 | **再 2–3 天** | 包 0；PLIC 是 L 项可先简化 |
+| **包 2：Linux 风格 MMU** | 包 1 + D1–D9、D11、G3/G4、J4 的 MMU 用例 | 页表 walk/TLB/页故障/超页/ASID/TLB 失效生效；进程地址空间可模拟；配合 J6 可跑用户态页保护 | **再 4–6 天** | D0 先拍板选 ②/③；改动较大 |
+| **包 3：最小内核跑 musl** | 包 2 + J6 + E8（+ F5/D9） | S 内核 + 页表 + SBI + syscall 转发，能跑静态 musl hello/printf/malloc/线程；**不是 Linux** | **再 1–2 周** | 包 2；工作量大在天数级 |
+| **包 4：增强（选做）** | H2/H3、I1–I3、C1、E5、E7、E9、D10、D12、J8、A6 | 安全隔离、调试、性能计数、更完整平台 | 每项 0.5–5 天 | 相应前置 |
+| **包 K：加速器轻量** | K1–K4 | 加速器角色隔离/配置锁/fault 上报（若目标为加速器） | **0.5–1 天** | 保持可变页规范原样（路线①） |
+
+### 5.3 如果只做一天，做哪个
+
+优先 **包 0 的骨架**：A1–A3 + B1–B5 + B6 + B10 + B11 + J1（先只加 mret/sret 两条编码，其余用 `.word`）+ J2（rmsim 的 M/S/U/CSR/trap 模式）+ J4（最小 M15 用例）。理由：trap/CSR/特权模型是所有后续特性（中断委托、MMU fault、SBI、调试）的共同底座；而且现有 LLVM 已经支持 CSR 指令与 ecall，rmsim/spike-rm 已有 CSR 数组与 mepc/mcause/mtvec 雏形，改动最集中、最快见效。**MMU 是第二个独立的大块，等 D0 拍板后再动。**
+
+## 6. 明天要拍板的问题
+
+| 编号 | 问题 | 选项 | 我的建议 | 影响 |
+|---|---|---|---|---|
+| Q1 | 目标对象？ | RM CPU（Linux 路线）/ 加速器单地址空间 / 两者 | **RM CPU**；如果两者，加速器 K 另花半天 | 决定 §3.2 路线与是否做 §4.K |
+| Q2 | 特权级数？ | M/S/U（+H 预留）/ M+U（最简）/ 4 级（+H） | **M/S/U，H 只预留**；MCU 级可裁剪 M/U | 决定 A1/A7 与 CSR 编号 |
+| Q3 | MMU 形态？ | ① 原样 1GB / ② 区域粒度 4KB（CPU 化）/ ③ 双模式 / ④ 暂不做 | **CPU 走 ②**；若这份规范不改，则 ④ 先做特权+中断，MMU 后面再定 | 决定 D0 及 D1–D12 的规范文字 |
+| Q4 | 中断与固件？ | S 直管（无 M 固件）/ M 固件 + SBI | Linux 路线用 **M 固件 + SBI**；小内核可 S 直管 | 决定 F2/F4/E3 的复杂度 |
+| Q5 | 中断控制器？ | CLINT + PLIC 最小 / 仅本地 timer+IPI / AIA | **CLINT + PLIC**（先最小、Linux 兼容） | PLIC 是 L 项，可后补 |
+| Q6 | 安全/PMU/调试/H？ | 这轮做 / 只预留 | **只预留**；PMP 放 P1 可选，SUM/SMAP 与调试放 P2 | 控制范围 |
+| Q7 | D/G 位与 A/D？ | 加 D/G（x86 同位）/ 保持规范原样（无 D/G） | CPU 路线加 **D=bit6、G=bit3**；A 硬件置位、D 硬件置位（或写保护）二选一 | 影响 PTE 语义与 Linux 回收 |
+| Q8 | 第一刀？ | 包 0 / 包 0+1 / 直接 MMU / 加速器 K / 自选 ID | **包 0（2–3 天）**，做完接包 1 或包 2 | 决定明天的任务拆分 |
+
+## 7. 参考
+
+**本地**：
+- [RM-ISA-Manual.adoc](../RM-ISA-Manual.adoc)（标量卷 v1.3.1，class 4 SYSTEM 编码与预留）
+- [RM-ABI-v1.md](RM-ABI-v1.md)（M/S/U 三级预留、syscall 契约、r63、信号帧、ELF 标记）
+- [RM-编码规范-v1.md](RM-编码规范-v1.md)、[RM-编码预留规划.md](RM-编码预留规划.md)（class 4 / class 7 与 64 位空间预留）
+- 可变页大小 MMU 规范与配套文章：`C:\Users\Administrator\Doubao\chats\2026-12-13\new-chat\{可变页大小MMU规范,页表方案简介,知乎-页表几何推到极限,公众号-页大小不该只有三档,公众号-为什么我把页大小做成了可变}.md`
+- 旧 XJ64 特权草案（已撤回，仅参考）：`_t/out-of-scope/XJ64-Privilege-Manual.adoc`
+
+**外部**（按调研日 2026-12-17；细节以各手册最新版为准）：
+- RISC-V 特权架构（Volume II，Release 2025-05-19）与 SBI：https://github.com/riscv/riscv-isa-manual/releases 、https://github.com/riscv-non-isa/riscv-sbi-doc
+- RISC-V AIA（APLIC/IMSIC）：https://github.com/riscv/riscv-aia ；PLIC：https://github.com/riscv/riscv-plic-spec
+- Arm A-profile 架构参考手册（DDI 0487）：https://developer.arm.com/documentation/ddi0487/latest ；Armv7-M（DDI 0403）：https://developer.arm.com/documentation/ddi0403/latest
+- Intel SDM：https://www.intel.com/sdm ；AMD APM：https://developer.amd.com/resources/developer-guides-manuals/
+- LoongArch 参考手册：https://loongson.github.io/LoongArch-Documentation/
+- MIPS 架构手册：https://www.mips.com/products/architectures/
+- Power ISA：https://openpowerfoundation.org/specifications/isa/ ；Linux ultravisor：https://docs.kernel.org/arch/powerpc/ultravisor.html
+- IBM z/Architecture Principles of Operation（SA22-7832，DAT/storage keys/PSW）：https://www.ibm.com/docs/en/zos
+- 可变页 MMU 规范涉及的 x86 PTE 布局、A/D 位、PCID、SMEP/SMAP、LA57 见 Intel SDM Vol.3；ARM 两阶段/ASID/GIC 见 DDI 0487；RISC-V PMP/Sv39/H 见特权手册
+
+> 备注：本文是选型调研稿，不是规范正文；选中特性后再写《RM 特权架构手册》草案并同步编码规范/ABI/工具链/模拟器/验收。
