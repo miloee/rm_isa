@@ -1,6 +1,6 @@
 # RM 特权级方案：调研与特性清单
 
-> 状态：调研稿 v0.13（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
+> 状态：调研稿 v0.14（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
 >
 > 输入：
 > - 现有 RM：标量卷 v1.3.1（class 4 SYSTEM：CSR 12 位 + SYS imm18 0–7；funct3 3–7 预留；class 7 整类 1024 槽预留；64 位空间预留）；ABI v1（已按 M/S/U 三级模型设计，`ecall`、r28/r21–r26 系统调用，r63 为软件零寄存器）。
@@ -526,6 +526,41 @@ A 是**低于 U 的受限执行态**：语义上可作为 M>S>U>A 的一级，�
 - **syscall 面**：0 个新 syscall 号（`PROT_AGENT` flag 扩展）+ 信号常量/si_code；可选 `agent_grant/revoke` 一对。
 - **待定决策**：A 编码（真第四级 vs U+agent 子态位）；AG 位位置（bit61/62）；per-agent ID vs 独立根；agent ecall 政策；U 是否可直接写权限表（变体）；信号帧细节。
 
+### 2.13 模拟器支持与仓库策略（对应「spike 类模拟器要不要支持 / 要不要单开仓库」）
+
+#### 2.13.1 两个模拟器各自要支持什么
+
+| 能力 | rm-spike（ISA 级参考） | rmsim（功能/Linux-ABI 级） |
+|---|---|---|
+| M/S/U/A 状态机、trap/CSR（previous-priv、cause、xRET） | ✅ 必须（精确） | ✅ 需要（可简化） |
+| 可变页 MMU（walk、SZ/m/L/PPN/AG/W/NX/U/A/D/G）、TLB/失效 | ✅ 必须 | ✅ 需要（页表模型或等价权限层） |
+| 用户态 gate 指令（U→A 进入/返回）、A 态 AG 检查 | ✅ 必须 | ✅ 需要 |
+| `mmap/mprotect(PROT_AGENT)`、内核落表 + TLB 失效 | 可选（裸机/单元测试） | ✅ 必须（系统语义） |
+| fault/ecall → 内核 → 信号给 manager（SIGAGENT/si_code/siginfo） | 只做 trap 侧 | ✅ 必须（信号投递、altstack、rt_sigreturn 恢复 A） |
+| 线程/并发（clone）、取消（定时器+信号） | 不需要 | ✅ 复用现有线程/信号/时钟机制 |
+| 交叉验证 | `_tools/spike-rm/diff-test.sh` 风格 | 与 rm-spike 对拍 ISA 行为 |
+
+**现状**：两个模拟器都**还没有特权级与 MMU**（rmsim 是平铺内存 + syscall 仿真；rm-spike 是 flat image/HTIF + 最小 CSR/trap）。所以 agent 支持的前置是「特权级 + 可变页 MMU」，顺序应为：先把 M15 特权/MMU 做进两个模拟器，再加 A 态/AG 位/gate/PROT_AGENT/信号语义。
+
+**分工**：rm-spike 管 ISA 精确性（A 态、gate、AG 检查、trap/CSR/previous-priv、MMU walk）；rmsim 管系统语义（PROT_AGENT、内核落表、TLB 失效、信号投递/恢复、线程/取消）。两者对拍关键的 ISA/陷阱行为。
+
+#### 2.13.2 要不要单开仓库：分阶段
+
+**当前事实**：`rmsim` 源码 `RM-Tools/sim/sim.cpp` 已在 `rm_isa` 仓库 tracked（二进制 gitignored）；`rm-spike` 的 RM 引擎在 `_tools/spike-rm/rm/`（tracked），但构建依赖外部 riscv-isa-sim 检出（`build-rm-spike.sh` 把 `rm/` 拷进外部树后链接）；大量 `_tools/*.sh` 硬编码 `RM-Tools/sim/rmsim` 与 `rm-spike` 路径。
+
+| 选项 | 优点 | 缺点 | 建议 |
+|---|---|---|---|
+| **A. 原型期继续 monorepo（现在）** | 规格/LLVM/模拟器/测试原子改动；`accept-all` 一键跑；无版本同步成本 | 仓库变重；模拟器不能独立发布/复用 | **现在选 A**：把 agent 原型（rmsim + spec + tests）放在 `rm_isa`，与特权/MMU 一起推进 |
+| **B. 只把 rm-spike fork 单开**（`miloee/rm-spike`，真正的 riscv-isa-sim fork + rm 目标 + 构建脚本 + 自有测试） | 第三方 fork 归属/许可清晰；可独立 clone/build（修掉现在依赖本地外部树的复现问题）；与 LLVM fork 的维护模式一致 | 需要把 `_tools/spike-rm/rm/` 迁过去并维护同步；跨仓改动 | 若打算对外给硬件/编译器团队用，**可优先做 B**；否则等 ISA 冻结再做 |
+| **C. 拆出统一 `rm-sim` 仓库**（rmsim + rm-spike 或分立两仓） | 模拟器作为独立产品发布；版本/CI 独立 | 测试需引用固定版本（submodule/发布包/lock）；改动要跨仓同步 | ISA/ABI（含 agent 扩展）冻结、出现外部用户时再做 |
+
+**拆仓库前必须先做的准备**（无论选 B/C）：
+1. 把 `_tools/*.sh` 里硬编码的 `RMSIM=/mnt/.../rmsim`、`rm-spike` 路径改成环境变量/配置（如 `RMSIM`、`RM_SPIKE`，默认值仍指向当前路径，向后兼容）；
+2. `accept-all.sh` 增加模拟器存在性检查与版本打印；
+3. 明确版本对应关系（rm_isa 版本 ↔ 模拟器 commit），用 submodule 或 `tools.lock`；
+4. rm-spike 仓库把「riscv-isa-sim fork + rm/ + 构建 + 测试」自包含，不再要求外部树。
+
+**我的建议**：现在（agent 原型期）**不拆**，留在 `rm_isa` 把 M15 特权/MMU、M16 agent 最小原型、M17 信号/系统语义做完；等 ISA/ABI 冻结或要对外发布时，再把 `rm-spike`（及可选 `rmsim`）拆成独立仓库。如果现在就有外部用户诉求，则只拆 rm-spike fork（B），rmsim 继续留在 rm_isa。
 ## 3. 可变页 MMU 规范与特权级的关系
 
 ### 3.1 规范已经给了什么、缺什么
