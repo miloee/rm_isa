@@ -1,6 +1,6 @@
 # RM 特权级方案：调研与特性清单
 
-> 状态：调研稿 v0.5（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
+> 状态：调研稿 v0.6（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
 >
 > 输入：
 > - 现有 RM：标量卷 v1.3.1（class 4 SYSTEM：CSR 12 位 + SYS imm18 0–7；funct3 3–7 预留；class 7 整类 1024 槽预留；64 位空间预留）；ABI v1（已按 M/S/U 三级模型设计，`ecall`、r28/r21–r26 系统调用，r63 为软件零寄存器）。
@@ -316,6 +316,50 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 #### 2.8.4 所以「user level 特权」的准确含义
 
 它**不是**一个新特权级，而是「user-level authority」——在 U 态内部用不可伪造的句柄/Root 权限实现的**用户态自主授权**。硬件特权级只需提供「不可信代码的能力下限」这一基线，剩下靠页表与能力完成。这正是它能与现有 M/S/U 共存的原因：不用改 ABI、不用改编译代码契约、不增加 trap 路径，也不破坏 `r63==0` 这类已验证假设。
+### 2.9 现有论文与实现：谁真的做了「用户态多域 + 部分共享」
+
+直接回答：有，而且有多条独立线路。但没有一个和构想完全一样——有的做了多地址空间却要陷内核，有的免陷却没有独立 VA→PA，有的两者都有却只在受限场景。逐项列出：
+
+#### 2.9.1 最接近构想的几个
+
+| 工作 | 年份/venue | 机制 | 用户态建表 | 切换免陷 | 独立地址空间 | 部分共享 | 差别 |
+|---|---|---|---|---|---|---|---|
+| **Dune**（Belay et al., MIT，OSDI 2012） | 2012 OSDI | 用 VT-x 让用户态进程直接管理自己的 EPT（guest page table），进程内可切多个地址空间 | 是 | 是（VMFUNC 切 EPTP 免陷） | 是 | 是（不同 EPT 映射同 PA） | 依赖 VT-x、x86-only、重；本方案是轻量页表根，不引入 VMX 语义 |
+| **lwC**（lightweight compartments，ASPLOS 2015） | 2015 ASPLOS | 一个进程内多个 compartment，各有独立视图，lc_set 切换；共享只读代码/数据、私有栈堆 | 是 | 是 | 是（独立 arena） | 是 | 基于传统页表，切 compartment 仍需内核建表；不面向 agent 授权模型 |
+| **Donky**（Schrammel et al., USENIX Security 2020） | 2020 | RISC-V PTE 高位存 domain key + PMP 护页表 + call gate 切域 | 否（内核建表） | 是 call gate | 否（同 VA→PA） | 权限隔离 | 只有一张页表、叠加权限，做不到独立 VA→PA |
+| **HFI**（RISC-V Hardware Fault Isolation，Zheng et al.） | 2023–2024，RISC-V 提案 | 用户态可配置 fault handler（多 domain 各有 handler），越界直接 trap 到用户 handler 不经内核 | 部分 | 是（域切换） | 否（同页表+权限） | 权限隔离 | 定位是 SFI 加速，域内权限隔离为主，不是独立页表根 |
+| **SpaceJMP**（Cloud et al.） | 2019 | 解耦 VA 与地址空间，进程内多个 address space 复用同一 VA 范围 | 是 | 部分（需内核切换） | 是 | 是 | 偏 OS/库方案，切换开销大；不是硬件原语 |
+| **CHERI / CHERIoT**（Watson et al., Cambridge/MSR） | 2014–今 | 128 位能力指针，sealed capability 做 compartment switch，共享内存靠能力授权 | 是（能力派生） | 是（门调用） | 是（能力即边界） | 是 | 最优雅，但改指针表示、C ABI、工具链全栈；对 RM 改动过大 |
+#### 2.9.2 相关但不命中「独立地址空间」的
+
+- **Intel MPK / PKU**（Linux 4.9+）：PTE 里 4 位 key，WRPKRU 用户指令切权限。只有一张页表，无独立 VA→PA。ERIM（USENIX Security 2019）用它做进程内隔离，把可信代码和不可信库隔在同一地址空间。优点极便宜，缺点做不到核心需求。
+- **Arm MTE**（Memory Tagging Extension，Armv8.5）：每 16B 内存带 4 位 tag，指针带 tag，用户指令 IRG/ADDG 可改 tag。防越界/use-after-free，不是地址空间隔离。
+- **SGX / TrustZone / RISC-V Keystone（Enclave）**：强隔离，但 enclave 是独立执行环境、走 EENTER/ERETURN 或世界切换，与普通世界页表割裂；不是同一 U 内多域。
+- **WebAssembly / Native Client (SFI)**：纯软件沙箱，每模块独立线性内存。无硬件改动但每次访存有边界检查开销，WASM 生态与 RM 原生 C 代码不兼容。
+- **Capsicum**（FreeBSD）/ **Landlock**（Linux）：能力 fd 和文件沙箱，解决硬盘空间隔离那一半，与内存页表正交（§2.5.4）。
+
+#### 2.9.3 结论：构想方案在学术界的位置
+
+「用户态可自建/自管页表 + 免陷切换 + 独立 VA→PA + 共享大块 PA + 与现有 U ABI 兼容」这个精确组合，据调研没有现成开源/商业实现完全命中：
+- Dune 命中免陷多地址空间，但靠 VT-x、太重；
+- Donky/HFI/MPK 命中免陷和部分共享，但没有独立 VA→PA；
+- CHERI 命中全部安全属性，但要改 C ABI；
+- lwC/SpaceJMP 命中多视图，但要内核参与、不面向用户授权。
+
+独特组合恰好落在 RM 的甜蜜点：利用可变页规范「一项一页 + 任意 2^k + ASID 在 TLB」把 Dune 的多地址空间成本降到接近 MPK，同时不改 ABI、不依赖 VT-x。这是可写论文的差异点（若想发表，对比 Dune/Donky/HFI/CHERI 的 overhead 与隔离粒度）。
+
+#### 2.9.4 参考
+
+- Dune: Belay et al., OSDI 2012（pdos.csail.mit.edu 课程讲义有摘要）
+- lwC: Kwon et al., ASPLOS 2015
+- Donky: Schrammel et al., USENIX Security 2020（usenix.org/sec20-schrammel）
+- ERIM: Schrammel et al., USENIX Security 2019
+- HFI: RISC-V sig-runtime-integrity / tech-hfi 邮件列表与提案 PDF
+- SpaceJMP: Cloud et al., 2019（ETH research collection 有论文）
+- CHERI/CHERIoT: cheri-cpu.org / cheriot.org
+- Intel MPK: docs.kernel.org/core-api/protection-keys.html
+- Arm MTE: developer.arm.com/architectures/security-architectures/memory-tagging-extension
+- Capsicum: FreeBSD capsicum(4)；Landlock: docs.kernel.org/security/landlock.html
 ## 3. 可变页 MMU 规范与特权级的关系
 
 ### 3.1 规范已经给了什么、缺什么
