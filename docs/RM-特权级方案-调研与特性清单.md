@@ -1,6 +1,6 @@
 # RM 特权级方案：调研与特性清单
 
-> 状态：调研稿 v0.9（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
+> 状态：调研稿 v0.10（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
 >
 > 输入：
 > - 现有 RM：标量卷 v1.3.1（class 4 SYSTEM：CSR 12 位 + SYS imm18 0–7；funct3 3–7 预留；class 7 整类 1024 槽预留；64 位空间预留）；ABI v1（已按 M/S/U 三级模型设计，`ecall`、r28/r21–r26 系统调用，r63 为软件零寄存器）。
@@ -418,6 +418,31 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 - **IOMMU/GPU context**：宿主为用户/驱动把内存映射给设备上下文，设备自动按页表访问——与本模型同构；差别是 agent 是通用 CPU 代码而非外设。
 - **Dune**：用户态自管页表（用户就是普通进程），不是「用户授权、agent 继承」。
 
+#### 2.10.7 接口形态：malloc / mmap 带特殊 flag
+
+**最自然的用户态表达**：分配时带一个“agent 可访问”的 flag。
+
+- `mmap(NULL, len, PROT_READ|PROT_WRITE|PROT_AGENT, MAP_ANON|MAP_PRIVATE, -1, 0)`（或 `MAP_AGENT` 标志）；
+- 或 `mprotect(addr, len, PROT_READ|PROT_WRITE|PROT_AGENT)` 对已有内存授权/收回；
+- 或新 syscall `agent_grant(addr, len, R/W)` / `agent_revoke(addr, len)`；
+- 库层：`malloc_agent(size)` / `malloc(size, FLAG_AGENT)`（flags 风格的分配器扩展，类似 jemalloc 的 `mallocx`）。
+
+**流程（与 2.10.1 完全一致）**：用户带 flag 分配 → 内核（特权级）建页表时把对应 PTE 置 `AG=1` + `W/NX` → 返回 VA → agent 运行时自动可读写。用户带 flag 清位/收回 → 内核改 PTE + 失效 TLB → agent 下一次访问立即按新权限或 fault。
+
+**关键：flag 必须传到内核**。页表项属性只有 S/M 能写，malloc 只是库函数；所以 flag 要透传给 mmap/mprotect/新 syscall，由特权级落表。（除非采用“用户态可写 agent 权限表”变体，库可以直接写表，内核只在申请时介入。）
+
+**分配器需要处理的细节**：
+
+| 问题 | 要求 |
+|---|---|
+| agent 页与普通页隔离 | agent 页用单独 arena；allocator 元数据（free list 等）放普通页，不能放在 agent 页里——否则 agent 可改元数据 |
+| 粒度 | flag 是页/区域级属性；小对象聚合成页/区域再打 flag，不能让普通数据与 agent 数据共享同一页 |
+| 多 agent | flag 可带 agent id（单 bit 只能表达“所有 agent 可访问”）；或每 agent 独立 arena/根 |
+| 1GB VPN 约束 | 4KB 页独占 1GB 区域号；agent 内存最好按区域粒度批量分配（或大页），malloc 小对象用 arena 聚合 |
+| fork/继承 | flag 在 PTE 上，子进程继承与否由内核策略决定（可默认继承/可清） |
+| 安全 | 只有用户（U）能设置/清除 flag（内核校验地址属于该用户）；agent 不能设（不能写页表） |
+
+**一句话**：`malloc(..., FLAG_AGENT)` 是用户态看到的语法糖，实质是用户授权 → 内核把这段的 PTE 标成 agent 可读写 → agent 运行时硬件自动继承。
 ## 3. 可变页 MMU 规范与特权级的关系
 
 ### 3.1 规范已经给了什么、缺什么
