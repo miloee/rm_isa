@@ -1,6 +1,6 @@
 # RM 特权级方案：调研与特性清单
 
-> 状态：调研稿 v0.12（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
+> 状态：调研稿 v0.13（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
 >
 > 输入：
 > - 现有 RM：标量卷 v1.3.1（class 4 SYSTEM：CSR 12 位 + SYS imm18 0–7；funct3 3–7 预留；class 7 整类 1024 槽预留；64 位空间预留）；ABI v1（已按 M/S/U 三级模型设计，`ecall`、r28/r21–r26 系统调用，r63 为软件零寄存器）。
@@ -161,9 +161,9 @@
 | 切换开销重要性 | 关键（要免陷、要快） | 不重要（切换本就少，机制可以做重） |
 | 隔离价值 | 低（跑完就销毁，攻击窗口短） | **高（状态长期暴露，攻击窗口持续）** |
 | 核心需求 | 快速创建/销毁 | **长期最小权限 + 部分共享** |
-| 进程/容器是否够用 | 够（隔离强，慢点无所谓） | **不够（隔离粒度全有全无）** |
+| 进程/容器是否够用 | **不够**（fork/exec 建/切太重，与「切换频繁」冲突） | **不够**（隔离粒度全有全无，缺部分共享） |
 
-**结论翻转**：短命场景追求「快」，常驻场景追求「持续隔离 + 精细共享」。后者恰恰是进程/容器的弱项、用户态页表根的强项。
+**两者都暴露进程/容器的短板**：短命重在开关/切换成本，常驻重在持续隔离 + 精细共享；硬件 agent 级 + 页表授权对两者都成立。
 
 #### 2.6.2 进程/容器为什么不满足常驻 agent
 
@@ -223,7 +223,7 @@ agent1 (受限 U, 根1)     agent2 (受限 U, 根2)
 **不适合**：agent 之间完全无共享、或生命周期极短、或数量极少（≤2）的场景——那些用进程更简单。
 
 **一句话**：常驻不是「不需要新机制」的理由，恰恰相反——常驻让隔离的**持续性价值**最大化、让切换开销的**重要性**归零，还引入了进程做不到的「细粒度部分共享」需求。用户态页表根 + 能力 fd 正是对症的底座。
-### 2.7 三个追问：量身定做的理由 / 特权级为何出事 / 与 U 同级的二维模型
+### 2.7 三个追问：量身定做的理由 / 特权级的真实代价 / A 与 U/S/M 的关系
 
 #### 2.7.1 「VPN 1GB 固定」为什么是量身定做
 
@@ -232,46 +232,40 @@ agent1 (受限 U, 根1)     agent2 (受限 U, 根2)
 | 常驻 agent 的访问特征 | 规范里的对应机制 | 结果 |
 |---|---|---|
 | 共享权重是大块（512MB / 1GB / 8MB），长期只读 | §2 `SZ` 任意 2^k，`SZ=17` 就是 512MB；§1 一个区域号最多一页 | **一个区域号一项**，不必拆成 13 万条 4KB PTE |
-| 每 agent 私有状态（KV cache/上下文）是块状、总量小 | §1 `k<30` 时页只映射区域开头 `2^k`，区域其余不映射 | 小页独占 1GB 区域号看似浪费，但**每域 VA 独立且用不满 2^26 个区域号**，无所谓 |
+| 每 agent 私有状态（KV cache/上下文）是块状、总量小 | §1 `k<30` 时页只映射区域开头 `2^k`，区域其余不映射 | 小页独占 1GB 区域号看似浪费，但每个 agent 只授权少量私有页、用不满 2^26 个区域号，无所谓 |
 | 共享权重是热点，要求 TLB 不抖 | §5.2 命中公式；§A.3 一项管一块 | 一个 TLB 项覆盖整块 512MB/1GB；1024 项 TLB 能记住上千块 |
-| 多 agent 共存 + 快速切换 | §7 ASID 在 TLB 标签、PTE 不含 ASID；§8 根寄存器 | **一域一根一 ASID**，切域换根+ASID，TLB 天然隔离，无需刷 TLB |
+| 多 agent 共存 + 快速切换 | §7 ASID 在 TLB 标签、PTE 不含 ASID；§8 根寄存器 | 独立根时一域一根一 ASID；共享根时同 ASID、AG 位变更需失效 TLB |
 | 共享资产加载后长期不变 | §10 I7 整页生命周期、不改大小不重映射、无换页 | 没有 COW/换页/页迁移语义，软件模型极简 |
-| manager 在用户态直接建/改映射 | §9.1 写项→屏障→失效、§9.2 8B 原子写 | 普通 store 即可建表，**不需要为每条 PTE 陷内核** |
+| manager 用户态发起授权、内核落表 | §9.1 写项→屏障→失效、§9.2 8B 原子写 | 用户用 `mmap/mprotect(PROT_AGENT)` 表达授权，内核按 §9 写 PTE（基础模型）；用户态自管权限表变体才由普通 store 建表 |
 
 **反面**：它不为「密集小页」定制——4KB 页独占 1GB 区域号、1GB 步长 TLB 下同区域只缓存 16 个小页。量身定做的前提：共享资产是大块、私有状态是块状、小页数量少。常驻 LLM agent 恰好符合；大量 4KB 随机小对象的 agent 则不合适。
 
 对照标准 4KB 页表：共享 512MB 权重要 131072 条 PTE，TLB 只有上千项 → 疯狂 walk；2MB/1GB 大页档位固定，512MB 要么拆 256 项、要么向上取整浪费 512MB。规范的「任意 2^k + 一项一页」正好补上这个空档（`SZ=17` 一项搞定）。
 
-#### 2.7.2 为什么「把 agent 做成特权级」会出事
+#### 2.7.2 加一个低于 U 的 agent 级：真实代价与要解决的问题
 
-**出事的不是特权级机制本身，而是「把 agent 隔离硬套成特权级」这个建模**。五个问题：
+（更正：此前把「把 agent 做成特权级」说成「会出事 / 方向反了」是错的。低于 U 的 A 级是合法的降权方向；A 的异常进 S/M，不需要另建一套 trap CSR bank。）
 
-1. **语义方向反了**：特权级是纵向能力递增（M 最强、U 最弱）；agent 域是横向「同能力、不同视野」。agent 需要完整 U 能力（跑编译代码、浮点、syscall），只是地址空间被收窄。做成比 U 更低的级，要么能力不够，要么混淆「能做什么」和「能看什么」。
-2. **切换路径全错**：特权级切换要 trap 入口 + CSR 保存/恢复 + xRET；manager↔agent 切换本质是「换地址空间」，用不着这些，硬套会引入整套不需要的 CSR/trap 路径（§2.4 的代价）且慢。
-3. **syscall ABI 崩塌**：ABI v1 写死 `ecall` 从 U 进 S（cause 8）。agent 若在 U 之下，它的 syscall 走什么路径？提升回 U 再 ecall，或另造 trap 语义——两条都破坏现有 ABI 与 musl 的 syscall 包装。
-4. **编译代码契约破坏**：agent 是编译出的普通 U 代码，依赖 `r63==0`、正常 ecall、16B 栈对齐。特权级化动摇这些已验证假设。
-5. **厂商前车之鉴**：x86 ring1/ring2、LoongArch PLV1/PLV2 是「多设了没人用的级」；MPK/Donky 选「不改特权级、只叠加权限」，CHERI 选「能力随指针」，都没新建特权级。
+真正的成本与设计点：
+1. **状态编码与权限**：A 在层级上低于 U（M > S > U > A）。沿用 U/S/M 的 2 位编码需重排或加一位；采用 U + agent 子态位则 U/S/M 编号不动。A 的 CSR 访问规则要定义（若要 A 不能访问 U 级 CSR，就必须按更低级处理）。
+2. **trap 来源**：A 的 fault/ecall 先 trap 到 S/M；previous-privilege 字段要能表示 A（SPP 扩位或新增位）；`ecall` from A 需新 cause（RISC-V 的 10 保留可用）；`sret`/返回要能回到 A。
+3. **进入/退出**：U→A 用用户态 gate 指令（降权，无需 syscall）；返回路径须由硬件保护（agent 不能劫持回 U 的任意 PC）。
+4. **PTE 的 AG 位与硬件检查**：A 态访存必须命中 AG=1 的页（W/NX 照常）；否则 fault。
+5. **信号帧**：fault 从内核报给 manager 的 siginfo 约定；handler 在 U 态运行（栈切到 manager 的 altstack），sigreturn 恢复 A 上下文。
+6. **agent 的 ecall**：v1 建议禁止或先报给 manager；U 的 ecall ABI 完全不变。
 
-**一句话**：特权级管「能不能执行特权指令」，agent 域管「能访问哪片 PA」。用前者实现后者是工具用错。
+**不需要**：第四套 CSR bank、独立 trap 入口、内核对象/生命周期、新的 syscall 族。
 
-#### 2.7.3 与 U 同级一起分析：二维模型（推荐）
+#### 2.7.3 A 与 U/S/M 的关系（修正版）
 
-**可以，这才是正确建模**。manager 与 agent 都放 U，区别只是「挂的根不同」。两个维度分开：
+- **当前态互斥**：任一时刻 hart 处于 M、S、U、A 之一；A 是同一特权层级中的**独立状态（低于 U）**，不是可与 U/S/M 叠加的正交标志。
+- **语义**：A = 受限执行态——只能访问 AG=1 的页、不能进 U、不能改页表/特权 CSR、其 fault/ecall 先到 S 内核再报给 manager。
+- **两种编码**：
+  - **真第四级**（M>S>U>A）：概念最干净；需扩展 previous-priv、ecall cause、xRET 回 A、CSR 权限检查；U/S/M 的 2 位编码要重排或加宽。
+  - **U + agent 子态位**：保持 U/S/M 编码不变；agent 位只能由 gate 指令在 U 态进入，trap 时保存/恢复该位；A 访问时把 U 页检查换成 AG 检查。改动最小，但严格说 A 是 U 的子态（CSR 权限若要与 U 区分需额外规则）。
+  - **建议**：架构语义按「低于 U 的 A 态」定义；编码先选改动小的一种，并显式写明 A 与 U 的差别（内存权限/进入退出/故障上报/CSR 规则）。
+- **与「域」的关系**：它仍是「用页表权限做隔离」，但硬件需要 A 态才能自动区分「当前是 manager 还是 agent」并套用更严检查——这正是不能把 manager 与 agent 都放 U 的原因。
 
-- **维度一（纵向）特权级 M/S/U**：决定能否执行特权指令/访问 CSR。manager 与 agent 都在 U 层。
-- **维度二（横向）隔离域**：U 层内用页表根 + ASID 切出多个 compartment。manager 是超集根，agent 是受限根。
-
-| 实体 | 特权级 | 隔离域 | 特权指令 | 可见内存 |
-|---|---|---|---|---|
-| 固件 | M | 全部物理 | 是 | 全部 |
-| 内核 | S | 全部物理 | 是 | 全部 |
-| manager | U | 超级根 | 否 | 所有 agent + 共享 + 私有 |
-| agent1 | U | 根1 | 否 | 自己私有+共享；看不到 agent2/manager 私有 |
-| agent2 | U | 根2 | 否 | 自己私有+共享；看不到 agent1/manager 私有 |
-
-**为何叠加就够安全**：agent 在 U → 天然不能执行特权指令、不能碰 CSR（免费获得）；agent 根里没有 manager 私有页和别的 agent 私有页 → 越权访问在地址翻译阶段就 fault。两者正交叠加 = 完整隔离，不需新特权级、不破坏 ecall ABI、不改编译代码契约。
-
-**「同级」不等于「无隔离」**：manager 防 agent 改页表靠的不是特权高低，而是 §2.5.3 的 PA 范围约束（agent 域范围内不含页表区）+ 能力句柄。若要给 manager 一点额外能力（唯一能写 `udom`），用 CSR 权限位或能力令牌控制即可，不必引入新特权级——但要小心别把「U 内微特权」滑回特权级的复杂度。
 ### 2.8 「User 是什么」与硬件特权级要做的额外之事
 
 #### 2.8.1 U 的本质：一个「能力下限」，不是一个用户身份
@@ -282,40 +276,32 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 2. **不能直接访问物理地址**：所有访存走 MMU，PTE 的 `U` 位为 0 的页 U 态不可访问（这是「用户页 vs 内核页」的全部含义）；
 3. **只能靠 `ecall` 请求服务**：从 U 陷入 S（cause 8 / 委托后由 S 处理），不能自己切换页表根。
 
-**为什么 U 恰好是 agent 的底座**：agent 本质就是「不能完全信任的代码」。U 是硬件对「不可信」的现成表达——不需要发明新状态，直接把 agent 放进 U，就免费获得了「动不了机器状态、看不到内核页」这两条硬保证。manager 也放 U，意味着 manager 的 bug 同样不会击穿机器，只是毁掉自己管的 agent 世界。
+**U 提供能力下限，A 在其上进一步收窄**：agent 仍需 U 的基本指令能力与不可信保护（动不了机器状态、看不到内核页）；但它还要比 U 更受限（只能访问被授权的页），所以需要 A 态（或 U 的 agent 子态）。manager 在 U：它的 bug 不会击穿机器，只会毁掉它管的 agent 世界。
 
-#### 2.8.2 硬件特权级本身不需要新增一级，但要补一组「域原语」
+#### 2.8.2 硬件需要新增什么（修正）
 
-**不需要**：新的 agent 特权级、新的 trap 保存/恢复路径、新的 syscall ABI。这些是 §2.7.2 说的「用错工具」。
+| 必须由硬件提供的 | 为什么 |
+|---|---|
+| ① 低于 U 的 A 态（或 U + agent 子态位） | 硬件知道「当前是 agent」，才能套用 AG 检查、禁止进 U、把 trap 来源标为 A |
+| ② PTE 的 AG（agent 可访问）位 | agent 态访存必须 AG=1（W/NX 照常）；U 私有页 AG=0；共享页 U=1 & AG=1 |
+| ③ trap 来源 / previous-priv 表示 A | fault 后内核要知道是 agent 触发，才能报给 manager、返回 A |
+| ④ 用户态 gate 指令（进入/退出 A） | 进入退出是降权/返回，不是 syscall；返回 PC 由硬件保护 |
+| ⑤ fault/ecall 的上报约定 | 内核 → manager 的 siginfo 字段、信号常量/si_code；A 的 ecall 处理策略 |
+| ⑥ TLB 行为 | 改 AG 位后失效对应 TLB 项（内核 mprotect 自带；用户态自管才需额外指令） |
 
-**需要**（与 M/S/U 正交的一组硬件能力）：
+**不需要（基础模型）**：域表/`udom`/PA 范围检查/不可伪造句柄——那些属于「用户态自管页表/独立根」的变体。M/S 管机器、U 是 manager、A 是受限 agent；授权由 U 经内核落表。
 
-| 必须由硬件提供的 | 为什么 | 现有 M/S/U 是否够 |
-|---|---|---|---|
-| ① 可强制的 U 能力下限 | agent 不能自己写根寄存器/改域表，否则隔离形同虚设 | ✅ 已有 U 即可 |
-| ② 域选择 CSR（`udom`）+ 受保护的域表 | 记录每个域的 root / base / bound / ASID；agent 只能选域，不能改表 | ❌ 需新增 |
-| ③ 翻译后 PA 范围检查（或 owner 标签） | 阻止 agent 用自己的根映射内核物理页（§2.5.3） | ❌ 需新增 |
-| ④ 带域信息的 fault 上报 + trap 到 S/M | agent 越界后要有确定的处理路径（→ manager），且带 VA/访问类型/域号 | ⚠️ 扩展现有页故障 |
-| ⑤ 用户态可授权、切换免陷的机制 | manager 在 U 态发权限、切域；这是「user level」的来源 | ❌ 需能力句柄或 call gate |
+#### 2.8.3 权限与隔离怎么保证（修正）
 
-**关键**：①是「已有」的，②③④⑤是「新增」的，但它们都不是新的特权级——只是普通硬件特性。M/S 继续管启动、固件、内核与真实机器资源；U 内部靠域原语画墙。一句话分工：**M/S 管机器，U 管应用世界，域管应用世界内部的墙**。
+- **A 与 U 不是同级**：A 低于 U，硬件用 A 态区分；此前「manager 和 agent 同在 U，凭什么区分」是误设问题——由此设计的域能力/内核域槽不是基础模型需求。
+- **防提权**：页表页与 AG 位由内核（S）持有和写；agent 不能写页表、不能执行特权指令、不能进入 U；用户态 manager 通过 syscall 授权。（若采用「用户态可写 agent 权限表」变体，才需要 PA 归属/范围检查，且必须保证 agent 不能写该表。）
+- **隔离**：U 私有页 AG=0 → agent 访问 fault；共享页 U=1 & AG=1 → manager 与 agent 都可访问；需要多 agent 互不可见时，用 per-agent ID 或每 agent 独立根（扩展）。
+- **页表保护**：agent 的 A 态下 AG=0 的页不可读写；页表页 AG=0，agent 改不了自己的权限。
 
-#### 2.8.3 核心张力：manager 和 agent 同在 U，凭什么区分？
+#### 2.8.4 小结
 
-这是整个方案最尖锐的问题：两者特权级相同，凭什么 manager 能改页表、agent 不能？两种自洽设计：
+A 是**低于 U 的受限执行态**：语义上可作为 M>S>U>A 的一级，实现上可编码为第四级或 U 的子态位。它不需要新 CSR bank/trap 入口；内存权限由 PTE 的 AG 位决定，授权由 U 经内核落表，agent 运行时硬件自动检查、故障经内核报给 manager。
 
-| 设计 | 做法 | 切换开销 | 权限变更开销 | 硬件增量 |
-|---|---|---|---|---|---|
-| **A. 不可伪造域能力（最贴「用户态管理」）** | 切换指令 `setdom <cap>` 带一个域句柄；硬件验证句柄有效性/权限后装载根。manager 持有全部根句柄，发给 agent 的句柄只能指向它自己的域；句柄不可伪造（硬件标签或受保护表项） | 一条指令，免陷 | 用户态直接改 | 中：能力表示与验证 |
-| **B. 内核预装域槽 + 用户切换** | S 内核预先把合法根/范围装进域表槽（一次性 syscall）；`setdom <slot>` 只读槽、不校验权限。agent 只能用分给自己的槽 | 一条指令，免陷 | 改权限需一次 syscall（极少发生） | 小：只需域表+槽 |
-
-**推荐 B 起步**：权限变更频率远低于切换频率，为「极少发生的权限变更」付一次 syscall 完全划算；换来硬件极简。A 留作需要完全自主管理的后续版本。
-
-**硬件不变量（两种设计都要）**：agent 的页表所在物理页**不在 agent 域的 PA 范围内**（§2.5.3），所以 agent 无法写页表；域表槽本身受 S 模式保护，agent 无法伪造。manager 的「特权」来自**它持有的能力/槽**，不是来自 priv 位。
-
-#### 2.8.4 所以「user level 特权」的准确含义
-
-它**不是**一个新特权级，而是「user-level authority」——在 U 态内部用不可伪造的句柄/Root 权限实现的**用户态自主授权**。硬件特权级只需提供「不可信代码的能力下限」这一基线，剩下靠页表与能力完成。这正是它能与现有 M/S/U 共存的原因：不用改 ABI、不用改编译代码契约、不增加 trap 路径，也不破坏 `r63==0` 这类已验证假设。
 ### 2.9 现有论文与实现：谁真的做了「用户态多域 + 部分共享」
 
 直接回答：有，而且有多条独立线路。但没有一个和构想完全一样——有的做了多地址空间却要陷内核，有的免陷却没有独立 VA→PA，有的两者都有却只在受限场景。逐项列出：
@@ -325,14 +311,14 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 | 工作 | 年份/venue | 机制 | 用户态建表 | 切换免陷 | 独立地址空间 | 部分共享 | 差别 |
 |---|---|---|---|---|---|---|---|
 | **Dune**（Belay et al., MIT，OSDI 2012） | 2012 OSDI | 用 VT-x 让用户态进程直接管理自己的 EPT（guest page table），进程内可切多个地址空间 | 是 | 是（VMFUNC 切 EPTP 免陷） | 是 | 是（不同 EPT 映射同 PA） | 依赖 VT-x、x86-only、重；本方案是轻量页表根，不引入 VMX 语义 |
-| **lwC**（lightweight compartments，ASPLOS 2015） | 2015 ASPLOS | 一个进程内多个 compartment，各有独立视图，lc_set 切换；共享只读代码/数据、私有栈堆 | 是 | 是 | 是（独立 arena） | 是 | 基于传统页表，切 compartment 仍需内核建表；不面向 agent 授权模型 |
+| **lwC**（Light-weight contexts，OSDI 2016，Litton et al.） | 2016 OSDI | 一个进程内多个 compartment，各有独立视图，lc_set 切换；共享只读代码/数据、私有栈堆 | 是 | 是 | 是（独立 arena） | 是 | 基于传统页表，切 compartment 仍需内核建表；不面向 agent 授权模型 |
 | **Donky**（Schrammel et al., USENIX Security 2020） | 2020 | RISC-V PTE 高位存 domain key + PMP 护页表 + call gate 切域 | 否（内核建表） | 是 call gate | 否（同 VA→PA） | 权限隔离 | 只有一张页表、叠加权限，做不到独立 VA→PA |
-| **HFI**（RISC-V Hardware Fault Isolation，Zheng et al.） | 2023–2024，RISC-V 提案 | 用户态可配置 fault handler（多 domain 各有 handler），越界直接 trap 到用户 handler 不经内核 | 部分 | 是（域切换） | 否（同页表+权限） | 权限隔离 | 定位是 SFI 加速，域内权限隔离为主，不是独立页表根 |
-| **SpaceJMP**（Cloud et al.） | 2019 | 解耦 VA 与地址空间，进程内多个 address space 复用同一 VA 范围 | 是 | 部分（需内核切换） | 是 | 是 | 偏 OS/库方案，切换开销大；不是硬件原语 |
+| **HFI**（Hardware Fault Isolation，RISC-V 社区提案） | 2023 前后，RISC-V 提案 | 用户态可配置 fault handler（多 domain 各有 handler），越界直接 trap 到用户 handler 不经内核 | 部分 | 是（域切换） | 否（同页表+权限） | 权限隔离 | 定位是 SFI 加速，域内权限隔离为主，不是独立页表根 |
+| **SpaceJMP** | 2019 | 解耦 VA 与地址空间，进程内多个 address space 复用同一 VA 范围 | 是 | 部分（需内核切换） | 是 | 是 | 偏 OS/库方案，切换开销大；不是硬件原语 |
 | **CHERI / CHERIoT**（Watson et al., Cambridge/MSR） | 2014–今 | 128 位能力指针，sealed capability 做 compartment switch，共享内存靠能力授权 | 是（能力派生） | 是（门调用） | 是（能力即边界） | 是 | 最优雅，但改指针表示、C ABI、工具链全栈；对 RM 改动过大 |
 #### 2.9.2 相关但不命中「独立地址空间」的
 
-- **Intel MPK / PKU**（Linux 4.9+）：PTE 里 4 位 key，WRPKRU 用户指令切权限。只有一张页表，无独立 VA→PA。ERIM（USENIX Security 2019）用它做进程内隔离，把可信代码和不可信库隔在同一地址空间。优点极便宜，缺点做不到核心需求。
+- **Intel MPK / PKU**（Linux 4.9+）：PTE 里 4 位 key，WRPKRU 用户指令切权限。只有一张页表，无独立 VA→PA。ERIM（Vahldiek-Oberwagner 等，USENIX Security 2019）用它做进程内隔离，把可信代码和不可信库隔在同一地址空间。优点极便宜，缺点做不到核心需求。
 - **Arm MTE**（Memory Tagging Extension，Armv8.5）：每 16B 内存带 4 位 tag，指针带 tag，用户指令 IRG/ADDG 可改 tag。防越界/use-after-free，不是地址空间隔离。
 - **SGX / TrustZone / RISC-V Keystone（Enclave）**：强隔离，但 enclave 是独立执行环境、走 EENTER/ERETURN 或世界切换，与普通世界页表割裂；不是同一 U 内多域。
 - **WebAssembly / Native Client (SFI)**：纯软件沙箱，每模块独立线性内存。无硬件改动但每次访存有边界检查开销，WASM 生态与 RM 原生 C 代码不兼容。
@@ -340,7 +326,7 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 
 #### 2.9.3 结论：构想方案在学术界的位置
 
-「用户态可自建/自管页表 + 免陷切换 + 独立 VA→PA + 共享大块 PA + 与现有 U ABI 兼容」这个精确组合，据调研没有现成开源/商业实现完全命中：
+「低于 U 的 agent 级 + 页表 AG 位 + 用户态授权 + 共享页 + 1GB 可变页」这个精确组合，**初步检索（非正式查新）**未见完全命中的公开工作（2026 年已有相近的未评审预印本：Depth Permission Gate、Progressive Capability Delegation；需正式查新后才能下结论）：
 - Dune 命中免陷多地址空间，但靠 VT-x、太重；
 - Donky/HFI/MPK 命中免陷和部分共享，但没有独立 VA→PA；
 - CHERI 命中全部安全属性，但要改 C ABI；
@@ -351,11 +337,11 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 #### 2.9.4 参考
 
 - Dune: Belay et al., OSDI 2012（pdos.csail.mit.edu 课程讲义有摘要）
-- lwC: Kwon et al., ASPLOS 2015
+- lwC（Light-weight contexts）: Litton et al., OSDI 2016
 - Donky: Schrammel et al., USENIX Security 2020（usenix.org/sec20-schrammel）
-- ERIM: Schrammel et al., USENIX Security 2019
+- ERIM: Vahldiek-Oberwagner et al., USENIX Security 2019
 - HFI: RISC-V sig-runtime-integrity / tech-hfi 邮件列表与提案 PDF
-- SpaceJMP: Cloud et al., 2019（ETH research collection 有论文）
+- SpaceJMP: 2019（多地址空间；作者/出处待核）
 - CHERI/CHERIoT: cheri-cpu.org / cheriot.org
 - Intel MPK: docs.kernel.org/core-api/protection-keys.html
 - Arm MTE: developer.arm.com/architectures/security-architectures/memory-tagging-extension
@@ -383,21 +369,21 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 
 | 需求 | 说明 | 说明/复用 |
 |---|---|---|
-| 低于 U 的 agent 特权态 A | 硬件知道「当前是 agent 在跑」，才能套用更严的检查 | 状态位/2 位特权编码，与 M/S/U 同一套机制 |
+| 低于 U 的 agent 特权态 A | 硬件知道「当前是 agent 在跑」，才能套用更严的检查 | 第四级编码或 U+agent 子态位（见 §2.7.3） |
 | PTE 的「agent 可访问」权限位 | agent 态访问时：该位=1 才可读/写/取指（W/NX 照常生效） | 复用规范 §4 的 RSV 保留位（如 bit62/bit61；bit6 已预留给 D 位），不破坏 x86 同位格式 |
 | 权限位的写权限 | 只能 S/M 写；U 与 agent 都不可写（若要让用户态直接改，另设用户态可写的 agent 权限表） | 防 agent 自己提权；由特权级机制天然保证 |
 | 授权/收回的接口 | 用户通过 syscall（如 `agent_grant`/`agent_revoke`）发起，内核落表 + 失效 TLB | 复用现有 ecall/CSR 机制 |
 | TLB 标识 | TLB 项带 agent 权限/域标识，改权限后只需失效对应项 | 可复用 ASID 字段（把 agent 上下文编码进 ASID） |
-| fault 路由 | agent 越权访问时 trap 到 manager 或内核，带 agent 身份与 VA | 扩展页故障 cause |
+| fault 路由 | agent 越权访问时先 trap 到 S/M 内核（A 比 U 低，不能直接到 U）；内核识别来自 A 后通过信号报给 manager（SIGAGENT 或 SIGSEGV si_code），带 agent 身份与 VA | 扩展页故障 cause / 信号常量 / siginfo 约定 |
 
-#### 2.10.3 两种形态（都满足「用户授权、agent 自动继承」）
+#### 2.10.3 两种形态（共享根是基础模型，独立根是扩展）
 
-| 形态 | 机制 | 独立内存空间 | 共享 user 页 | 适用 |
+| 形态 | 机制 | 独立地址空间 | 共享 user 页 | 说明 |
 |---|---|---|---|---|
-| **A. 共享根 + agent 权限位** | agent 与 manager 用同一页表；PTE 的 agent 可访问位决定 agent 能看到哪些页 | 部分（同一 VA 布局下按页授权，agent 只看到被授权的页） | 自然支持（同页既 U 可访问又 agent 可访问） | 轻量、共享多、agent 只需受控访问 manager 内存时 |
-| **B. 每 agent 独立根** | 内核在用户授权后为 agent 建独立页表根，把授权页以 agent 权限映射进去；切 agent 换根 | 完全（同一 VA 可指向不同 PA） | 支持（同一 PA 在 manager 根与 agent 根各映射一份） | 需要真正独立地址空间、多 agent 互不可见时 |
+| **A. 共享根 + AG 位（基础模型）** | 同一页表；AG 位决定 agent 能访问哪些页 | 否（同 VA 布局；逻辑隔离） | 自然支持（U=1 & AG=1） | 无需切根；AG 位变更要失效 TLB；单 bit 只分 user/agent，多 agent 需 agent-ID 字段 |
+| **B. 每 agent 独立根（扩展）** | gate 进入时换根+ASID；根要么内核代建（需 setup syscall/slot）、要么用户态可写（需 PA 范围检查） | 是（同 VA 可映射不同 PA） | 同一 PA 在两个根各映射一份 | 需要额外机制，不是最小模型的免费项 |
 
-**两者的硬件原语相同**：agent 特权态 + agent 权限位 + 特权级写权限 + 授权 syscall。形态 B 只是多一步「切根/换 ASID」的上下文管理（可复用 §2.8 的域句柄）。
+**最小模型选 A**：用户态授权 + 内核落表 + A 态按 AG 位自动检查，零切根。需要独立地址空间或多 agent 互不可见时，再考虑 B（或 A 上加 agent-ID）。
 
 #### 2.10.4 「硬盘空间」的同一模型
 
@@ -458,7 +444,7 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 | **HFI**（RISC-V 硬件故障隔离，2023–24） | 用户态 fault handler；域隔离 | 不引入低于 U 的级；偏 SFI 加速 |
 | **CHERI/CHERIoT** | 用户态隔离 + 能力委派 + 共享内存 | 改指针表示与 C ABI；不是页表权限位 |
 | **Dune**（OSDI 2012） | 用户态管理页表、多地址空间 | 依赖 VT-x；无「用户 -> agent」授权层级 |
-| **lwC**（ASPLOS 2015）/ **SpaceJMP**（2019） | 进程内多视图/多地址空间 | 需 OS 参与、不面向用户授权 |
+| **lwC**（OSDI 2016）/ **SpaceJMP**（2019） | 进程内多视图/多地址空间 | 需 OS 参与、不面向用户授权 |
 | **Arm MTE** | 页/内存标签 | 防越界/UAF，不是地址空间或特权级隔离 |
 | 专利 EP3504629A1（按当前特权级增强每页访问权限）、JP7327744B2（子页权限模型、OS 委托权限管理） | 与「按特权级/页的权限管理」相近 | 需正式查新核对具体权利要求 |
 | 2026 预印本（Zenodo，未评审）：*Depth Permission Gate*（按 agent spawn 深度做硬件权限门控）、*Progressive Capability Delegation*（agent 框架的环状能力隔离） | AI agent 专属硬件隔离，方向相近 | 机制不同：不是页表权限位 + 子 U 特权级 |
@@ -506,6 +492,39 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 - ISA：A 态 + `agent_call`/返回 + PTE AG 位 + trap cause / 信号上报约定；
 - 内核：`mmap`/`mprotect` 的 `PROT_AGENT` + 信号投递（SIGAGENT 或 SIGSEGV si_code）；
 - ABI/musl：`mman.h` 新 flag；`arch/rm` 信号常量；`rmsim` 原型。
+
+### 2.12 自我审计（v0.13）：之前错在哪里、修正后的统一模型
+
+#### 2.12.1 先回答：「A 态独立于 U/S/M 吗？」
+
+**A 是同一特权层级中的独立状态（M > S > U > A，任一时刻 hart 只处于其一），不是与 U/S/M 叠加的正交标志。** 它位于 U 之下；实现上可编码为「真第四级」或「U + agent 子态位」两种（见 §2.7.3）——两种都让 A 比 U 受限，差别在 CSR 权限语义与 previous-privilege 编码。**A 不需要第四套 CSR bank/trap 入口**：A 的异常先陷 S/M，用 S/M 的 trap CSR；只需在 previous-priv 里能表示 A、并定义 `ecall` from A 的 cause 与返回 A 的路径。
+
+#### 2.12.2 之前的错误清单（已按此修正正文）
+
+| # | 我之前的说法 | 错在哪 / 正确说法 |
+|---|---|---|
+| 1 | 「agent 不是特权级，是正交的域」（§2.7/2.8 旧版） | 错。A 是低于 U 的状态；「域/共享」是实现手段，不与特权级对立。 |
+| 2 | 「manager 与 agent 同在 U，同级如何区分」（§2.7.3/§2.8.3 旧版） | 错。manager 在 U、agent 在 A（更低）；同级区分是误设问题；域能力/内核域槽/`udom`/`setdom`/PA 范围检查等只是「用户态自管页表」变体的需求，不是基础模型。 |
+| 3 | 「把 agent 做成特权级会出事」（§2.7.2 旧版 5 条） | 错/夸大。A<U 方向没问题；无第四套 CSR bank/trap 入口；U 的 ecall ABI 不变；编译契约（r63/栈对齐）对纯计算代码不变。真实成本是：A 态编码、previous-priv 表示 A、ecall from A cause、gate 指令与返回保护、AG 位、CSR 访问规则、信号帧约定。 |
+| 4 | 「fault trap 到 manager 或内核」 | 错。trap 只能进更高特权 S/M；内核再通过信号报给 manager（U）。 |
+| 5 | 「agent 生命周期 syscall（create/enter/exit/wait/kill…）」 | 过度设计。agent 是态不是内核对象；无 create/enter/exit/wait/kill；进入/退出用硬件 gate 指令；并发用现有 clone/线程；停止靠内核定时器+信号。 |
+| 6 | 「manager 在用户态直接建/改映射，普通 store 即可」 | 仅是可选变体。基础模型：U 经 `mmap/mprotect(PROT_AGENT)` 授权、S 落表；用户态自管权限表/页表才需要 PA 范围检查与能力机制。 |
+| 7 | 「单 AG 位可隔离多 agent」 | 错。单 bit 只能区分「用户 vs agent」；多 agent 互隔离需 per-agent ID 字段或每 agent 独立根/ASID。 |
+| 8 | 「每 agent 独立根直接复用 ROOT/ASID」 | 错。从 U 切根需 gate/句柄或内核 setup；最小模型（共享根+AG 位）不切根；独立地址空间是扩展项。 |
+| 9 | 「短命 agent 用进程/容器就够（隔离强，慢点无所谓）」（§2.6.1 旧表） | 自相矛盾。短命重开关/切换成本，长命重持续隔离+共享；两者都暴露进程/容器短板。 |
+| 10 | 「据调研没有完全命中的公开工作」/ 引用 | 只是初步检索，非正式查新；2026 已有相近未评审预印本（Zenodo：Depth Permission Gate、Progressive Capability Delegation）。ERIM 作者应为 Vahldiek-Oberwagner 等（2019）；lwC 是 Light-weight contexts（OSDI 2016, Litton 等）而非 ASPLOS 2015；HFI/SpaceJMP 出处待核。 |
+
+#### 2.12.3 修正后的统一模型（v0.13）
+
+- **状态**：M > S > U > A（或 U+agent 子态位）；A 低于 U；同一时刻只处于一个状态。
+- **授权**：U（manager）用 `mmap/mprotect(PROT_AGENT)`（或可选的 `agent_grant/agent_revoke`）请求；S 内核按规范 §9 写 PTE（AG 位 + W/NX）并失效 TLB。U 不直接写页表（基础模型）。
+- **运行**：U 用 gate 指令进入 A（无需 syscall）；A 直接访存，硬件按 AG 位自动放行/fault；A 不改页表、不请求、不陷内核；返回 gate 回 U。
+- **故障**：A fault/ecall → trap S 内核（previous-priv=A、cause 新）→ 内核发信号给 manager（SIGAGENT 或 si_code）→ manager handler 在 U 运行（altstack），可杀/修复后 `rt_sigreturn` 恢复 A 上下文。
+- **生命周期**：无内核对象、无生命周期 syscall；并发用 clone/线程；取消用定时器+信号。
+- **多 agent**：单 AG 位只分 user/agent；多 agent 需 agent-ID 字段或 per-agent 根/ASID（扩展）。
+- **地址空间**：最小模型 = 共享根 + AG（逻辑隔离，非独立 VA→PA）；独立地址空间需 form B 扩展。
+- **syscall 面**：0 个新 syscall 号（`PROT_AGENT` flag 扩展）+ 信号常量/si_code；可选 `agent_grant/revoke` 一对。
+- **待定决策**：A 编码（真第四级 vs U+agent 子态位）；AG 位位置（bit61/62）；per-agent ID vs 独立根；agent ecall 政策；U 是否可直接写权限表（变体）；信号帧细节。
 
 ## 3. 可变页 MMU 规范与特权级的关系
 
