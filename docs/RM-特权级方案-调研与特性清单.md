@@ -1,6 +1,6 @@
 # RM 特权级方案：调研与特性清单
 
-> 状态：调研稿 v0.10（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
+> 状态：调研稿 v0.11（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
 >
 > 输入：
 > - 现有 RM：标量卷 v1.3.1（class 4 SYSTEM：CSR 12 位 + SYS imm18 0–7；funct3 3–7 预留；class 7 整类 1024 槽预留；64 位空间预留）；ABI v1（已按 M/S/U 三级模型设计，`ecall`、r28/r21–r26 系统调用，r63 为软件零寄存器）。
@@ -443,6 +443,62 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 | 安全 | 只有用户（U）能设置/清除 flag（内核校验地址属于该用户）；agent 不能设（不能写页表） |
 
 **一句话**：`malloc(..., FLAG_AGENT)` 是用户态看到的语法糖，实质是用户授权 → 内核把这段的 PTE 标成 agent 可读写 → agent 运行时硬件自动继承。
+### 2.11 创新性评估与 syscall 清单
+
+#### 2.11.1 这是不是创新做法？——诚实的评估
+
+**结论：构件几乎都有先例；但「低于 U 的 agent 特权级 + 页表 AG 位 + 用户态授权 + 1GB 可变页」这个精确组合，据检索未见完全相同的公开工作——属于组合创新/架构点创新，不是原理级首创。** 要写论文，需要先做正式查新，再进行对比评估。
+
+**相近工作与差异点**：
+
+| 工作 | 相同点 | 不同点 |
+|---|---|---|
+| **Intel MPK/PKU**（+ ERIM, USENIX Sec 2019） | 页上权限 + 用户态可控 | 只有一个特权级；per-key 全局寄存器 PKRU，不是 per-page/agent；任何 U 代码都能改 PKRU，没有「manager 授权」上下级 |
+| **Donky**（USENIX Sec 2020） | PTE 保留位当 domain key；PMP 保护页表；call gate；用户态域切换；共享内存 | 无低于 U 的硬件特权级（域内代码仍 U）；面向 RISC-V/x86 而非自定义 ISA/可变页；域配置由 OS 支持 |
+| **HFI**（RISC-V 硬件故障隔离，2023–24） | 用户态 fault handler；域隔离 | 不引入低于 U 的级；偏 SFI 加速 |
+| **CHERI/CHERIoT** | 用户态隔离 + 能力委派 + 共享内存 | 改指针表示与 C ABI；不是页表权限位 |
+| **Dune**（OSDI 2012） | 用户态管理页表、多地址空间 | 依赖 VT-x；无「用户 -> agent」授权层级 |
+| **lwC**（ASPLOS 2015）/ **SpaceJMP**（2019） | 进程内多视图/多地址空间 | 需 OS 参与、不面向用户授权 |
+| **Arm MTE** | 页/内存标签 | 防越界/UAF，不是地址空间或特权级隔离 |
+| 专利 EP3504629A1（按当前特权级增强每页访问权限）、JP7327744B2（子页权限模型、OS 委托权限管理） | 与「按特权级/页的权限管理」相近 | 需正式查新核对具体权利要求 |
+| 2026 预印本（Zenodo，未评审）：*Depth Permission Gate*（按 agent spawn 深度做硬件权限门控）、*Progressive Capability Delegation*（agent 框架的环状能力隔离） | AI agent 专属硬件隔离，方向相近 | 机制不同：不是页表权限位 + 子 U 特权级 |
+
+**真正可主张的差异点（卖点）**：
+1. **显式的低于 U 的 agent 特权级（A）** 作为硬件判定依据——现有 in-process 隔离多在 U 内用 key/寄存器/能力区分；代价是扩展特权编码/CSR/trap，但换来「用户 vs agent」的自动区分（agent 无需切换任何 key 寄存器）。
+2. **用户态 manager 是授权者**：授权 = 页表段的 R/W + agent 可访问位，由 U 通过 malloc/mmap flag 或 syscall 表达、内核（特权级）落表；agent 完全被动自动继承。与 MPK「任意 U 代码可改 PKRU」不同；与 CHERI「能力委派」思路接近但用页表而非指针。
+3. **共享 user 页**（U=1 & AG=1）与用户私有页（U=1 & AG=0）的 2×2 权限格——正好匹配「共享权重 + 私有状态」的常驻 agent 场景。
+4. **与 1GB 可变页 MMU 结合**：一个共享大块权重 = 一条 PTE + 一个 AG 位，TLB 一项一块，没有 4KB 页表膨胀；x86/RISC-V 大页档位固定，做不到「任意 2^k 一项一块」。
+5. **`malloc(flag)` 级应用接口**：把硬件机制包装成 AI agent 运行时可直接用的分配器 API。
+
+**要发表还需做的**：正式查新（Google Scholar/Semantic Scholar/专利，对比 Donky/MPK/ERIM/HFI/CHERI/Dune/HFI）；矩阵化对比（隔离粒度、切换开销、共享、硬件改动、ABI 兼容性）；rmsim+spike-rm 原型与开销评估（切 agent、授权、malloc、TLB 行为、内存开销）；安全分析（agent 提权路径、页表保护、共享页泄漏、侧信道列为 out of scope）；明确威胁模型（U manager 可信、agent 不可信、多 agent 互不可信、内核受保护）。
+
+#### 2.11.2 还需要考虑哪些 syscall
+
+| 类别 | syscall | 作用 | 优先级 |
+|---|---|---|---|
+| **内存授权** | `mmap` 加 `PROT_AGENT`/`MAP_AGENT` | 分配即授权（页表置 AG=1 + W/NX） | P0 |
+| | `mprotect` 加 `PROT_AGENT` | 对已有内存授权/收回；内核失效 TLB | P0 |
+| | `agent_grant(agent_id, addr, len, perms)` / `agent_revoke(...)` | 明确的授权/收回接口，可指定 agent 与细粒度权限 | P0（替代 flag 也可） |
+| | `munmap`/`mremap`/`brk` 交互 | 解除映射自动清授权；`brk` 不能逐页打 flag → malloc 用 mmap arena | P0 |
+| **Agent 生命周期** | `agent_create(desc)` 或 `clone`+`CLONE_AGENT` | 入口/栈/独立根/权限/失败处理/配额 | P0 |
+| | `agent_enter`/`agent_exit`（同步 call-gate）或 `agent_spawn`/`agent_wait`/`agent_kill`（任务式） | 进入/退出/回收 agent | P0 |
+| | `agent_status`/`agent_query` | 查状态、内存用量、fault 记录 | P2 |
+| **故障与异常** | `agent_set_fault_handler` 或新信号 `SIGAGENT`/signalfd | agent 越权 fault 交给 manager（带 agent id、VA、访问类型） | P1 |
+| | `userfaultfd` 风格的 agent fault 队列 | manager 按需给页（demand paging） | P2 |
+| | `agent_set_policy` / ecall 路由策略 | agent 的 `ecall`：内核白名单处理 / 转发给 manager / 禁止 | P1（设计点） |
+| **共享/IPC** | `MAP_SHARED` + AG 或 `agent_map_shared`/`memfd_create` | 同一 PA 映射到多个 agent 的根；共享页 | P1 |
+| | 复用 futex/eventfd | agent↔manager 通知（共享页上 futex 即可） | P1 |
+| **TLB/多核** | 内核 `mprotect` 自带 shootdown；或 `agent_tlbi`/`membarrier` | 用户态自管页表时的失效广播 | P1/P2 |
+| **资源/策略** | `agent_set_limits`（或 rlimit 扩展）、`sched_*`、`kill`/`tgkill` 对 agent 语义 | 配额、调度、信号 | P2 |
+| **继承/查询** | `fork`/`exec` 的 AG 继承规则、`mconfigid`/e_flags 特性位 | 行为约定与能力探测 | P1 |
+
+**必须同时定的 ABI/ISA 细节（不是 syscall 但影响实现）**：
+- 新 syscall 号放 RM 专属区（如 500+ 或 1000+），并写入 ABI 文档与 musl 包装；
+- **trap/返回扩展**：agent 进 S 时的 cause（RISC-V 只有 ecall from U/S/M，需要新 code）、`sstatus` 的 SPP 只有 1 bit，需要能表示 A 级（扩成 2 位）、`sret` 要能返回到 A 级、A 级 CSR 访问规则；
+- **页表 AG 位**避开已有字段（bit6 预留给 D、bit3 给 G；建议 bit61/62）；
+- **agent ID**：单 bit 只能表达「所有 agent 可访问」；多 agent 需要 per-agent ID 字段或独立根/ASID。
+
+**建议的 MVP 最小集**：`mmap`/`mprotect` + `PROT_AGENT`（或 `agent_grant`/`agent_revoke`）+ `agent_create`/`agent_enter`/`agent_exit` + fault 通知（信号或 `agent_set_fault_handler`）+ agent `ecall` 策略（先禁止或转 manager）。配额、共享、用户态 TLB 广播、userfaultfd 放后续。
 ## 3. 可变页 MMU 规范与特权级的关系
 
 ### 3.1 规范已经给了什么、缺什么
