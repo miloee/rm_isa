@@ -1,6 +1,6 @@
 # RM 特权级方案：调研与特性清单
 
-> 状态：调研稿 v0.11（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
+> 状态：调研稿 v0.12（2026-12-17）。**硬约束：VPN 固定 1GB 粒度（26 位）不改**。v0.1 的「降到 4KB 粒度」推荐作废，改用 §3.2 的①+CPU 增强路线；§2.4 特权级优劣势、§2.5 用户态 agent 域机制区分、§2.6 常驻 agent 生态分析（纠正「常驻用进程就够」的误判）。
 >
 > 输入：
 > - 现有 RM：标量卷 v1.3.1（class 4 SYSTEM：CSR 12 位 + SYS imm18 0–7；funct3 3–7 预留；class 7 整类 1024 槽预留；64 位空间预留）；ABI v1（已按 M/S/U 三级模型设计，`ecall`、r28/r21–r26 系统调用，r63 为软件零寄存器）。
@@ -472,33 +472,41 @@ U（user mode）不是「坐在键盘前的人」，而是**硬件强制执行�
 
 **要发表还需做的**：正式查新（Google Scholar/Semantic Scholar/专利，对比 Donky/MPK/ERIM/HFI/CHERI/Dune/HFI）；矩阵化对比（隔离粒度、切换开销、共享、硬件改动、ABI 兼容性）；rmsim+spike-rm 原型与开销评估（切 agent、授权、malloc、TLB 行为、内存开销）；安全分析（agent 提权路径、页表保护、共享页泄漏、侧信道列为 out of scope）；明确威胁模型（U manager 可信、agent 不可信、多 agent 互不可信、内核受保护）。
 
-#### 2.11.2 还需要考虑哪些 syscall
+#### 2.11.2 精简后的 syscall 面（按「生命周期 vs 故障」两问修正）
 
-| 类别 | syscall | 作用 | 优先级 |
-|---|---|---|---|
-| **内存授权** | `mmap` 加 `PROT_AGENT`/`MAP_AGENT` | 分配即授权（页表置 AG=1 + W/NX） | P0 |
-| | `mprotect` 加 `PROT_AGENT` | 对已有内存授权/收回；内核失效 TLB | P0 |
-| | `agent_grant(agent_id, addr, len, perms)` / `agent_revoke(...)` | 明确的授权/收回接口，可指定 agent 与细粒度权限 | P0（替代 flag 也可） |
-| | `munmap`/`mremap`/`brk` 交互 | 解除映射自动清授权；`brk` 不能逐页打 flag → malloc 用 mmap arena | P0 |
-| **Agent 生命周期** | `agent_create(desc)` 或 `clone`+`CLONE_AGENT` | 入口/栈/独立根/权限/失败处理/配额 | P0 |
-| | `agent_enter`/`agent_exit`（同步 call-gate）或 `agent_spawn`/`agent_wait`/`agent_kill`（任务式） | 进入/退出/回收 agent | P0 |
-| | `agent_status`/`agent_query` | 查状态、内存用量、fault 记录 | P2 |
-| **故障与异常** | `agent_set_fault_handler` 或新信号 `SIGAGENT`/signalfd | agent 越权 fault 交给 manager（带 agent id、VA、访问类型） | P1 |
-| | `userfaultfd` 风格的 agent fault 队列 | manager 按需给页（demand paging） | P2 |
-| | `agent_set_policy` / ecall 路由策略 | agent 的 `ecall`：内核白名单处理 / 转发给 manager / 禁止 | P1（设计点） |
-| **共享/IPC** | `MAP_SHARED` + AG 或 `agent_map_shared`/`memfd_create` | 同一 PA 映射到多个 agent 的根；共享页 | P1 |
-| | 复用 futex/eventfd | agent↔manager 通知（共享页上 futex 即可） | P1 |
-| **TLB/多核** | 内核 `mprotect` 自带 shootdown；或 `agent_tlbi`/`membarrier` | 用户态自管页表时的失效广播 | P1/P2 |
-| **资源/策略** | `agent_set_limits`（或 rlimit 扩展）、`sched_*`、`kill`/`tgkill` 对 agent 语义 | 配额、调度、信号 | P2 |
-| **继承/查询** | `fork`/`exec` 的 AG 继承规则、`mconfigid`/e_flags 特性位 | 行为约定与能力探测 | P1 |
+**结论：真正需要新增的 syscall 极少——1 个 flag 扩展，其余全部复用；不需要 agent 生命周期 syscall。**
 
-**必须同时定的 ABI/ISA 细节（不是 syscall 但影响实现）**：
-- 新 syscall 号放 RM 专属区（如 500+ 或 1000+），并写入 ABI 文档与 musl 包装；
-- **trap/返回扩展**：agent 进 S 时的 cause（RISC-V 只有 ecall from U/S/M，需要新 code）、`sstatus` 的 SPP 只有 1 bit，需要能表示 A 级（扩成 2 位）、`sret` 要能返回到 A 级、A 级 CSR 访问规则；
-- **页表 AG 位**避开已有字段（bit6 预留给 D、bit3 给 G；建议 bit61/62）；
-- **agent ID**：单 bit 只能表达「所有 agent 可访问」；多 agent 需要 per-agent ID 字段或独立根/ASID。
+**1. 为什么不需要 agent 生命周期 syscall**
+- agent 不是内核对象/任务，而是**一种低于 U 的执行态**（降级到受限模式跑一段代码）；manager（U）在用户态自己加载代码、建栈、管理状态；
+- 进入/退出 agent 级用**硬件指令**（用户态 call gate，如 `agent_call` / 返回门；U→A 降权是安全操作，无需陷内核；返回路径由硬件保护，agent 不能劫持回 U 的任意地址）；不产生内核对象，也就没有 `agent_create/wait/kill/destroy` 这些 syscall；
+- 若要并发 agent，用现有 `clone`/pthread 起线程，每个线程处于 A 态即可——同样不需要新的生命周期 syscall；
+- 唯一「生命周期」是 manager 自己管的内存/代码（malloc/free、加载/卸载），用户态解决。
 
-**建议的 MVP 最小集**：`mmap`/`mprotect` + `PROT_AGENT`（或 `agent_grant`/`agent_revoke`）+ `agent_create`/`agent_enter`/`agent_exit` + fault 通知（信号或 `agent_set_fault_handler`）+ agent `ecall` 策略（先禁止或转 manager）。配额、共享、用户态 TLB 广播、userfaultfd 放后续。
+**2. 故障路径：先到 kernel，再由 kernel 报给 manager（U）**
+- agent 越权/缺页/非法指令/`ecall` → 硬件 trap 到 **S（或 M）内核**（和普通异常一样；A 比 U 低，不能直接回用户）；
+- 内核识别「来自 agent 态」（previous-mode 需能表示 A，如 `sstatus.SPP` 扩为 2 位或新增位），取出 fault 信息（VA、access type、cause、agent id）→ **通过现有信号机制投递给 manager**：`SIGSEGV` / 新 `SIGAGENT`（`si_code` 标 agent fault，`siginfo` 带 va/access/agent id）；manager 用现有 `rt_sigaction`/`signalfd`/`rt_sigreturn`，**不需要新 syscall**，只加信号常量/si_code 与信号帧约定；
+- manager 的 handler 决定：杀 agent（放弃/返回 U）、修映射后恢复（`rt_sigreturn` 恢复 A 上下文），或记录日志；
+- `ecall`（agent 想调用 syscall）：同样 trap 到 kernel → 内核可视为 agent 越权/请示，报给 manager；**v1 建议 agent 不直接 syscall**（agent 只做计算+访存，I/O 让 manager 代理），需要时再定义 agent-syscall 策略；
+- 可选：manager 想按需给页（demand paging）才需要 `userfaultfd` 风格的事件队列——v1 不需要。
+
+**3. 真正只剩的 syscall：内存授权**
+- 方案 A（推荐）：`mmap`/`mprotect` 增加 `PROT_AGENT` flag（**不新增 syscall 号**，只扩 flag 位与内核 PTE 设置）；
+- 方案 B：新增一对 `agent_grant(addr, len, perms)` / `agent_revoke(addr, len)`（更清晰，可指定 agent id；但多 2 个号）；
+- 配合：`munmap`/`mremap` 自动清/迁移授权；`brk` 不参与（malloc 的 agent arena 用 mmap）；
+- 共享：`MAP_SHARED` + AG 即可（同一 PA 映射到多个线程/根）；多 agent 隔离用 per-agent 根/ASID（复用现有 ROOT/ASID 与 clone）。
+
+**4. 需要新增的 ISA/ABI 定义（非 syscall）**
+- 新执行态 A（低于 U）的编码与访问规则；
+- 进入/退出：`agent_call`（U→A）与返回机制（门 / trap 返回）；返回 PC 由硬件保护，防 agent 劫持回 U；
+- PTE 的 AG 位（与 D/G 位协调）；
+- trap 原因：agent fault / ecall from A（新 cause 或扩展位）；`sstatus` previous-privilege 需能表示 A；返回指令需能回 A；A 级 CSR 访问规则（只读计数器等受控）；
+- 信号帧：agent fault 上报 manager 的 siginfo 字段约定。
+
+**5. 建议的最小集**
+- ISA：A 态 + `agent_call`/返回 + PTE AG 位 + trap cause / 信号上报约定；
+- 内核：`mmap`/`mprotect` 的 `PROT_AGENT` + 信号投递（SIGAGENT 或 SIGSEGV si_code）；
+- ABI/musl：`mman.h` 新 flag；`arch/rm` 信号常量；`rmsim` 原型。
+
 ## 3. 可变页 MMU 规范与特权级的关系
 
 ### 3.1 规范已经给了什么、缺什么
