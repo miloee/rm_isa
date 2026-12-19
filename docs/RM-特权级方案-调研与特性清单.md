@@ -19,10 +19,10 @@
 > - **基础模型由「共享根 + 4 位 `AGK` + 掩码」改为「每 agent 独立根 + gate 换根 + 句柄」**（§4.4.2）。理由：独立根把三条安全性质从约定变成结构——agent 改不了自己的根、看不到 manager 私有页、不需要 TLB 命中按当前态重判权限；而对 MMU 规范只改 ASID 宽度（8→16）。`AGK` + 掩码降为**组根内部的可选细化层**（§4.7）。
 > - **异常路径由「内核信号投递给 manager」改为「S 轻量反射」**：所有异常仍进 S，agent 的 fault 一律不补映射，S 写 fault block 后直接 `sret` 到 manager 入口，不用信号帧 / `rt_sigreturn` / altstack（§4.4.6）。讨论中提过的「权限 fault 直接陷 U、不进 S」已撤回。（v0.19：判定条件由 `previous-priv == Ag` 改为 `satp ≠ ctx.manager_satp`。）
 > - **补独立根的页表几何与 TLB 代价**（§4.5）：私有页 < 1 GB 时 `Σm` 必须 = 26（规范 I4），最小配置是 4 层 `6+6+7+7` = **每 agent 3 KB**、walk 4 拍但每张表只有 512 B/512 B/1 KB/1 KB；私有页 ≥ 1 GB 时叶子可直接放根表（`m_root=10` → 8 KB/agent、walk 1 拍、区域号 64 TB 对齐、上限 ~1024 agent）。进入 agent 后 refill 3–6 项 ≈ 60–120 拍；共享页打 G 后 0 miss；真正的约束是 TLB set 索引（`VA[35:30]`），不是 ASID。
-> - **补跨 agent 隔离与显式共享**（§4.4.6）：默认互不可达；共享只能靠同一 PA 映射进两棵根；同一页可给不同 agent 不同权限（共享根做不到）；信箱每 agent 一份私有页。
-> - **补硬要求不变量**（§4.4.10）：硬件 7 条 / 内核 8 条 / manager 约定 8 条 / 明确不做 6 条。
+> - **补跨 agent 隔离与显式共享**（现 §4.4.7）：默认互不可达；共享只能靠同一 PA 映射进两棵根；同一页可给不同 agent 不同权限（共享根做不到）；信箱每 agent 一份私有页。
+> - **补硬要求不变量**（现 §4.4.11）：硬件 7 条 / 内核 8 条 / manager 约定 8 条 / 明确不做 6 条。（v0.19 改为硬件 5 条 / 内核 12 条 / manager 8 条 / 明确不做 5 条——硬件项减少是因为 agent 不再需要新 CSR。）
 > - **修正「两个切换被混用」**：生命周期（建立/撤销成本）与调用频率（进出受限态的固定成本值不值）是两个维度，v0.16 的 §2.6 表把它们合成一个「切换」（§4.1、§4.6 第 21 条）。
-> - **生命周期改为 4 个慢路径 syscall**（`agent_create/map/unmap/destroy`），v0.16 的「0 个新 syscall、无内核对象」不再成立（§4.4.4）。
+> - **生命周期改为 4 个慢路径 syscall**（`agent_create/map/unmap/destroy`），v0.16 的「0 个新 syscall、无内核对象」不再成立（现 §4.4.4；v0.19 改为 `agent_spawn/map/unmap/destroy/enter/resume` 六个号）。
 > - 引用订正保留：SpaceJMP 是 ASPLOS 2016；补 LightZone（ASPLOS 2024）、MicroGuards；专利号与 2026 预印本仍标注待核。
 >
 > 输入：
@@ -208,12 +208,12 @@
 | 工作 | 年份/venue | 机制 | 用户态建表 | 切换免陷 | 独立地址空间 | 部分共享 | 与 RM 方案的差别 |
 |---|---|---|---|---|---|---|---|
 | **Intel MPK / PKU**（+ ERIM, USENIX Sec 2019） | 2016–2019 | PTE[62:59] 4 位 key + 用户可写 PKRU | 否 | 是（`WRPKRU`） | 否 | 权限隔离 | PKRU 任意 U 代码可写；无「manager 授权 agent」的上下级；ERIM 靠二进制改写兜 |
-| **Donky**（Schrammel 等） | USENIX Sec 2020 | RISC-V PTE 高位存 domain key + PMP 护页表 + call gate | 否（内核建表） | 是 call gate | 否 | 权限隔离 | 不可信域仍在 U，可信侧靠 S/M 的 PMP；RM 反过来：可信 manager 在 U、不可信 agent 在 U 之下 |
+| **Donky**（Schrammel 等） | USENIX Sec 2020 | RISC-V PTE 高位存 domain key + PMP 护页表 + call gate | 否（内核建表） | 是 call gate | 否 | 权限隔离 | 不可信域仍在 U、靠 PMP 护页表；RM 不用 key，靠「一棵它写不到的根」——页表本身在 agent 的根里不可见 |
 | **HFI**（Hardware Fault Isolation，RISC-V 提案） | 2023–24 | 用户态可配置 fault handler，多 domain | 部分 | 是 | 否 | 权限隔离 | 定位是 SFI 加速，不引入低于 U 的态 |
 | **Dune**（Belay 等，MIT） | OSDI 2012 | 用 VT-x 让进程直接管自己的 EPT | 是 | 是（VMFUNC） | 是 | 是 | 依赖 VT-x、x86-only、重 |
 | **lwC**（Litton 等） | OSDI 2016 | 进程内多 compartment，`lc_set` 切换 | 是 | 是 | 是（独立 arena） | 是 | 切 compartment 仍需内核建表；不面向 agent 授权 |
 | **SpaceJMP**（El Hajj 等） | **ASPLOS 2016** | VA 与地址空间解耦，线程在多个 VAS 间切换 | 是 | 部分（需内核切换） | 是 | 是 | OS/库方案，不是硬件原语；原型在 DragonFly BSD 与 Barrelfish |
-| **LightZone** | ASPLOS 2024 | ARM64 进程内隔离：跑在 EL1，用 secure call gate + TTBR0 或 PAN 做域切换 | 部分 | 是（call gate） | 是（多 stage-1 页表） | 是 | **最接近 RM**；差别是它把隔离域抬到 EL1，RM 留在 U 之下、内核不用改 |
+| **LightZone** | ASPLOS 2024 | ARM64 进程内隔离：跑在 EL1，用 secure call gate + TTBR0 或 PAN 做域切换 | 部分 | 是（call gate） | 是（多 stage-1 页表） | 是 | **最接近 RM**；差别是它把隔离域抬到 EL1（要改内核），RM 两边都留在 U、只换 `satp`，内核不用改 |
 | **MicroGuards** | arXiv 2306.14202 | 内存标签 + 内核虚拟内存标签层，多线程进程内特权分离 | 部分 | 是 | 部分 | 是 | 面向嵌入式/移动，用 MTE/MD 标签；RM 用独立根 |
 | **CHERI / CHERIoT** | 2014–今 | 128 位能力指针，sealed capability 做 compartment switch | 是 | 是（门调用） | 是 | 是 | 最优雅，但改指针表示、C ABI、工具链全栈 |
 | **LFI / WASM / NaCl** | — | 纯软件 SFI，机器码校验 | 不适用 | 不陷 | 是（独立线性内存） | 是 | 无硬件改动但每次访存有边界检查开销 |
@@ -331,13 +331,13 @@ S：satp ≠ ctx.manager_satp  →  在 agent 里
 | 内核（S/M） | **执行者与裁判**：建根、填映射、失效 TLB、**检查「子 ⊆ 父」**、级联收回、强制返回 |
 | agent（U，换了根） | **自动继承者**：运行时 MMU 按它自己的根自动放行或 fault；不申请、不改页表 |
 
-**生命周期（五个 syscall）**：
+**生命周期（六个 syscall 号）**：
 
 | syscall | 作用 |
 |---|---|
-| `agent_spawn(spec)` | 分配 ID + 根表 + 句柄槽；**检查 spec ⊆ 调用者自己的能力**（可映射的 PA 集合、掩码、配额都是调用者的子集）；记父节点 |
-| `agent_map(handle, va, pa, perms, size)` / `agent_unmap` | 在该根里填/删映射；`pa` 由内核按归属校验 |
-| `agent_destroy(handle)` | **级联销毁整棵子树**（递归），释放根表与句柄槽，按 ASID 失效 |
+| `agent_spawn(spec)` | 分配 ID + 根表 + 句柄槽；**检查 spec ⊆ 调用者自己的能力**（可映射的 PA 集合、掩码、配额都是调用者的子集）；记父节点。调用者只能是**自己的根**（agent 在自己里面派生子 agent）或 manager 的根（顶层编排器） |
+| `agent_map(handle, va, pa, perms, size)` / `agent_unmap` | 在该根里填/删映射；**归属校验**：`handle` 必须是调用者自己或它的后代，且 `pa` 必须在**调用者自己根的已映射集合**内（不能把祖先的私有页映射进自己的根） |
+| `agent_destroy(handle)` | **级联销毁整棵子树**（递归），释放根表与句柄槽，按 ASID 失效；**归属校验**：`handle` 必须是调用者自己或它的后代——agent 不能销毁祖先或兄弟（否则授权树失效） |
 | `agent_enter(handle)` | **进出路径**（不是慢路径）：S 校验句柄、存 manager 返回 PC/SP 与 manager 的 `satp` 到内核 ctx、写 `satp`、切 SP、`sret` 到 `entry_pc`；已在 agent 内再调 → 错误码 |
 | `agent_resume(handle)` | 反射后恢复：S 把 ctx 里存的 agent GPR / 向量状态与 `satp` 装回，`sret` 回 agent（§4.4.6） |
 
@@ -346,7 +346,7 @@ S：satp ≠ ctx.manager_satp  →  在 agent 里
 1. 子的根里能映射的 PA 集合 ⊆ 父的根里已映射的 PA 集合（或父有权限的范围）；
 2. 子的 syscall 掩码 ⊆ 父的掩码；
 3. 子的配额 ≤ 父的**剩余**配额（父的配额是整棵子树的总量，不逐层叠加）；
-4. 树深度 ≤ 配置上限（v1 建议 8–16）——防止无限派生。
+4. 树深度 ≤ 配置上限（v1 建议 8–16）——防止无限派生。**注意这是「授权树」的深度，不是「进入」的深度**：`agent_enter` 的嵌套深度是 1（§4.4.3，ctx 只有一套），所以树深 > 1 时每一层要跑在自己的线程上（`clone`/pthread）；同一线程上只能「manager → agent」一层。两个限制互相独立，别混。
 
 **级联收回**：销毁一个节点时递归销毁整棵子树。S 走一遍子树，对每个节点按 ASID 失效 TLB；涉及 G 页的映射要按 VA 或全失效（G 页不带 ASID 标签，见 §4.4.2）。**这一条是「人定一次策略、然后走开」能成立的前提**——收回一个编排器必须能连带收回它派生的一切。
 
@@ -371,6 +371,8 @@ S：satp ≠ ctx.manager_satp  →  在 agent 里
 | 0 | **退出 agent**，返回 manager |
 | 在掩码内 | 直接执行（无人、无 manager 参与） |
 | 不在掩码内 | 反射给 manager |
+
+**掩码只管「能不能调这一号」，不管「能对哪个 handle 操作」**——后者由**归属校验**保证（K13）：`agent_spawn/map/unmap/destroy` 的 `handle` 必须是调用者自己或它的后代，`agent_map` 的 `pa` 必须在调用者自己根的已映射集合内。没有这一条，agent 只要掩码里有 `agent_destroy` 就能把父节点和兄弟一起销毁，授权树当场失效。
 
 **为什么要给 agent syscall 能力**：如果 agent 一条 syscall 都没有，它想读写文件只能写信箱页 → `ecall` 回 manager → manager（LLM 驱动）代做。而 LLM 可能停下来问人、可能判断错、可能自己卡住——**人类在环就是从这里进来的**。给掩码之后 agent 自己调，S 查表放行，全程无人。
 
@@ -520,6 +522,7 @@ agent 拿不到别人的根，三条都是结构性的：`satp` 只有 S/M 能�
 | K10 | 分配器保证不同 agent 组的页不共享同一 PA（除非显式共享），并维护 **PA 引用计数**（别名需要） | 页表无 owner 标签，这是唯一防线；写错即跨 agent 泄漏 |
 | K11 | G=1 只用于所有根中 VA→PA、权限、SZ 完全一致的页 | agent 命中一条它自己根里没有的映射 → 越权 |
 | K12 | 对 fault 限流（恶意 agent 可高频 fault），建议首次越权即杀 | agent 消耗 manager / 内核时间片做 DoS |
+| K13 | **归属校验**：`agent_spawn/map/unmap/destroy` 的 `handle` 必须是调用者自己或它的后代；`agent_map` 的 `pa` 必须在调用者自己根的已映射集合内。**掩码只管 syscall 号，不管 handle 范围** | agent 用 `agent_destroy` 销毁父节点或兄弟，或把祖先的私有页映射进自己的根 → 授权树失效、跨 agent 泄漏 |
 
 **C. manager / 编排器侧软件约定（写进 ABI 说明）**
 
@@ -593,10 +596,10 @@ agent 拿不到别人的根，三条都是结构性的：`satp` 只有 S/M 能�
 
 | # | 之前的说法 | 错在哪 / 现在的说法 |
 |---|---|---|
-| 1 | 「agent 不是特权级，是正交的域」 | 错。Ag 是低于 U 的执行态；「域/共享」是实现手段，不与特权级对立。 |
+| 1 | 「agent 不是特权级，是正交的域」 | **方向对，v0.17 的理由错**。v0.17 说「错，Ag 是低于 U 的执行态」——v0.19 把 Ag 删了。正确说法：agent 就是 U，特殊在「同一个线程里并存两个信任级别，靠 `satp` 指向哪棵根区分」（§4.4.1）。 |
 | 2 | 「manager 与 agent 同在 U，同级如何区分」 | 当时的顾虑成立，但结论错了：区分**不需要新态**。S 比较 `satp` 与 ctx 里存的 manager 根即可——agent 写不了 `satp`、manager 根存在内核内存，判据伪造不了（§4.4.1）。 |
 | 3 | 「把 agent 做成特权级会出事」（5 条） | 错/夸大。方向没问题；无第四套 CSR bank/trap 入口；U 的 ecall ABI 不变；编译契约不变。真实成本见 §4.4.8。 |
-| 4 | 「fault trap 到 manager 或内核」 | 错。trap 只能进更高特权 S/M。但 v0.17 也修正了「内核用信号报 manager」——改走轻量反射路径（§4.4.5）。 |
+| 4 | 「fault trap 到 manager 或内核」 | 错。trap 只能进更高特权 S/M。但 v0.17 也修正了「内核用信号报 manager」——改走轻量反射路径（§4.4.6）。 |
 | 5 | 「agent 生命周期 syscall（create/enter/exit/wait/kill…）」 | 部分对。v0.16 说「无内核对象」是错的：独立根需要内核建根，所以有 `agent_create/map/unmap/destroy` 四个慢路径 syscall；但 agent 仍不是调度实体，没有内核栈与独立上下文。 |
 | 6 | 「manager 在用户态直接建/改映射，普通 store 即可」 | 降为历史方案。根由内核建，manager 只能申请。 |
 | 7 | 「单 AG 位可隔离多 agent」 | 错。单 bit 只能分 user/agent。多 agent 隔离靠**独立根**，不靠 key 组。 |
@@ -605,13 +608,13 @@ agent 拿不到别人的根，三条都是结构性的：`satp` 只有 S/M 能�
 | 10 | 「据调研没有完全命中的公开工作」 | 只是初步检索，非正式查新。 |
 | 11 | SpaceJMP 记为 2019；HFI/SpaceJMP 出处待核 | **SpaceJMP 是 ASPLOS 2016**（El Hajj 等，pp. 353–368）。补 LightZone（ASPLOS 2024）、MicroGuards（arXiv 2306.14202）。专利号与 2026 预印本仍待核。 |
 | 12 | 「1GB 步长 TLB 下同一区域只缓存 16 个 4KB 页」 | **旧地址模型残留**。一个区域号最多一页，不存在这种情况；真实代价是 VA 密度与区域对齐（§4.5）。 |
-| 13 | 「gate 只换态/PC、不换 GPR」 | 与「agent 跑自己的栈」冲突。gate 必须保存并切换 SP，返回时恢复（§4.4.3）。 |
+| 13 | 「换根只换根/PC、不换 GPR」 | 与「agent 跑自己的栈」冲突。S 必须保存并切换 SP，返回时恢复；保存位置在内核 ctx，agent 不可达（§4.4.3）。 |
 | 14 | 「`ecall` from A 需新 cause；v1 建议禁止或报给 manager」 | 两轮都错。v0.17 禁掉 `ecall`，v0.19 改成**查掩码**：号 0 = 退出 agent，掩码内直接执行，掩码外反射。**禁掉 `ecall` 才是人类在环的来源**——agent 的 I/O 只能由 LLM 编排器代做（§4.4.5）。 |
 | 15 | 「TLB 标识可复用 ASID（把 agent 编进 ASID）」 | v0.16 判为「与共享根冲突」。v0.17 反过来：**独立根下每个 agent 一个 ASID 正是设计**（16 位），共享页靠 G 位。 |
 | 16 | 「A 态编码：真第四级 vs 子态位，待定」 | **两个都不要**。硬件不需要知道「现在是不是 agent」——S 比较 `satp` 与 ctx 里存的 manager 根就够（§4.4.1、§4.4.8）。 |
 | 17 | v0.16：基础模型 = 共享根 + 4 位 `AGK` + 掩码 | **改为独立根 + gate + 句柄**（v0.17）。理由：独立根把三条安全性质从约定变成结构（agent 改不了自己的根、看不到 manager 私有页、不需要 TLB 按当前态重判权限），对 MMU 规范只改 ASID 宽度；`AGK` 降为组根内部的细化层（§4.7）。 |
 | 18 | v0.16：「TLB 命中必须与当前态联合判定」（安全关键） | **基础模型不再需要**。权限完全来自 agent 自己的根，命中判定就是普通页表检查。只有启用组根 + `AGK` 细化层时才需要（§4.7）。 |
-| 19 | 讨论中提出「权限 fault 直接陷 U，不进 S」 | **撤回**。破坏 trap 模型统一性、失去内核兜底与限流。改为「进 S + 轻量反射」（§4.4.5）。 |
+| 19 | 讨论中提出「权限 fault 直接陷 U，不进 S」 | **撤回**。破坏 trap 模型统一性、失去内核兜底与限流。改为「进 S + 轻量反射」（§4.4.6）。 |
 | 20 | 讨论中提出「独立根太重，TLB 每次都要重新取」 | 量化后不成立：每 agent 页表 3 KB（4 层 `6+6+7+7`，`Σm=26` 是 I4 硬约束），进入 agent 后 refill 3–6 项 ≈ 60–120 拍；共享页打 G 后 0 miss；真正的约束是 TLB set 索引，不是 ASID（§4.5）。 |
 | 21 | v0.16：§2.6「常驻 agent 切换开销不重要」与 §4 的进出受限态开销 | 表面矛盾，实为**两个「切换」被混用**：§2.6 说的是隔离的建立/撤销（低频，可以做重），§4 说的是每次调用进出受限态（高频，要便宜）。前提对，结论（所以进程/容器够用）不对（§4.1）。 |
 | 22 | v0.17 初稿把页表几何算成「`m=6` 两层、每 agent 1–1.5 KB、16 TB 对齐」 | 错在漏了规范 I4「页小于 1 GB 时 `Σm` 必须 = 26」：`Σm=12` 的叶子覆盖 2^14 个区域，只能表达 ≥ 1 GB 的页。改为按页大小分两种情况——小页 4 层 `6+6+7+7`（3 KB、4 拍），大页 `m_root=10` 根表叶子（8 KB、1 拍、64 TB 对齐、上限 1024 agent）（§4.5）。 |
@@ -621,6 +624,7 @@ agent 拿不到别人的根，三条都是结构性的：`satp` 只有 S/M 能�
 | 26 | v0.18：「agent 的权限是一把尺子（比 U 低一档）」 | **错**。LLM 编排器会派生子 agent，权限是**一棵树**：父派生子的 spec 必须 ⊆ 父的能力（PA 集合、掩码、配额），销毁节点级联销毁子树。尺子表达不了派生与收回（§4.4.4）。 |
 | 27 | v0.18：「v1 不保存 GPR，反射即 abort」 | **在数天无人值守场景下不成立**。一次越权丢掉三天状态不可接受。resume 升为 v1 主路径、abort 降为兜底——S 在反射前把 trap 帧里的 64 个 GPR 与向量状态存进 ctx，零新硬件（§4.4.6）。 |
 | 28 | 「agent 隔离需要 per-agent 硬件带宽计数器」 | **不需要**。现有 PMU 在 agent 进出边界采样 + overflow 中断就够；配额本来就是累计量。只有实测发现边界采样粒度太粗时才加，那是**计量精度**问题不是隔离问题（§4.4.5）。 |
+| 29 | v0.19：agent 有 syscall 掩码之后，`agent_destroy` / `agent_map` 只需查掩码即可 | **漏了归属校验**。掩码只管「能不能调这一号」，不管「能对哪个 handle 操作」——agent 用 `agent_destroy(父节点)` 就能把整条授权链拆掉。必须加 K13：`handle` 只能是调用者自己或后代，`pa` 只能在调用者自己根的已映射集合内（§4.4.4、§4.4.5）。 |
 
 ### 4.7 开放项与可选细化层
 
@@ -631,7 +635,7 @@ agent 拿不到别人的根，三条都是结构性的：`satp` 只有 S/M 能�
 | 项 | 做法 |
 |---|---|
 | `AGK` | PTE `62:59` 4 位 key（与 x86 protection key 同位），`AGK=0` 约定为公共组 |
-| `agent_mask` | 独立 CSR，16 位，**只由 gate 与 S 写，Ag 只读** |
+| `agent_mask` | 独立 CSR，16 位，**只有 S 写**，manager 段与 agent 段都只读 |
 | 访存判定 | manager 段 `V=1 && U=1`（忽略 `AGK`）；agent 段 `V=1 && U=1 && AGK ∈ agent_mask` |
 | 代价 | **TLB 命中必须按当前态重判权限**（条目存原始权限位，STATE 8 → 10~12 位）；改掩码要失效该 ASID 的 TLB 项；key 组上限 16（扩到 6 位 key + 64 位掩码是天花板） |
 | 收益 | 一页一个 key、掩码区分，任意共享模式只需一条 TLB 项；省掉组内多棵根 |
@@ -649,7 +653,7 @@ agent 拿不到别人的根，三条都是结构性的：`satp` 只有 S/M 能�
 7. **agent 目标数量**：按**几千**设计。16 位 ASID（65536）留足余量，页表侧不构成瓶颈（每 agent 3 KB，几千个 agent 十几 MB）。**agent 上限由 ASID 决定，不由页表几何决定**。
 8. **VA 别名**：**允许**。规范 I2「一个区域号只对应一个页表项」只约束 VA 侧，不禁止同一个 PA 出现在两个不同 VA 的项里；权限不同的共享页就用别名 + G。代价是分配器必须维护 **PA 引用计数**（页表没有 owner 标签）。
 9. **fault block**：**每线程一份**，固定 64 B 布局：`va`(8 B) / `cause`(4 B) / `access`(4 B) / `handle`(4 B) / `reserved`(4 B) / `agent 的 satp`(8 B) / `reserved`(32 B)。S 以 8 B 原子写逐字段写入，全部写完再 `sret`——`sret` 本身是同步点，manager 看到 block 时内容已完整。并发上不构成问题：不同线程写各自的 block，同一线程不会并发 fault。
-10. **授权树深度上限**：v1 建议 8–16（配置项），防止无限派生。衰减规则四条见 §4.4.4。
+10. **授权树深度上限**：v1 建议 8–16（配置项），防止无限派生。衰减规则四条见 §4.4.4。**与进入深度是两件事**：进入深度固定为 1（ctx 只有一套），树深靠「每层一个线程」实现。v1 若不做多线程深层树，就把树深也限到 1，等于只有一层派生。
 11. **per-agent 硬件计数器**：v1 **不做**，用现有 PMU 在进出边界采样 + overflow 中断。若实测发现「一个 agent 连跑数小时、边界采样粒度太粗」，再加 per-agent 计数器——那是**计量精度**问题，不是隔离问题。
 
 ## 5. 特性清单（按编号挑）
@@ -810,7 +814,7 @@ agent 拿不到别人的根，三条都是结构性的：`satp` 只有 S/M 能�
 |---|---|---|---|---|---|
 | L1 | 换根进出路径 | 进：U 态 `ecall`（`agent_enter(handle)`）→ S 校验句柄（失败返回错误码）、存 manager 返回 PC/SP 与 manager 的 `satp` 到 ctx、写 `satp`、切 SP、`sret` 到 `entry_pc`；出：agent 内 `ecall` 且号 = 0 → S 见 `satp ≠ ctx.manager_satp` → 写回 `satp` 与 PC/SP、`sret`。嵌套深度 1（内核策略） | §4.4.3 | S | P2（agent 阶段 P0） |
 | L2 | 「在不在 agent 里」的判据 | `satp ≠ ctx.manager_satp`。每棵根一个独立 ASID；agent 写不了 `satp`（U 态写 S 级 CSR → 非法指令）；manager 根存在内核 ctx。**不需要状态位、不需要 `agent_root` CSR** | §4.4.1 | S | 同上（**安全关键**） |
-| L3 | 独立根与授权树 | 每 agent 一棵内核建的根；句柄表（根 PA + m_root + ASID + V + entry_pc + entry_sp）；`agent_spawn/map/unmap/destroy` 四个慢路径 syscall；**衰减规则四条**（PA 集合 ⊆ 父、掩码 ⊆ 父、配额 ≤ 父剩余、深度上限）；**级联收回**（销毁节点递归销毁子树） | §4.4.2、§4.4.4 | M | 同上 |
+| L3 | 独立根与授权树 | 每 agent 一棵内核建的根；句柄表（根 PA + m_root + ASID + V + entry_pc + entry_sp）；`agent_spawn/map/unmap/destroy` 四个慢路径 syscall；**衰减规则四条**（PA 集合 ⊆ 父、掩码 ⊆ 父、配额 ≤ 父剩余、深度上限）；**级联收回**（销毁节点递归销毁子树）；**归属校验**（handle 必须是调用者自己或后代，`pa` 必须在调用者自己根内） | §4.4.2、§4.4.4 | M | 同上（**安全关键**） |
 | L4 | 身份 | agent ID 单调递增、**永不复用**；父指针；数天审计里 ID 必须唯一指向一个实体 | §4.4.4 | S | 同上 |
 | L5 | syscall 掩码 | 每 agent 一张允许表；agent 内 `ecall`：号 0 = 退出，掩码内 = 直接执行，掩码外 = 反射。**这是消灭人类在环的关键**——没有它 agent 的 I/O 只能由 LLM 编排器代做，而 LLM 可能停下来问人 | §4.4.5 | S | 同上 |
 | L6 | ASID 16 位 + G 位 | **ASID 必须 8→16 位**（8 位在 >256 agent 时要回收、回收要刷 TLB）；共享页打 G 跨根复用 TLB；**G 位不变量**：G=1 只用于所有根中 VA→PA、权限、SZ 完全一致的页；**基础模型不需要 TLB 命中按当前态重判权限** | §4.4.2、§4.5 | M | 同上（**安全关键**） |
